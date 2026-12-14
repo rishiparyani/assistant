@@ -6,8 +6,12 @@ import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
+  fakeBot,
   fakeEdits,
   fakeLastMessageId,
+  fakeMembers,
+  fakePins,
+  initDataHash,
   fakeNext,
   fakeSent,
   fakeToasts,
@@ -1611,6 +1615,226 @@ describe("Telegram groups", () => {
     expect((await json<{ messages: Msg[] }>(await read(me.cookie, again.group.id))).messages).toEqual([]);
   });
 
+  // Pages: something to read, opened inside Telegram by people in the group.
+  const APP = "/api/telegram/app";
+  /** What Telegram hands the page when this person opens this link, signed as Telegram signs it. */
+  async function initData(
+    userId: number,
+    startParam: string | null,
+    o: { at?: number; tamper?: boolean } = {},
+  ) {
+    const fields: [string, string][] = [
+      ["auth_date", String(o.at ?? Math.floor(Date.now() / 1000))],
+      ["user", JSON.stringify({ id: userId, first_name: "Test" })],
+      ...(startParam === null ? [] : ([["start_param", startParam]] as [string, string][])),
+    ];
+    const hash = (await initDataHash({ TELEGRAM_FAKE: "1" }, fields))!;
+    if (o.tamper) fields[1] = ["user", JSON.stringify({ id: userId + 1, first_name: "Test" })];
+    return new URLSearchParams([...fields, ["hash", hash]]).toString();
+  }
+  const open = (init_data: unknown) => call(`${APP}/page`, { body: { init_data } });
+  const paramOf = (link: string) => new URL(link).searchParams.get("startapp")!;
+  type Page = { id: string; title: string; link: string; topic_id: string | null };
+  const SECTIONS = [
+    { heading: "When", items: ["Saturday, 10 am", "Bring your own mug"] },
+    { items: ["Hall on the ground floor"] },
+  ];
+  const postPage = (cookie: string, groupId: string, key: string, body: Record<string, unknown> = {}) =>
+    call(`/api/telegram/groups/${groupId}/pages`, {
+      cookie,
+      body: { title: "Residents' meeting", sections: SECTIONS, ...body },
+      idempotencyKey: key,
+    });
+
+  it("puts up a page once per key and shows it only to people Telegram says are in the group", async () => {
+    const me = await signUp("Test Tele Page");
+    const { chat, group } = await link(me, forum("Test Page Building"));
+    await hook(topicNotice(chat, 70, 70, { forum_topic_created: { name: "Meeting" } }));
+    const [topic] = await topicsOf(me.cookie, group.id);
+    const before = fakeSent.length;
+    const made = await postPage(me.cookie, group.id, "tele-page-1", { topic_id: topic!.id, pin: true });
+    expect(made.status).toBe(201);
+    expect(
+      (await postPage(me.cookie, group.id, "tele-page-1", { topic_id: topic!.id, pin: true })).status,
+    ).toBe(201);
+    expect(fakeSent.slice(before)).toHaveLength(1);
+    const { page, pinned, message } = await json<{ page: Page; pinned: boolean; message: WithButtons }>(made);
+    expect(pinned).toBe(true);
+    expect(fakePins.at(-1)).toEqual({ chatId: String(chat.id), messageId: fakeLastMessageId() });
+    // The post is the title with one button that opens the page inside Telegram.
+    expect(fakeSent.at(-1)).toMatchObject({
+      text: "Residents' meeting",
+      topic: 70,
+      keyboard: [[{ text: "Open", url: page.link }]],
+    });
+    expect(page.link).toMatch(/^https:\/\/t\.me\/fake_test_bot\?startapp=n\d+_[0-9A-Z]{26}$/);
+    expect(page.topic_id).toBe(topic!.id);
+    expect(message.links).toEqual([{ text: "Open", url: page.link }]);
+    const param = paramOf(page.link);
+
+    // Someone in the group opens it.
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const seen = await open(await initData(ANU.id, param));
+    expect(seen.status).toBe(200);
+    expect(await json(seen)).toMatchObject({
+      page: { title: "Residents' meeting", group: "Test Page Building", sections: SECTIONS },
+    });
+    // Someone who is not in the group, with a perfectly good link: nothing.
+    expect((await open(await initData(BIJU.id, param))).status).toBe(404);
+    // Not signed by Telegram, signed for someone else, too old, no link, a made-up link: nothing.
+    expect((await open(`user=${encodeURIComponent('{"id":601}')}&start_param=${param}&hash=00`)).status).toBe(
+      404,
+    );
+    expect((await open(await initData(ANU.id - 1, param, { tamper: true }))).status).toBe(404);
+    expect(
+      (await open(await initData(ANU.id, param, { at: Math.floor(Date.now() / 1000) - 2 * 86400 }))).status,
+    ).toBe(404);
+    expect((await open(await initData(ANU.id, null))).status).toBe(404);
+    expect((await open(await initData(ANU.id, param.slice(0, -1) + "0"))).status).toBe(404);
+    expect((await open(await initData(ANU.id, `n999_${page.id}`))).status).toBe(404);
+    expect((await open(42)).status).toBe(404);
+    expect(
+      (await call(`${APP}/page`, { body: "not json" as unknown as Record<string, unknown> })).status,
+    ).toBe(404);
+
+    // The words change; the link and the post stay.
+    const changed = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { title: "Residents' meeting (moved)", sections: [{ items: ["Sunday, 11 am"] }] },
+      idempotencyKey: "tele-page-2",
+    });
+    expect(changed.status).toBe(200);
+    expect(fakeSent.slice(before)).toHaveLength(1);
+    expect(await json(await open(await initData(ANU.id, param)))).toMatchObject({
+      page: { title: "Residents' meeting (moved)", sections: [{ items: ["Sunday, 11 am"] }] },
+    });
+    const { pages } = await json<{ pages: Page[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+    );
+    expect(pages).toEqual([
+      expect.objectContaining({ id: page.id, link: page.link, title: "Residents' meeting (moved)" }),
+    ]);
+
+    // They leave the group: the same link shows nothing any more.
+    fakeMembers.delete(`${chat.id}:${ANU.id}`);
+    expect((await open(await initData(ANU.id, param))).status).toBe(404);
+  });
+
+  it("keeps pages to the people who linked the group, and takes them down for good", async () => {
+    const me = await signUp("Test Tele Page Mine");
+    const them = await signUp("Test Tele Page Theirs");
+    const { chat, group } = await link(me);
+    const made = await json<{ page: Page }>(await postPage(me.cookie, group.id, "tele-page-mine-1"));
+    const param = paramOf(made.page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    // Another account can't list, post, change or take down.
+    const before = fakeSent.length;
+    expect((await call(`/api/telegram/groups/${group.id}/pages`, { cookie: them.cookie })).status).toBe(404);
+    expect((await postPage(them.cookie, group.id, "tele-page-mine-2")).status).toBe(404);
+    expect(fakeSent).toHaveLength(before);
+    const theirs = (method: string, body?: Record<string, unknown>) =>
+      call(`/api/telegram/groups/${group.id}/pages/${made.page.id}`, {
+        method,
+        cookie: them.cookie,
+        ...(body ? { body } : {}),
+        idempotencyKey: `tele-page-mine-${method}`,
+      });
+    expect((await theirs("PUT", { title: "Mine now", sections: [{ items: ["x"] }] })).status).toBe(404);
+    expect((await theirs("DELETE")).status).toBe(404);
+    expect(await json(await open(await initData(ANU.id, param)))).toMatchObject({
+      page: { title: "Residents' meeting" },
+    });
+    // Taken down: the link says nothing, the page can't be changed, and the same request again
+    // is answered the same.
+    const down = () =>
+      call(`/api/telegram/groups/${group.id}/pages/${made.page.id}`, {
+        method: "DELETE",
+        cookie: me.cookie,
+        idempotencyKey: "tele-page-mine-3",
+      });
+    expect((await down()).status).toBe(200);
+    expect((await down()).status).toBe(200);
+    expect((await open(await initData(ANU.id, param))).status).toBe(404);
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${made.page.id}`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: { title: "Back", sections: [{ items: ["x"] }] },
+          idempotencyKey: "tele-page-mine-4",
+        })
+      ).status,
+    ).toBe(404);
+    // The group taken off the account: its other pages go with it, for members too.
+    const other = await json<{ page: Page }>(await postPage(me.cookie, group.id, "tele-page-mine-5"));
+    expect((await open(await initData(ANU.id, paramOf(other.page.link)))).status).toBe(200);
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    expect((await open(await initData(ANU.id, paramOf(other.page.link)))).status).toBe(404);
+    const again = await link(me, chat);
+    expect((await open(await initData(ANU.id, paramOf(other.page.link)))).status).toBe(404);
+    expect(
+      (
+        await json<{ pages: Page[] }>(
+          await call(`/api/telegram/groups/${again.group.id}/pages`, { cookie: me.cookie }),
+        )
+      ).pages,
+    ).toEqual([]);
+  });
+
+  it("posts no page while the bot's page inside Telegram is off, and says how to turn it on", async () => {
+    const me = await signUp("Test Tele Page Off");
+    const { group } = await link(me);
+    const before = fakeSent.length;
+    fakeBot.miniApp = false;
+    try {
+      const refused = await postPage(me.cookie, group.id, "tele-page-off-1");
+      expect(refused.status).toBe(409);
+      const body = await json<{ error: { message: string; details: { reason: string } } }>(refused);
+      expect(body.error.details.reason).toBe("mini_app_off");
+      expect(body.error.message).toContain("/api/telegram/app");
+      expect(fakeSent).toHaveLength(before);
+    } finally {
+      fakeBot.miniApp = true;
+    }
+    // Once it is on, the same request goes through.
+    expect((await postPage(me.cookie, group.id, "tele-page-off-1")).status).toBe(201);
+    // Telegram won't pin (the bot isn't an admin): the post stands and says it isn't pinned.
+    fakeNext.refused = false;
+    const pins = fakePins.length;
+    const { pinned } = await json<{ pinned: boolean }>(
+      await postPage(me.cookie, group.id, "tele-page-off-2"),
+    );
+    expect(pinned).toBe(false);
+    expect(fakePins).toHaveLength(pins);
+    // Too much, or nothing, to show is refused before anything is posted.
+    const sent = fakeSent.length;
+    expect((await postPage(me.cookie, group.id, "tele-page-off-3", { sections: [] })).status).toBe(400);
+    expect(
+      (await postPage(me.cookie, group.id, "tele-page-off-4", { sections: [{ items: [] }] })).status,
+    ).toBe(400);
+    expect(fakeSent).toHaveLength(sent);
+  });
+
+  it("serves the page's document with nothing in it and a policy that runs only its own script", async () => {
+    const res = await call(APP);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    const csp = res.headers.get("content-security-policy") ?? "";
+    const nonce = /script-src 'nonce-([0-9a-f]+)'/.exec(csp)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const html = await res.text();
+    expect(html).toContain(`<script nonce="${nonce}"`);
+    expect(html).not.toContain("innerHTML");
+    // A fresh nonce every time.
+    expect((await call(APP)).headers.get("content-security-policy")).not.toBe(csp);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
@@ -1637,6 +1861,10 @@ describe("Telegram groups", () => {
       "telegram_read",
       "telegram_send",
       "telegram_poll",
+      "telegram_page_post",
+      "telegram_page_update",
+      "telegram_pages",
+      "telegram_page_remove",
       "telegram_topics",
       "telegram_topic_create",
       "telegram_unlink",

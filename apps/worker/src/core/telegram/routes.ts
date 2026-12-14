@@ -10,13 +10,17 @@ import { resetting } from "../reset/service.ts";
 import {
   answerTap,
   botUsername,
+  readInitData,
   sendMessage,
   setWebhook,
   telegramConfigured,
   webhookSecret,
 } from "./client.ts";
 import { groupMoved, pollVoted, redeemCode } from "./service.ts";
+import { pageHtml } from "./page-html.ts";
 import {
+  TELEGRAM_APP_PATH,
+  readPageParam,
   telegramGroupOf,
   type Incoming,
   type IncomingMessage,
@@ -281,25 +285,69 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
   if ((await tellGroup(env, chat)) === "told") await group.receive(chat, ev);
 }
 
-export const telegramRoutes = new Hono<AppEnv>().post(TELEGRAM_WEBHOOK_PATH, async (c) => {
-  const secret = await webhookSecret(c.env);
-  const given = c.req.header("x-telegram-bot-api-secret-token") ?? "";
-  // Not Telegram (or the bot isn't set up): nothing here, like any unknown address.
-  if (!secret || !sameSecret(secret, given))
-    return c.json(
-      { error: { code: "not_found", message: "No route for POST " + TELEGRAM_WEBHOOK_PATH } },
-      404,
-    );
-  let update: TgUpdate;
-  try {
-    update = (await c.req.json()) as TgUpdate;
-  } catch {
+export const telegramRoutes = new Hono<AppEnv>()
+  .post(TELEGRAM_WEBHOOK_PATH, async (c) => {
+    const secret = await webhookSecret(c.env);
+    const given = c.req.header("x-telegram-bot-api-secret-token") ?? "";
+    // Not Telegram (or the bot isn't set up): nothing here, like any unknown address.
+    if (!secret || !sameSecret(secret, given))
+      return c.json(
+        { error: { code: "not_found", message: "No route for POST " + TELEGRAM_WEBHOOK_PATH } },
+        404,
+      );
+    let update: TgUpdate;
+    try {
+      update = (await c.req.json()) as TgUpdate;
+    } catch {
+      return c.json({ ok: true });
+    }
+    if (!update || typeof update !== "object") return c.json({ ok: true });
+    await handle(c.env, update);
     return c.json({ ok: true });
-  }
-  if (!update || typeof update !== "object") return c.json({ ok: true });
-  await handle(c.env, update);
-  return c.json({ ok: true });
-});
+  })
+  // The page Telegram opens inside itself (the bot's "Mini App"): one small document for
+  // every page link. It holds nothing; it asks below for the page its link names.
+  .get(TELEGRAM_APP_PATH, (c) => {
+    const nonce = crypto.randomUUID().replaceAll("-", "");
+    return c.html(pageHtml(nonce), 200, {
+      "content-security-policy": [
+        "default-src 'none'",
+        `script-src 'nonce-${nonce}' https://telegram.org`,
+        `style-src 'nonce-${nonce}'`,
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        // Telegram's own web clients show it in a frame.
+        "frame-ancestors https://web.telegram.org https://*.telegram.org",
+      ].join("; "),
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    });
+  })
+  // What a page says, for the person who opened it inside Telegram. No session: Telegram's
+  // signature over the init data says who they are and which link they opened; the group's
+  // object decides whether they may read it. Every "no" is the same 404.
+  .post(`${TELEGRAM_APP_PATH}/page`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let raw: unknown;
+    try {
+      raw = ((await c.req.json()) as { init_data?: unknown } | null)?.init_data;
+    } catch {
+      return none();
+    }
+    const who = typeof raw === "string" ? await readInitData(c.env, raw) : null;
+    const where = readPageParam(who?.startParam ?? null);
+    if (!who || !where) return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).viewPage(where.pageId, who.userId);
+    } catch {
+      // Telegram couldn't be asked who is in the group: not a "no", so the page says try again.
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  });
 
 /** Bump when what the webhook is registered with changes (its address, the updates asked for). */
 const WEBHOOK_VERSION = "2";
