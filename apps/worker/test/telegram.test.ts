@@ -1621,11 +1621,11 @@ describe("Telegram groups", () => {
   async function initData(
     userId: number,
     startParam: string | null,
-    o: { at?: number; tamper?: boolean } = {},
+    o: { at?: number; tamper?: boolean; name?: string } = {},
   ) {
     const fields: [string, string][] = [
       ["auth_date", String(o.at ?? Math.floor(Date.now() / 1000))],
-      ["user", JSON.stringify({ id: userId, first_name: "Test" })],
+      ["user", JSON.stringify({ id: userId, first_name: o.name ?? "Test" })],
       ...(startParam === null ? [] : ([["start_param", startParam]] as [string, string][])),
     ];
     const hash = (await initDataHash({ TELEGRAM_FAKE: "1" }, fields))!;
@@ -1786,6 +1786,292 @@ describe("Telegram groups", () => {
     ).toEqual([]);
   });
 
+  const BLOCKS = [
+    {
+      type: "header",
+      subtitle: "Bring a dish to share",
+      at: "2030-01-31T19:00:00+05:30",
+      place: "Test Hall",
+    },
+    { type: "choices", heading: "Coming?", options: ["Coming", "Can't make it"] },
+    {
+      type: "choices",
+      id: "days",
+      heading: "Which days suit?",
+      options: ["Fri", "Sat", "Sun"],
+      multiple: true,
+    },
+    { type: "checklist", heading: "To bring", items: ["Plates", "Lemonade"] },
+    { type: "button", text: "Open the map", url: "https://maps.example.test/hall" },
+    { type: "lines", heading: "Notes", items: ["Gate closes at 10 pm"] },
+  ];
+  type Seen = {
+    page: {
+      seq?: number;
+      blocks: {
+        type: string;
+        key?: string;
+        options?: { text: string; people: string[]; mine: boolean }[];
+        items?: { text: string; done: boolean; by: string | null }[];
+      }[];
+    };
+  };
+
+  it("draws a page from blocks and keeps what people in the group pick and tick", async () => {
+    const me = await signUp("Test Tele Blocks");
+    const { chat, group } = await link(me);
+    const made = await postPage(me.cookie, group.id, "tele-blocks-1", {
+      sections: undefined,
+      blocks: BLOCKS,
+    });
+    expect(made.status).toBe(201);
+    const { page } = await json<{ page: Page }>(made);
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const anu = () => initData(ANU.id, param, { name: "Test Anu" });
+    const biju = () => initData(BIJU.id, param, { name: "Test Biju" });
+    let seq = 100;
+    const mark = async (init: string, block: string, item: string, on: boolean, at = ++seq) =>
+      call(`${APP}/mark`, { body: { init_data: init, block, item, on, seq: at } });
+    const picks = (seen: Seen, key: string) =>
+      Object.fromEntries(
+        seen.page.blocks.find((b) => b.key === key)!.options!.map((o) => [o.text, o.people]),
+      );
+
+    const first = await json<Seen>(await open(await anu()));
+    expect(first.page.blocks.map((b) => b.type)).toEqual([
+      "header",
+      "choices",
+      "choices",
+      "checklist",
+      "button",
+      "lines",
+    ]);
+    expect(first.page.blocks[0]).toMatchObject({ at: "2030-01-31T19:00:00+05:30", place: "Test Hall" });
+
+    // One pick each: picking another lets go of the first.
+    expect((await mark(await anu(), "Coming?", "Coming", true)).status).toBe(200);
+    await mark(await biju(), "Coming?", "Coming", true);
+    const moved = await json<Seen>(await mark(await anu(), "Coming?", "Can't make it", true));
+    expect(picks(moved, "Coming?")).toEqual({ Coming: ["Test Biju"], "Can't make it": ["Test Anu"] });
+    expect(moved.page.blocks[1]!.options!.map((o) => o.mine)).toEqual([false, true]);
+    // The same change sent again, and an older one arriving late, change nothing.
+    const last = seq;
+    await mark(await anu(), "Coming?", "Can't make it", true, last);
+    await mark(await anu(), "Coming?", "Can't make it", false, last - 50);
+    await mark(await anu(), "Coming?", "Coming", true, last - 50);
+    expect(picks(await json<Seen>(await open(await biju())), "Coming?")).toEqual({
+      Coming: ["Test Biju"],
+      "Can't make it": ["Test Anu"],
+    });
+    // Several where the block says so; a second tap takes one back.
+    await mark(await anu(), "days", "Fri", true);
+    await mark(await anu(), "days", "Sun", true);
+    await mark(await anu(), "days", "Fri", false);
+    expect(picks(await json<Seen>(await open(await anu())), "days")).toEqual({
+      Fri: [],
+      Sat: [],
+      Sun: ["Test Anu"],
+    });
+    // A tick is the group's: one person ticks, another may take it back.
+    const ticked = await json<Seen>(await mark(await anu(), "To bring", "Plates", true));
+    expect(ticked.page.blocks[3]!.items).toEqual([
+      { text: "Plates", done: true, by: "Test Anu" },
+      { text: "Lemonade", done: false, by: null },
+    ]);
+    await mark(await biju(), "To bring", "Lemonade", true);
+    const undone = await json<Seen>(await mark(await biju(), "To bring", "Plates", false));
+    expect(undone.page.blocks[3]!.items!.map((i) => i.done)).toEqual([false, true]);
+
+    // Two changes reaching the server the wrong way round, with nothing marked there yet: the
+    // newer one stands, whichever it was.
+    const later = seq + 1000;
+    seq = later + 10;
+    const cem = () => initData(803, param, { name: "Test Cem" });
+    fakeMembers.add(`${chat.id}:803`);
+    await mark(await cem(), "Coming?", "Can't make it", true, later + 2);
+    await mark(await cem(), "Coming?", "Coming", true, later + 1);
+    expect(picks(await json<Seen>(await open(await cem())), "Coming?")).toEqual({
+      Coming: ["Test Biju"],
+      "Can't make it": ["Test Anu", "Test Cem"],
+    });
+    await mark(await cem(), "days", "Sat", false, later + 4);
+    await mark(await cem(), "days", "Sat", true, later + 3);
+    expect(picks(await json<Seen>(await open(await cem())), "days").Sat).toEqual([]);
+    // In a block of several, each thing has its own order: an older change to another one still lands.
+    await mark(await cem(), "days", "Fri", true, later + 2);
+    expect(picks(await json<Seen>(await open(await cem())), "days").Fri).toEqual(["Test Cem"]);
+    // Someone's old tick sent again, after another person took it back, changes nothing.
+    await mark(await cem(), "To bring", "Plates", true, later + 5);
+    await mark(await biju(), "To bring", "Plates", false);
+    const replayed = await json<Seen>(await mark(await cem(), "To bring", "Plates", true, later + 5));
+    expect(replayed.page.blocks[3]!.items![0]).toMatchObject({ text: "Plates", done: false });
+
+    // Nothing that isn't on the page, nobody outside the group, nothing unsigned.
+    expect((await mark(await anu(), "Coming?", "Maybe", true)).status).toBe(404);
+    expect((await mark(await anu(), "Nope", "Coming", true)).status).toBe(404);
+    expect((await mark(await anu(), "Notes", "Gate closes at 10 pm", true)).status).toBe(404);
+    expect((await mark(await initData(777, param), "Coming?", "Coming", true)).status).toBe(404);
+    expect(
+      (await mark(await initData(ANU.id, param, { tamper: true }), "Coming?", "Coming", true)).status,
+    ).toBe(404);
+    expect(
+      (
+        await call(`${APP}/mark`, {
+          body: { init_data: await anu(), block: "Coming?", item: "Coming", on: "yes", seq: 1 },
+        })
+      ).status,
+    ).toBe(404);
+
+    // The person who put it up reads who picked what.
+    const read = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie });
+    expect(read.status).toBe(200);
+    expect(picks(await json<Seen>(read), "Coming?")).toEqual({
+      Coming: ["Test Biju"],
+      "Can't make it": ["Test Anu", "Test Cem"],
+    });
+    const other = await signUp("Test Tele Blocks Other");
+    expect(
+      (await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: other.cookie })).status,
+    ).toBe(404);
+
+    // The page changes: marks stay on what is still there, and go with what isn't.
+    const changed = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: {
+        title: "Residents' meeting",
+        blocks: [
+          { type: "choices", heading: "Coming?", options: ["Coming", "Maybe"] },
+          { type: "checklist", heading: "To bring", items: ["Lemonade", "Cups"] },
+        ],
+      },
+      idempotencyKey: "tele-blocks-2",
+    });
+    expect(changed.status).toBe(200);
+    const after = await json<Seen>(await open(await anu()));
+    expect(picks(after, "Coming?")).toEqual({ Coming: ["Test Biju"], Maybe: [] });
+    expect(after.page.blocks[1]!.items!.map((i) => i.done)).toEqual([true, false]);
+
+    // Left the group: no more marking. Taken down: the marks go with it.
+    fakeMembers.delete(`${chat.id}:${BIJU.id}`);
+    expect((await mark(await biju(), "Coming?", "Maybe", true)).status).toBe(404);
+    await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+      idempotencyKey: "tele-blocks-3",
+    });
+    expect((await mark(await anu(), "Coming?", "Coming", true)).status).toBe(404);
+    const kept = await runInDurableObject(
+      env.TELEGRAM.getByName(`tg:${chat.id}`),
+      (_o, state) => state.storage.sql.exec<{ n: number }>(`select count(*) as n from page_marks`).one().n,
+    );
+    expect(kept).toBe(0);
+  });
+
+  it("keeps a person's newest pick when a block on a page starts taking one pick each", async () => {
+    const me = await signUp("Test Tele Blocks One");
+    const { chat, group } = await link(me);
+    const days = (multiple: boolean) => ({
+      type: "choices",
+      id: "days",
+      heading: "Which days suit?",
+      options: ["Fri", "Sat", "Sun"],
+      multiple,
+    });
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-one-1", { sections: undefined, blocks: [days(true)] }),
+    );
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const as = (who: { id: number }, name: string) => initData(who.id, param, { name });
+    const mark = async (init: string, item: string, on: boolean, seq: number) =>
+      call(`${APP}/mark`, { body: { init_data: init, block: "days", item, on, seq } });
+    const picks = (seen: Seen) =>
+      Object.fromEntries(seen.page.blocks[0]!.options!.map((o) => [o.text, o.people]));
+    await mark(await as(ANU, "Test Anu"), "Sat", true, 201);
+    await mark(await as(ANU, "Test Anu"), "Fri", true, 205);
+    await mark(await as(ANU, "Test Anu"), "Sun", true, 203);
+    await mark(await as(BIJU, "Test Biju"), "Sat", true, 202);
+
+    const changed = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { title: page.title, blocks: [days(false)] },
+      idempotencyKey: "tele-one-2",
+    });
+    expect(changed.status).toBe(200);
+    const after = await json<Seen>(await open(await as(ANU, "Test Anu")));
+    expect(picks(after)).toEqual({ Fri: ["Test Anu"], Sat: ["Test Biju"], Sun: [] });
+    expect(after.page.blocks[0]!.options!.map((o) => o.mine)).toEqual([true, false, false]);
+    // An older change of theirs arriving late changes nothing; a newer one moves the pick.
+    await mark(await as(ANU, "Test Anu"), "Sun", true, 204);
+    expect(picks(await json<Seen>(await open(await as(ANU, "Test Anu"))))).toEqual({
+      Fri: ["Test Anu"],
+      Sat: ["Test Biju"],
+      Sun: [],
+    });
+    const moved = await json<Seen>(await mark(await as(ANU, "Test Anu"), "Sun", true, 206));
+    expect(picks(moved)).toEqual({ Fri: [], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+
+    // Back to several picks each: an old pick from before, arriving late, is still old.
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: { title: page.title, blocks: [days(true)] },
+          idempotencyKey: "tele-one-3",
+        })
+      ).status,
+    ).toBe(200);
+    await mark(await as(ANU, "Test Anu"), "Fri", true, 205);
+    await mark(await as(BIJU, "Test Biju"), "Sun", true, 150);
+    const late = await json<Seen>(await open(await as(ANU, "Test Anu")));
+    expect(picks(late)).toEqual({ Fri: [], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+    const more = await json<Seen>(await mark(await as(ANU, "Test Anu"), "Fri", true, 207));
+    expect(picks(more)).toEqual({ Fri: ["Test Anu"], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+
+    // Each person is told the newest number of theirs the page holds, so another phone of
+    // theirs with a slower clock starts above it. The person who put the page up gets none.
+    expect(more.page.seq).toBe(207);
+    expect((await json<Seen>(await open(await as(BIJU, "Test Biju")))).page.seq).toBe(202);
+    const mine = await json<Seen>(
+      await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie }),
+    );
+    expect(mine.page.seq).toBeUndefined();
+  });
+
+  it("refuses a page with nothing on it, two blocks of one name, or a link that isn't https", async () => {
+    const me = await signUp("Test Tele Blocks Bad");
+    const { group } = await link(me);
+    const before = fakeSent.length;
+    const bad = async (blocks: unknown, key: string) =>
+      (await postPage(me.cookie, group.id, key, { sections: undefined, blocks })).status;
+    expect(await bad([], "tele-bad-1")).toBe(400);
+    expect(
+      await bad(
+        [
+          { type: "choices", heading: "Coming?", options: ["Yes", "No"] },
+          { type: "checklist", heading: "Coming?", items: ["Plates"] },
+        ],
+        "tele-bad-2",
+      ),
+    ).toBe(400);
+    expect(await bad([{ type: "choices", heading: "Coming?", options: ["Yes", "Yes"] }], "tele-bad-3")).toBe(
+      400,
+    );
+    expect(await bad([{ type: "button", text: "Map", url: "http://maps.example.test" }], "tele-bad-4")).toBe(
+      400,
+    );
+    expect(await bad([{ type: "button", text: "Map", url: "javascript:alert(1)" }], "tele-bad-5")).toBe(400);
+    expect(await bad([{ type: "header", at: "next Friday" }], "tele-bad-6")).toBe(400);
+    expect(await bad([{ type: "dance", items: ["x"] }], "tele-bad-7")).toBe(400);
+    expect(fakeSent).toHaveLength(before);
+  });
+
   it("posts no page while the bot's page inside Telegram is off, and says how to turn it on", async () => {
     const me = await signUp("Test Tele Page Off");
     const { group } = await link(me);
@@ -1841,6 +2127,7 @@ describe("Telegram groups", () => {
     expect(nonce).toBeTruthy();
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("img-src https:");
     expect(res.headers.get("cache-control")).toBe("no-store");
     const html = await res.text();
     expect(html).toContain(`<script nonce="${nonce}"`);
@@ -1878,6 +2165,7 @@ describe("Telegram groups", () => {
       "telegram_page_post",
       "telegram_page_update",
       "telegram_pages",
+      "telegram_page_read",
       "telegram_page_remove",
       "telegram_form_set",
       "telegram_forms",

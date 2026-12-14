@@ -383,6 +383,8 @@ export const telegramRoutes = new Hono<AppEnv>()
         `script-src 'nonce-${nonce}' https://telegram.org`,
         `style-src 'nonce-${nonce}'`,
         "connect-src 'self'",
+        // A page's picture (its header block): any https address, never a script.
+        "img-src https:",
         "base-uri 'none'",
         "form-action 'none'",
         // Telegram's own web clients show it in a frame.
@@ -412,6 +414,44 @@ export const telegramRoutes = new Hono<AppEnv>()
       page = await telegramGroupOf(c.env, where.key).viewPage(where.pageId, who.userId);
     } catch {
       // Telegram couldn't be asked who is in the group: not a "no", so the page says try again.
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // Someone marks something on the page they have open (a pick, a tick). The same proof and
+  // the same check as reading it; the answer is the page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/mark`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; block?: unknown; item?: unknown; on?: unknown; seq?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = readPageParam(who?.startParam ?? null);
+    const { block, item, on, seq } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      typeof block !== "string" ||
+      typeof item !== "string" ||
+      typeof on !== "boolean" ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      block.length > 200 ||
+      item.length > 300
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).markPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { block, item, on, seq },
+      );
+    } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
