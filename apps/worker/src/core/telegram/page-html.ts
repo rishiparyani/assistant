@@ -140,7 +140,11 @@ const SCRIPT = `
     el: el,
     app: app,
     oops: oops,
-    redraw: function () { if (shown) draw(shown); },
+    // An answer that came while a form was open is drawn once the form is put away.
+    redraw: function () {
+      if (late && !lists.busy()) { var p = late; late = null; return draw(p); }
+      if (shown) draw(shown);
+    },
     open: function (url) { try { app.openLink(url); } catch (e) { window.open(url, "_blank", "noopener"); } },
     send: function (block, key, edit) { change("/edit", { block: block, key: key, edit: edit }); },
   });
@@ -231,8 +235,13 @@ const SCRIPT = `
   // The numbers start above the newest the app holds for this person ("seq" in its answers),
   // so a phone whose clock is behind another of theirs is still heard.
   var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "", owed = [];
+  // While someone is typing in a list's form, an answer is held back ("late") rather than
+  // drawn over what they typed; a change of their own after that makes it stale.
+  var late = null;
   function answered(page) {
     if (page.seq > seq) seq = page.seq;
+    if (shown && lists.busy()) return void (late = page);
+    late = null;
     draw(page);
   }
   function mark(block, item, on) {
@@ -245,6 +254,7 @@ const SCRIPT = `
   var line = [], sending = false;
   function change(path, body) {
     var job = { path: path, body: body, mine: ++turn };
+    late = null;
     if (waiting) mixed = true;
     waiting++;
     if (shown) draw(shown);

@@ -347,3 +347,74 @@ test("list changes made quickly are sent one at a time, in the order they were m
   await expect(page.getByText("Test salad")).toHaveCount(0);
   await expectNoSideways(page);
 });
+
+test("a list shows only one person's rows when their name is picked, and keeps what is being typed when an answer comes", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows = [
+    { id: "a", title: "Test soup", people: [{ role: "Cook", name: "Test Ada" }] },
+    { id: "b", title: "Test salad", people: [{ role: "Cook", name: "Test Ben" }] },
+    { id: "c", title: "Test bread", people: [{ role: "Cook", name: "Test Ben" }] },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [
+        {
+          type: "list",
+          key: "menu",
+          heading: "Menu",
+          rows,
+          can_edit: true,
+          people: [{ name: "Test Ada" }, { name: "Test Ben" }],
+          undo: null,
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  let release: (() => Promise<void>) | null = null;
+  await page.route("**/api/telegram/app/edit", async (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { id: string } };
+    await new Promise<void>((go) => {
+      release = async () => {
+        rows = rows.filter((r) => r.id !== edit.id);
+        await route.fulfill({ json: answer() });
+        go();
+      };
+    });
+  });
+
+  await page.goto("/api/telegram/app");
+  await expect(page.getByText("Test soup")).toBeVisible();
+  await page.getByRole("button", { name: "Test Ben", exact: true }).click();
+  await expect(page.getByText("Test soup")).toBeHidden();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect(page.getByText("Test soup")).toBeVisible();
+
+  // The soup is removed; while that is on its way, the salad's form is opened and typed in.
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("button", { name: "Yes, remove it" }).click();
+  await expect.poll(() => release !== null).toBe(true);
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  const title = page.getByLabel("Title", { exact: true });
+  await expect(title).toHaveValue("Test salad");
+  await title.fill("Test salad with herbs");
+  await release!();
+  await page.waitForTimeout(400);
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Test salad with herbs");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  await expect(page.getByText("Test soup")).toHaveCount(0);
+  await expectNoSideways(page);
+});

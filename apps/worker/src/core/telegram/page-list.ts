@@ -14,6 +14,7 @@ export const LIST_STYLE = String.raw`
 .chip.main { background: var(--tg-theme-text-color, var(--fg)); border-color: var(--tg-theme-text-color, var(--fg)); color: var(--tg-theme-bg-color, var(--bg)); }
 .hint { margin: 0 0 10px; font-size: 13px; color: var(--tg-theme-hint-color, var(--muted)); }
 ol.rows { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--tg-theme-text-color, var(--fg)); }
+[hidden] { display: none !important; }
 .row { display: grid; grid-template-columns: auto 2.8ch minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 10px 0; border-top: 0; border-bottom: 1px solid var(--tg-theme-section-separator-color, var(--line)); background: var(--tg-theme-secondary-bg-color, var(--card)); }
 .row.drag { position: relative; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); border-radius: 8px; }
 .grip { width: 32px; height: 44px; border: 0; background: none; color: var(--tg-theme-hint-color, var(--muted)); font-size: 18px; line-height: 1; touch-action: none; cursor: grab; }
