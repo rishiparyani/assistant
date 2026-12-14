@@ -109,6 +109,15 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
     if (text.includes("test unsure")) return say(JSON.stringify({ choice: "Remind me", confidence: 0.4 }));
     return say(JSON.stringify({ choice: "Nothing", confidence: 0.95 }));
   }
+  // The bot answering in a Telegram group (telegram/replies.ts): says back what it was asked
+  // and in which voice, so a test can see both reached it; "Test silent" answers nothing.
+  if (String(messages[0]?.content ?? "").startsWith("You answer in a group chat")) {
+    const text = last.content ?? "";
+    const asked = text.slice(text.lastIndexOf("<<<") + 3, text.lastIndexOf(">>>")).trim();
+    if (asked.includes("Test silent")) return say("");
+    const voice = /\nVoice: [^:]+: (.*)$/s.exec(String(messages[0]?.content ?? ""))?.[1];
+    return say(`Test answer${voice ? ` (${voice})` : ""} to: ${asked.replace(/\n/g, " / ")}`);
+  }
   // The morning line (the app's own prompt): the facts' titles in one sentence; NOTHING when
   // the facts have no "Test" item (so a quiet day stays quiet).
   if (String(messages[0]?.content ?? "").startsWith("You write one morning line")) {

@@ -40,7 +40,14 @@ type TgMessage = {
   sender_chat?: { title?: string };
   text?: string;
   caption?: string;
-  reply_to_message?: { message_id: number; forum_topic_created?: { name?: string } };
+  reply_to_message?: {
+    message_id: number;
+    from?: TgUser;
+    forum_topic_created?: { name?: string };
+  };
+  /** Telegram's own marks in the words: a mention, a command, a link. */
+  entities?: { type: string; offset: number; length: number; user?: TgUser }[];
+  caption_entities?: { type: string; offset: number; length: number; user?: TgUser }[];
   poll?: { question?: string };
   /** The topic a message is in (only meaningful with `is_topic_message`). */
   message_thread_id?: number;
@@ -200,6 +207,27 @@ async function tellGroup(env: Env, chat: TelegramChat): Promise<"told" | "nothin
  * again with the new counts (the object does the drawing, and keeps at it if Telegram can't
  * be reached). `seq` is the number of Telegram's delivery: taps count in that order.
  */
+/**
+ * Whether a message addresses the bot, by Telegram's own marks: a mention of its @name, or a
+ * reply to something it said. Never a reading of the words.
+ */
+export function addressesBot(m: TgMessage, bot: string): boolean {
+  if (!bot) return false;
+  if (m.reply_to_message?.from?.username?.toLowerCase() === bot) return true;
+  const words = m.text ?? m.caption ?? "";
+  return [...(m.entities ?? []), ...(m.caption_entities ?? [])].some(
+    (e) =>
+      (e.type === "mention" && words.slice(e.offset, e.offset + e.length).toLowerCase() === `@${bot}`) ||
+      (e.type === "text_mention" && e.user?.username?.toLowerCase() === bot),
+  );
+}
+
+/** "/persona name" (or "/persona" alone): the name after it. Telegram's form for a command, like "/link". */
+export function personaCommand(text: string | undefined): { name: string; bot: string | null } | null {
+  const m = /^\/persona(?:@(\w+))?(?:\s+(.{1,40}))?\s*$/i.exec(text?.trim() ?? "");
+  return m ? { name: (m[2] ?? "").trim(), bot: m[1] ?? null } : null;
+}
+
 const ourName = (env: Env) =>
   botUsername(env)
     .then((n) => n.toLowerCase())
@@ -278,7 +306,7 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
   if (code !== null) {
     // Never kept: it carries a code. The bot says what happened, so everyone in the group
     // knows its messages are kept from here on.
-    const linked = code ? await redeemCode(env, code, chat) : null;
+    const linked = code ? await redeemCode(env, code, chat, m.from ? String(m.from.id) : null) : null;
     if (!linked) {
       await say(
         env,
@@ -309,8 +337,17 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
   if (!incoming) return;
   const command = edited ? null : commandOf(m.text);
   // A command written for another bot is not ours.
-  if (command && (!command.bot || command.bot.toLowerCase() === (await ourName(env))))
+  const voice = edited ? null : personaCommand(m.text);
+  if (voice && (!voice.bot || voice.bot.toLowerCase() === (await ourName(env))))
+    incoming.persona = voice.name;
+  else if (command && (!command.bot || command.bot.toLowerCase() === (await ourName(env))))
     incoming.command = command.name;
+  // Only a message that mentions someone or replies to someone can be addressing the bot.
+  const marked =
+    !edited &&
+    (m.reply_to_message?.from?.username ||
+      [...(m.entities ?? []), ...(m.caption_entities ?? [])].some((e) => e.type.endsWith("mention")));
+  if (marked && addressesBot(m, await ourName(env))) incoming.addressed = true;
   const ev: Incoming = { type: "message", message: incoming };
   if ((await group.receive(chat, ev)) !== "untold") return;
   if ((await tellGroup(env, chat)) === "told") await group.receive(chat, ev);

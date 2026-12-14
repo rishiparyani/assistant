@@ -77,6 +77,8 @@ export async function redeemCode(
   env: Pick<Env, "DB" | "TELEGRAM">,
   rawCode: string,
   chat: TelegramChat,
+  /** The Telegram account that sent the code: the one "/persona" is later taken from. */
+  fromTgId: string | null = null,
 ): Promise<{ name: string; already: boolean } | null> {
   const code = normalizeCode(rawCode);
   if (code.length !== CODE_LENGTH) return null;
@@ -103,6 +105,7 @@ export async function redeemCode(
     await env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
     return null;
   }
+  if (fromTgId) await telegramGroupOf(env, chat.id).noteLinker(row.user_id, fromTgId);
   // A group that got a new id from Telegram is still listed under the one it was linked with.
   const key = linked.key ?? chat.id;
   const listed = await env.DB.prepare(
@@ -226,6 +229,8 @@ export async function myTelegramGroups(ctx: UserCtx) {
         topics: s.topics,
         messages_kept: s.messages,
         last_message_at: s.last_message_at,
+        replies: s.replies,
+        persona: s.persona,
       };
     }),
   );
@@ -452,4 +457,41 @@ export async function telegramFormEntries(
     limit: i.limit,
   });
   return { group: { id: link.id, title: link.title }, ...list };
+}
+
+/** Whether the bot answers when it is addressed in this group, in which voice, and the voices set up. */
+export async function telegramReplies(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).repliesState(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function setTelegramReplies(
+  ctx: OpUserCtx,
+  i: { group_id: string; on?: boolean | null; persona?: string | null },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).setReplies(
+    { userId: ctx.user.id, source: ctx.source },
+    {
+      ...(typeof i.on === "boolean" ? { on: i.on } : {}),
+      // "plain" (or nothing in it) goes back to no voice.
+      ...(i.persona === undefined ? {} : { persona: i.persona && i.persona !== "plain" ? i.persona : null }),
+    },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function setTelegramPersona(
+  ctx: OpUserCtx,
+  i: { group_id: string; name: string; style: string | null; emoji?: string | null; also?: string[] | null },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).setPersona(
+    { userId: ctx.user.id, source: ctx.source },
+    { name: i.name, style: i.style, emoji: i.emoji ?? null, also: i.also ?? null },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
 }

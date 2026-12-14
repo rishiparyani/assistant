@@ -20,6 +20,9 @@ import {
   setTelegramForm,
   telegramFormEntries,
   telegramForms,
+  setTelegramPersona,
+  setTelegramReplies,
+  telegramReplies,
 } from "./service.ts";
 import { knownTimezone } from "./forms.ts";
 
@@ -274,6 +277,65 @@ export const telegramOperations = [
     http: { method: "DELETE", path: "/telegram/groups/:group_id/forms/:form_id" },
     input: GroupRef.extend({ form_id: Id }),
     handler: (ctx, i) => removeTelegramForm(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_replies",
+    tool: "telegram_replies",
+    description:
+      "Whether the bot answers by itself when it is addressed in a linked Telegram group, the voice it answers in, and the voices set up for the group.",
+    kind: "read",
+    http: { method: "GET", path: "/telegram/groups/:group_id/replies" },
+    input: GroupRef,
+    handler: (ctx, i) => telegramReplies(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_replies_set",
+    tool: "telegram_replies_set",
+    description:
+      "Turn on (or off) the bot answering by itself in a linked Telegram group when someone names it with @ or replies to one of its messages, and pick the voice it answers in (`persona`: a voice's name, or \"plain\"). The answer comes from a small model with no tools: it is handed only the pages put up for the group, what the group's forms made and the last things said there, and can read or change nothing else (nothing of my account). So put what it should be able to answer on a page (telegram_page_post). At most twenty answers an hour; the cost counts against my AI allowance.",
+    kind: "write",
+    http: { method: "PUT", path: "/telegram/groups/:group_id/replies" },
+    input: GroupRef.extend({
+      on: z.boolean().nullish(),
+      persona: z.string().trim().min(1).max(40).nullish(),
+    }),
+    handler: (ctx, i) =>
+      setTelegramReplies(ctx, {
+        group_id: i.group_id,
+        on: i.on,
+        ...(i.persona == null ? {} : { persona: i.persona }),
+      }),
+  }),
+  defineOperation({
+    id: "core.telegram_persona_set",
+    tool: "telegram_persona_set",
+    description:
+      "Add a voice the bot can answer in for a linked Telegram group, or replace the one with the same name: a name and a few lines on how it sounds (`style`), and optionally an `emoji` and other names it goes by (`also`). Each answer starts with the emoji and the name, put there by the app. A voice changes how answers sound, never what is true. Choose it with telegram_replies_set; in the group, the person who linked it can also send /persona and any of its names.",
+    kind: "write",
+    http: { method: "PUT", path: "/telegram/groups/:group_id/personas/:name" },
+    input: GroupRef.extend({
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(40)
+        .refine((n) => !/^(plain|off)$/i.test(n), { message: "This name means no voice" }),
+      style: z.string().trim().min(1).max(600),
+      emoji: z.string().trim().min(1).max(8).nullish(),
+      also: z.array(z.string().trim().min(1).max(40)).max(3).nullish(),
+    }),
+    handler: (ctx, i) => setTelegramPersona(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_persona_remove",
+    tool: "telegram_persona_remove",
+    description:
+      "Take a voice off a linked Telegram group. If the bot was answering in it, it answers plainly.",
+    kind: "write",
+    confirm: true,
+    http: { method: "DELETE", path: "/telegram/groups/:group_id/personas/:name" },
+    input: GroupRef.extend({ name: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => setTelegramPersona(ctx, { ...i, style: null }),
   }),
   defineOperation({
     id: "core.telegram_topics",
