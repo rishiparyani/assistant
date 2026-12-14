@@ -45,6 +45,8 @@ export interface FormRun {
   step: number;
   /** The number of this showing of a question (a question can be asked again). */
   visit: number;
+  /** Part of what the form makes is already made (its topic): the answers can no longer change. */
+  locked: boolean;
   /** The summary is showing its "which one to change" list. */
   menu: boolean;
   awaiting: boolean;
@@ -176,7 +178,7 @@ export function drawRun(run: FormRun): { text: string; keyboard: Keyboard } {
       keyboard: [
         [
           { text: "Create", callback_data: data(run, "ok") },
-          { text: "Change", callback_data: data(run, "ed") },
+          ...(run.locked ? [] : [{ text: "Change", callback_data: data(run, "ed") }]),
         ],
         [stop],
       ],

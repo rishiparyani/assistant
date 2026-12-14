@@ -1,7 +1,7 @@
 // Guided forms in a Telegram group (decision 2026-12-14 "Guided forms and mentions in
 // Telegram"): a form set up as data, run by anyone in the group through the bot's buttons.
 // Telegram is a stand-in (TELEGRAM_FAKE); every name and line here is made up.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
@@ -343,6 +343,65 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeSent).toHaveLength(sent);
     expect(shown(msg).text).toContain("▸ Day?");
     expect((await entriesOf(me.cookie, group.id)).map((e) => e.status)).toEqual(["in_progress"]);
+  });
+
+  it("takes no line written before the question as its answer, however late or often it arrives", async () => {
+    const me = await signUp("Test Form Early");
+    const chat = newChat("Test Form Early");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id, {
+      title: "Shopping",
+      steps: [
+        { label: "Shop", kind: "choice", choices: ["Test Market"] },
+        { label: "What", kind: "text" },
+      ],
+    });
+    await say(chat, 11, ANU, "/dinner");
+    const msg = fakeLastMessageId();
+    // Said while the first question (buttons) was up: not an answer to anything.
+    await say(chat, msg + 201, ANU, "back in a minute");
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Test Market"));
+    expect(shown(msg).text).toContain("▸ What?");
+    // That line delivered again, and one written even earlier arriving only now.
+    await say(chat, msg + 201, ANU, "back in a minute");
+    await say(chat, msg + 200, ANU, "one second");
+    expect(shown(msg).text).toContain("▸ What?");
+    await say(chat, msg + 202, ANU, "Rice");
+    expect(shown(msg).text).toContain("✓ What: Rice");
+  });
+
+  it("keeps the answers that named a topic once the topic is made", async () => {
+    const { chat, msg } = await toSummary("Test Form Half");
+    const topics = fakeTopics.length;
+    const posts = fakeSent.length;
+    const summary = shown(msg).keyboard;
+    // The topic is made, then Telegram refuses the post.
+    let release = () => {};
+    fakeNext.hold = new Promise<void>((r) => (release = r));
+    const tapped = tap(chat, msg, ANU, button(summary, "Create"));
+    await vi.waitFor(() => expect(fakeTopics).toHaveLength(topics + 1));
+    fakeNext.refused = true;
+    release();
+    await tapped;
+    expect(fakeSent).toHaveLength(posts);
+    expect(shown(msg).text).toContain("The topic is made, but Telegram didn't take the post.");
+    // No Change now (nor by a made-up tap): the topic's name stays true to the answers.
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((b) => b.text),
+    ).toEqual(["Create", "Stop"]);
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create").replace(/:ok$/, ":ed"));
+    expect(shown(msg).text).toContain("Is this right?");
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((b) => b.text),
+    ).toEqual(["Create", "Stop"]);
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeTopics).toHaveLength(topics + 1);
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: fakeTopics.at(-1)!.topic });
   });
 
   it("stops the earlier run when the same person starts again", async () => {
