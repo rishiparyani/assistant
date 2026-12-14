@@ -685,6 +685,44 @@ describe("Telegram groups", () => {
     expect(same.messages.map((m) => m.text)).toEqual(["One group, both of us"]);
   });
 
+  it("does not bring someone over again who took the group off before the move was retried", async () => {
+    const first = await signUp("Test Tele Retry First");
+    const second = await signUp("Test Tele Retry Second");
+    const { chat } = await link(first, { ...newChat("Test Retry Move"), type: "group" });
+    const next = { ...chat, id: chat.id - 21_000_000, type: "supergroup" };
+    await link(second, next);
+    const real = db();
+    let failed = false;
+    // The move stops after the second person was brought over, before it was finished off.
+    const flakyDb = {
+      prepare: (sql: string) => {
+        if (
+          sql.startsWith("update telegram_links set deleted_at = ? where chat_id = ? and user_id = ?") &&
+          !failed
+        ) {
+          failed = true;
+          throw new Error("the database was busy");
+        }
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const flakyEnv = { DB: flakyDb, TELEGRAM: (env as unknown as Env).TELEGRAM };
+    const to = { id: String(next.id), title: chat.title, type: "supergroup" };
+    await expect(groupMoved(flakyEnv, String(chat.id), to)).rejects.toThrow();
+    expect(failed).toBe(true);
+    const theirs = async () =>
+      (
+        await json<{ groups: { id: string; title: string }[] }>(
+          await call("/api/telegram/groups", { cookie: second.cookie }),
+        )
+      ).groups.filter((g) => g.title === "Test Retry Move");
+    // They take off every entry they have for it, then Telegram sends the move again.
+    for (const g of await theirs())
+      await call(`/api/telegram/groups/${g.id}`, { method: "DELETE", cookie: second.cookie });
+    await groupMoved(flakyEnv, String(chat.id), to);
+    expect(await theirs()).toEqual([]);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
