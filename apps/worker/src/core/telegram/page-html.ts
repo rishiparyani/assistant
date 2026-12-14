@@ -208,25 +208,33 @@ const SCRIPT = `
       .then(function (r) { clearTimeout(timer); return r; }, function (e) { clearTimeout(timer); throw e; });
   }
   // Each change carries a number that only grows, so the app can tell an old one from a new
-  // one; the page is redrawn from the answer to the newest thing asked, never an older one.
-  var turn = 0, seq = 0;
+  // one. While changes are still on their way the page stays as the person left it: an answer
+  // may not hold the others yet. Once the last one is back, its answer is drawn if nothing
+  // else was asked meanwhile; otherwise the page is fetched afresh, as it is after a failure.
+  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "";
   function mark(block, item, on) {
     var mine = ++turn;
     seq = Math.max(seq + 1, Date.now());
+    if (waiting) mixed = true;
+    waiting++;
     if (shown) draw(shown);
+    function settle(r, lost) {
+      waiting--;
+      if (lost) failed = lost;
+      else if (r.status === 404) failed = "gone";
+      else if (!(r.status === 200 && r.body && r.body.page)) failed = "That didn't save. Try again.";
+      if (waiting) return;
+      var bad = failed, again = mixed || mine !== turn;
+      failed = "";
+      mixed = false;
+      if (bad === "gone") return note("This page isn't available. It may have been taken down, or it is for people in another group.");
+      if (bad) oops(bad);
+      if (bad || again) return load(true);
+      draw(r.body.page);
+    }
     ask("/mark", { block: block, item: item, on: on, seq: seq }, 15000).then(
-      function (r) {
-        if (mine !== turn) return;
-        if (r.status === 200 && r.body && r.body.page) return draw(r.body.page);
-        if (r.status === 404) return note("This page isn't available. It may have been taken down, or it is for people in another group.");
-        oops("That didn't save. Try again.");
-        load(true);
-      },
-      function () {
-        if (mine !== turn) return;
-        oops("That didn't save. Check your connection.");
-        load(true);
-      },
+      function (r) { settle(r, ""); },
+      function () { settle(null, "That didn't save. Check your connection."); },
     );
   }
   function load(quiet) {
@@ -235,7 +243,7 @@ const SCRIPT = `
     if (!quiet) note("Loading…");
     ask("/page", {}, 15000).then(
       function (r) {
-        if (mine !== turn) return;
+        if (mine !== turn || waiting) return;
         if (r.status === 200 && r.body && r.body.page) return draw(r.body.page);
         if (r.status === 404) return note("This page isn't available. It may have been taken down, or it is for people in another group.");
         if (!quiet || !shown) note("Couldn't load the page.", true);
