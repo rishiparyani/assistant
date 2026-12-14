@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { call, json, signUp } from "./http.ts";
 import { fakeNext, fakeSent, webhookSecret } from "../src/core/telegram/client.ts";
-import { groupMoved } from "../src/core/telegram/service.ts";
+import { groupMoved, redeemCode } from "../src/core/telegram/service.ts";
 import { ensureTelegramWebhook, linkCommand, toIncoming } from "../src/core/telegram/routes.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
 import { toolList } from "../src/core/mcp/server.ts";
@@ -276,6 +276,41 @@ describe("Telegram groups", () => {
     expect(fakeSent.at(-1)?.text).toContain("isn't right or has run out");
     await hook(said(other, 2, `/link ${many[5]}`));
     expect(fakeSent.at(-1)?.text).toContain("Linked to");
+  });
+
+  it("finishes a link on the second delivery when the list could not be written the first time", async () => {
+    const me = await signUp("Test Tele Link Twice");
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    const chat = { ...newChat("Test Half Link"), id: String(-1001000000000 - ++chatSeq) };
+    const real = db();
+    let failed = false;
+    // The list of groups can't be written the first time.
+    const flakyDb = {
+      prepare: (sql: string) => {
+        if (sql.includes("insert into telegram_links") && !failed) {
+          failed = true;
+          throw new Error("the database was busy");
+        }
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const flakyEnv = { DB: flakyDb, TELEGRAM: (env as unknown as Env).TELEGRAM };
+    await expect(redeemCode(flakyEnv, made.code, chat)).rejects.toThrow();
+    // The same message again: the code is still good, the link is finished and reads as new.
+    expect(await redeemCode(flakyEnv, made.code, chat)).toEqual({
+      name: "Test Tele Link Twice",
+      already: false,
+    });
+    const list = await json<{ groups: { title: string }[] }>(
+      await call("/api/telegram/groups", { cookie: me.cookie }),
+    );
+    expect(list.groups.map((g) => g.title)).toContain("Test Half Link");
+    // And the code is used up now.
+    expect(
+      await redeemCode(flakyEnv, made.code, { ...chat, id: String(-1001000000000 - ++chatSeq) }),
+    ).toBeNull();
   });
 
   it("finishes a group's move on the second delivery when the first stopped half-way", async () => {

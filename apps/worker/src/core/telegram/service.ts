@@ -80,9 +80,10 @@ export async function redeemCode(
   const code = normalizeCode(rawCode);
   if (code.length !== CODE_LENGTH) return null;
   const hash = await hashToken(code);
-  // Taken in one statement, so two deliveries of the same message can't both use it.
+  // The code is used up last: if a step below fails, Telegram's re-delivery of the same
+  // message finds it still good and finishes the link (each step can be repeated).
   const row = await env.DB.prepare(
-    `delete from telegram_link_codes where code_hash = ? and expires_at > ? returning user_id`,
+    `select user_id from telegram_link_codes where code_hash = ? and expires_at > ?`,
   )
     .bind(hash, new Date().toISOString())
     .first<{ user_id: string }>();
@@ -91,6 +92,11 @@ export async function redeemCode(
     .bind(row.user_id)
     .first<{ name: string }>();
   if (!person) return null;
+  const listed = await env.DB.prepare(
+    `select 1 as x from telegram_links where chat_id = ? and user_id = ? and deleted_at is null`,
+  )
+    .bind(chat.id, row.user_id)
+    .first();
   const linked = await telegramGroupOf(env, chat.id).link(row.user_id, chat);
   await env.DB.prepare(
     `insert into telegram_links (id, chat_id, user_id, title) values (?, ?, ?, ?)
@@ -98,7 +104,9 @@ export async function redeemCode(
   )
     .bind(ulid(), chat.id, row.user_id, chat.title)
     .run();
-  return { name: person.name, already: linked.already };
+  await env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
+  // "Already" only when it was whole before: a link finished by a re-delivery is new to them.
+  return { name: person.name, already: linked.already && !!listed };
 }
 
 /** The group got a new chat id from Telegram (it became a supergroup): the links follow it. */
