@@ -91,8 +91,11 @@ export const fakeSent: {
   replyTo: number | null;
   topic: number | null;
   keyboard?: Keyboard;
+  mentions?: Mention[];
   poll?: { options: string[]; multiple: boolean };
 }[] = [];
+/** The messages the fake was asked to rewrite (words and buttons), newest last. */
+export const fakeRewrites: { chatId: string; messageId: number; text: string; keyboard: Keyboard }[] = [];
 /** What the fake was asked to change or answer after a tap on a button, newest last. */
 export const fakeEdits: { chatId: string; messageId: number; keyboard: Keyboard }[] = [];
 export const fakeToasts: { id: string; text: string }[] = [];
@@ -121,6 +124,9 @@ async function fakeCall<T>(record: () => void, answer: () => T): Promise<T> {
 /** The buttons under a message, row by row: a link, or a choice (its `data` comes back on a tap). */
 export type Keyboard = ({ text: string; url: string } | { text: string; callback_data: string })[][];
 
+/** A stretch of a message's words that names a person, so Telegram tells them. */
+export type Mention = { offset: number; length: number; userId: string };
+
 /** Posts a message in a chat (in one of its topics, when given); returns Telegram's id and time. */
 export async function sendMessage(
   env: TelegramClientEnv,
@@ -129,10 +135,19 @@ export async function sendMessage(
   replyTo: number | null = null,
   topic: number | null = null,
   keyboard: Keyboard | null = null,
+  mentions: Mention[] | null = null,
 ): Promise<{ messageId: number; at: string }> {
   if (isFake(env))
     return fakeCall(
-      () => fakeSent.push({ chatId, text, replyTo, topic, ...(keyboard ? { keyboard } : {}) }),
+      () =>
+        fakeSent.push({
+          chatId,
+          text,
+          replyTo,
+          topic,
+          ...(keyboard ? { keyboard } : {}),
+          ...(mentions?.length ? { mentions } : {}),
+        }),
       () => ({ messageId: ++fakeMessageId, at: new Date().toISOString() }),
     );
   const sent = await post<{ message_id: number; date: number }>(env, "sendMessage", {
@@ -142,6 +157,16 @@ export async function sendMessage(
     ...(topic ? { message_thread_id: topic } : {}),
     ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
     ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+    ...(mentions?.length
+      ? {
+          entities: mentions.map((m) => ({
+            type: "text_mention",
+            offset: m.offset,
+            length: m.length,
+            user: { id: Number(m.userId) },
+          })),
+        }
+      : {}),
   });
   return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString() };
 }
@@ -214,6 +239,44 @@ export async function editKeyboard(
     await post(env, "editMessageReplyMarkup", {
       chat_id: chatId,
       message_id: messageId,
+      reply_markup: { inline_keyboard: keyboard },
+    });
+  } catch (err) {
+    const again =
+      err instanceof TelegramError && (err.status === 0 || err.status === 429 || err.status >= 500);
+    if (again && err.kind !== "not_set_up") throw err;
+  }
+}
+
+/**
+ * Rewrites one of the bot's own messages: its words and the buttons under them. Like
+ * `editKeyboard`: Telegram saying no is the end of it, not reaching Telegram throws.
+ */
+export async function editMessage(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageId: number,
+  text: string,
+  keyboard: Keyboard,
+): Promise<void> {
+  if (isFake(env)) {
+    if (fakeNext.editDown > 0) {
+      fakeNext.editDown--;
+      throw new TelegramError(0, "unreachable");
+    }
+    if (fakeNext.editHold) {
+      const hold = fakeNext.editHold;
+      fakeNext.editHold = null;
+      await hold;
+    }
+    return void fakeRewrites.push({ chatId, messageId, text, keyboard });
+  }
+  try {
+    await post(env, "editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      disable_web_page_preview: true,
       reply_markup: { inline_keyboard: keyboard },
     });
   } catch (err) {

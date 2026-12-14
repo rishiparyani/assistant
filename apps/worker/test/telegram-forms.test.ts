@@ -1,0 +1,468 @@
+// Guided forms in a Telegram group (decision 2026-12-14 "Guided forms and mentions in
+// Telegram"): a form set up as data, run by anyone in the group through the bot's buttons.
+// Telegram is a stand-in (TELEGRAM_FAKE); every name and line here is made up.
+import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { call, json, signUp } from "./http.ts";
+import {
+  fakeLastMessageId,
+  fakeNext,
+  fakeRewrites,
+  fakeSent,
+  fakeToasts,
+  fakeTopics,
+  webhookSecret,
+  type Keyboard,
+} from "../src/core/telegram/client.ts";
+import { commandOf } from "../src/core/telegram/routes.ts";
+import { dateOptions, fill, type FormSpec } from "../src/core/telegram/forms.ts";
+
+const HOOK = "/api/telegram/webhook";
+let chatSeq = 0;
+let updateSeq = 500_000;
+let tapSeq = 0;
+const newChat = (title: string) => ({ id: -1002000000000 - ++chatSeq, type: "supergroup", title });
+type Chat = ReturnType<typeof newChat>;
+type Who = { id: number; first_name: string };
+const ANU: Who = { id: 701, first_name: "Test Anu" };
+const BIJU: Who = { id: 702, first_name: "Test Biju" };
+
+const hook = async (update: Record<string, unknown>) =>
+  call(HOOK, {
+    body: { update_id: ++updateSeq, ...update },
+    headers: { "x-telegram-bot-api-secret-token": (await webhookSecret({ TELEGRAM_FAKE: "1" })) as string },
+  });
+const say = (chat: Chat, id: number, who: Who, text: string, extra: Record<string, unknown> = {}) =>
+  hook({ message: { message_id: id, date: 1_800_000_000 + id, chat, from: who, text, ...extra } });
+const tap = (chat: Chat, messageId: number, who: Who, data: string, id?: string) =>
+  hook({
+    callback_query: {
+      id: id ?? `ftap-${++tapSeq}`,
+      from: who,
+      message: { message_id: messageId, chat },
+      data,
+    },
+  });
+
+async function link(me: Awaited<ReturnType<typeof signUp>>, chat: Chat) {
+  const { code } = await json<{ code: string }>(
+    await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+  );
+  await say(chat, 1, ANU, `/link ${code}`);
+  const { groups } = await json<{ groups: { id: string; title: string }[] }>(
+    await call("/api/telegram/groups", { cookie: me.cookie }),
+  );
+  return groups.find((g) => g.title === chat.title)!;
+}
+
+const DINNER = {
+  title: "Dinner plan",
+  steps: [
+    { label: "Meal", kind: "choice", choices: ["Dinner", "Lunch"] },
+    { label: "Day", kind: "date", weekdays: [5, 6, 0], other: true },
+    { label: "Place", kind: "choice", choices: ["Test Cafe", "Test Garden"], other: true },
+    { label: "Note", kind: "text", optional: true },
+  ],
+  topic: "{Meal}: {Day} at {Place}",
+  buttons: ["I'm in", "Can't make it"],
+  mention: true,
+};
+
+const setForm = (
+  cookie: string,
+  groupId: string,
+  body: Record<string, unknown> = DINNER,
+  command = "dinner",
+) => call(`/api/telegram/groups/${groupId}/forms/${command}`, { method: "PUT", cookie, body });
+
+/** The data of the button with these words under the run's message as last drawn. */
+function button(keyboard: Keyboard, text: string): string {
+  const b = keyboard.flat().find((k) => k.text === text);
+  if (!b || !("callback_data" in b)) throw new Error(`no button "${text}" in ${JSON.stringify(keyboard)}`);
+  return b.callback_data;
+}
+const shown = (messageId: number) => {
+  const drawn = fakeRewrites.filter((r) => r.messageId === messageId).at(-1);
+  if (drawn) return drawn;
+  const sent = fakeSent.at(-1)!;
+  return { text: sent.text, keyboard: sent.keyboard ?? [] };
+};
+const stubOf = (chat: Chat) =>
+  (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
+
+type Entry = {
+  by: string;
+  status: string;
+  answers: { label: string; value: string | null }[];
+  topic_id: string | null;
+  message_id: string | null;
+};
+const entriesOf = async (cookie: string, groupId: string) =>
+  (await json<{ entries: Entry[] }>(await call(`/api/telegram/groups/${groupId}/form-entries`, { cookie })))
+    .entries;
+
+/** Sets the form up, has Anu start it and answer up to the summary; returns the run's message. */
+async function toSummary(name: string, form: Record<string, unknown> = DINNER) {
+  const me = await signUp(name);
+  const chat = newChat(name);
+  const group = await link(me, chat);
+  expect((await setForm(me.cookie, group.id, form)).status).toBe(200);
+  await say(chat, 10, BIJU, "Shall we eat out this week?");
+  await say(chat, 11, ANU, "/dinner");
+  const msg = fakeLastMessageId();
+  await tap(chat, msg, ANU, button(shown(msg).keyboard, "Dinner"));
+  await tap(chat, msg, ANU, button(shown(msg).keyboard, shown(msg).keyboard[0]![0]!.text));
+  await tap(chat, msg, ANU, button(shown(msg).keyboard, "Test Cafe"));
+  await tap(chat, msg, ANU, button(shown(msg).keyboard, "Skip"));
+  expect(shown(msg).text).toContain("Is this right?");
+  return { me, chat, group, msg };
+}
+
+describe("Guided forms in a Telegram group", () => {
+  it("walks someone in the group through the steps and makes a topic with a post everyone can answer", async () => {
+    const me = await signUp("Test Form Owner");
+    const chat = newChat("Test Form Flat");
+    const group = await link(me, chat);
+    const set = await setForm(me.cookie, group.id);
+    expect(set.status).toBe(200);
+    const { form } = await json<{ form: { id: string; command: string; timezone: string } }>(set);
+    expect(form).toMatchObject({ command: "dinner", timezone: "Asia/Kolkata" });
+    await say(chat, 10, BIJU, "Shall we eat out this week?");
+    // Anyone in the group starts it: Biju never signed up for anything.
+    const sentBefore = fakeSent.length;
+    await say(chat, 11, BIJU, "/dinner@fake_test_bot");
+    expect(fakeSent).toHaveLength(sentBefore + 1);
+    const msg = fakeLastMessageId();
+    expect(fakeSent.at(-1)).toMatchObject({ replyTo: 11, text: "Dinner plan · Test Biju\n\n▸ Meal?" });
+    expect(
+      fakeSent
+        .at(-1)!
+        .keyboard!.flat()
+        .map((b) => b.text),
+    ).toEqual(["Dinner", "Lunch", "Stop"]);
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Lunch"));
+    expect(shown(msg).text).toContain("✓ Meal: Lunch");
+    expect(shown(msg).text).toContain("▸ Day?");
+    // The coming Fridays, Saturdays and Sundays, or their own words.
+    const days = shown(msg)
+      .keyboard.flat()
+      .map((b) => b.text);
+    expect(days).toHaveLength(8);
+    expect(days.slice(0, 6).every((d) => /^(Fri|Sat|Sun) \d{1,2} \w{3}$/.test(d))).toBe(true);
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Something else"));
+    expect(shown(msg).text).toContain("Send your answer as a message here.");
+    // Someone else talking meanwhile answers nothing.
+    await say(chat, msg + 101, ANU, "I can't on Monday");
+    expect(shown(msg).text).toContain("▸ Day?");
+    await say(chat, msg + 102, BIJU, "Next Wednesday evening");
+    expect(shown(msg).text).toContain("✓ Day: Next Wednesday evening");
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Test Garden"));
+    expect(shown(msg).text).toContain("▸ Note? Send your answer as a message here.");
+    await say(chat, msg + 103, BIJU, "Table for six");
+    expect(shown(msg).text).toContain("Is this right?");
+    // Change one answer from the summary, and come straight back to it.
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Change"));
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Meal"));
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Dinner"));
+    expect(shown(msg).text).toContain("✓ Meal: Dinner");
+    expect(shown(msg).text).toContain("Is this right?");
+    const topics = fakeTopics.length;
+    const posts = fakeSent.length;
+    await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Create"));
+    expect(fakeTopics).toHaveLength(topics + 1);
+    expect(fakeTopics.at(-1)).toMatchObject({ name: "Dinner: Next Wednesday evening at Test Garden" });
+    expect(fakeSent).toHaveLength(posts + 1);
+    const post = fakeSent.at(-1)!;
+    expect(post.topic).toBe(fakeTopics.at(-1)!.topic);
+    expect(post.text).toContain("Place: Test Garden");
+    expect(post.text).toContain("Note: Table for six");
+    expect(post.text).toContain("From Test Biju");
+    expect(post.keyboard).toEqual([
+      [
+        { text: "I'm in", callback_data: "c:0" },
+        { text: "Can't make it", callback_data: "c:1" },
+      ],
+    ]);
+    // The people who wrote in the group are named, each where their name stands.
+    expect(post.mentions!.map((m) => [m.userId, post.text.slice(m.offset, m.offset + m.length)])).toEqual([
+      ["702", "Test Biju"],
+      ["701", "Test Anu"],
+    ]);
+    expect(shown(msg)).toMatchObject({ keyboard: [] });
+    expect(shown(msg).text).toContain("Done ✓");
+    // Others answer the post with its buttons; all of it reads back through the connector.
+    await tap(chat, fakeLastMessageId(), ANU, "c:0");
+    const [entry] = await entriesOf(me.cookie, group.id);
+    expect(entry).toMatchObject({
+      by: "Test Biju",
+      status: "created",
+      answers: [
+        { label: "Meal", value: "Dinner" },
+        { label: "Day", value: "Next Wednesday evening" },
+        { label: "Place", value: "Test Garden" },
+        { label: "Note", value: "Table for six" },
+      ],
+    });
+    expect(entry!.topic_id).toBeTruthy();
+    const page = await json<{ messages: { id: string; choices?: { text: string; people: string[] }[] }[] }>(
+      await call(`/api/telegram/groups/${group.id}/messages?topic_id=${entry!.topic_id}`, {
+        cookie: me.cookie,
+      }),
+    );
+    expect(page.messages.find((m) => m.id === entry!.message_id)?.choices).toEqual([
+      { text: "I'm in", people: ["Test Anu"] },
+      { text: "Can't make it", people: [] },
+    ]);
+  });
+
+  it("makes one thing however often Create is tapped or delivered", async () => {
+    const { chat, msg } = await toSummary("Test Form Twice");
+    const create = button(shown(msg).keyboard, "Create");
+    const topics = fakeTopics.length;
+    const posts = fakeSent.length;
+    await Promise.all([tap(chat, msg, ANU, create, "ftap-same"), tap(chat, msg, ANU, create, "ftap-same")]);
+    await tap(chat, msg, ANU, create);
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(fakeTopics).toHaveLength(topics + 1);
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(fakeToasts.at(-1)?.text).toBe("Already done.");
+  });
+
+  it("lets only the person who started a run answer it, and ignores taps on steps already answered", async () => {
+    const me = await signUp("Test Form Mine");
+    const chat = newChat("Test Form Mine");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id);
+    await say(chat, 11, ANU, "/dinner");
+    const msg = fakeLastMessageId();
+    const first = shown(msg).keyboard;
+    await tap(chat, msg, BIJU, button(first, "Lunch"));
+    expect(fakeToasts.at(-1)?.text).toBe("This one is Test Anu's. Send /dinner to start your own.");
+    expect(shown(msg).text).toContain("▸ Meal?");
+    await tap(chat, msg, ANU, button(first, "Dinner"));
+    const drawn = fakeRewrites.length;
+    // A second tap on the first question (a double tap, or a late delivery) changes nothing.
+    await tap(chat, msg, ANU, button(first, "Lunch"));
+    expect(fakeToasts.at(-1)?.text).toBe("That one is already answered.");
+    expect(fakeRewrites).toHaveLength(drawn);
+    expect(shown(msg).text).toContain("✓ Meal: Dinner");
+    // A button made up by someone, or one from another message, does nothing.
+    await tap(chat, msg, ANU, "f:01ARZ3NDEKTSV4RRFFQ69G5FAV:1:c0");
+    await tap(chat, msg + 5, ANU, button(shown(msg).keyboard, "Stop"));
+    expect(shown(msg).text).toContain("▸ Day?");
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "in_progress" });
+  });
+
+  it("starts once for a command delivered twice, and takes a typed line once", async () => {
+    const me = await signUp("Test Form Repeat");
+    const chat = newChat("Test Form Repeat");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id, {
+      title: "Shopping",
+      steps: [
+        { label: "What", kind: "text" },
+        { label: "Where", kind: "text" },
+      ],
+    });
+    const sent = fakeSent.length;
+    await say(chat, 11, ANU, "/dinner");
+    await say(chat, 11, ANU, "/dinner");
+    expect(fakeSent).toHaveLength(sent + 1);
+    const msg = fakeLastMessageId();
+    // In a group Telegram numbers messages in order: the bot's question came after 11.
+    await say(chat, msg + 1, ANU, "Rice and lentils");
+    await say(chat, msg + 1, ANU, "Rice and lentils");
+    expect(shown(msg).text).toContain("✓ What: Rice and lentils");
+    expect(shown(msg).text).toContain("▸ Where?");
+    // An edit of that line, or a command, is not the next answer either.
+    await hook({
+      edited_message: {
+        message_id: msg + 1,
+        date: 1_800_000_900,
+        edit_date: 1_800_000_950,
+        chat,
+        from: ANU,
+        text: "Rice only",
+      },
+    });
+    await say(chat, msg + 2, ANU, "/help");
+    expect(shown(msg).text).toContain("▸ Where?");
+    await say(chat, msg + 3, ANU, "Test Market");
+    expect(shown(msg).text).toContain("Is this right?");
+    // With nothing set for it, Create posts the answers where the form was run: no topic.
+    const topics = fakeTopics.length;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeTopics).toHaveLength(topics);
+    expect(fakeSent.at(-1)).toMatchObject({
+      text: "Shopping\nWhat: Rice and lentils\nWhere: Test Market\n\nFrom Test Anu",
+      topic: null,
+    });
+    expect(fakeSent.at(-1)!.keyboard).toBeUndefined();
+    expect(fakeSent.at(-1)!.mentions).toBeUndefined();
+  });
+
+  it("stops the earlier run when the same person starts again", async () => {
+    const me = await signUp("Test Form Again");
+    const chat = newChat("Test Form Again");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id);
+    await say(chat, 11, ANU, "/dinner");
+    const first = fakeLastMessageId();
+    const old = shown(first).keyboard;
+    await say(chat, 12, ANU, "/dinner");
+    const second = fakeLastMessageId();
+    expect(second).not.toBe(first);
+    expect(shown(first)).toMatchObject({ keyboard: [] });
+    expect(shown(first).text).toContain("Stopped. Send /dinner to start again.");
+    await tap(chat, first, ANU, button(old, "Dinner"));
+    expect(fakeToasts.at(-1)?.text).toBe("These buttons are no longer in use.");
+    expect((await entriesOf(me.cookie, group.id)).map((e) => e.status)).toEqual(["in_progress", "stopped"]);
+  });
+
+  it("goes back to the summary when Telegram refuses, and never makes a second one when Telegram doesn't answer", async () => {
+    const { chat, msg, me, group } = await toSummary("Test Form Down");
+    const topics = fakeTopics.length;
+    const posts = fakeSent.length;
+    // Telegram says no to the topic (topics off, or the bot may not manage them).
+    fakeNext.refused = true;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeTopics).toHaveLength(topics);
+    expect(shown(msg).text).toContain("Couldn't make the topic.");
+    // Once that is put right the same button works, and makes exactly one of each.
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeTopics).toHaveLength(topics + 1);
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "created" });
+
+    // No answer at all: it may have been made, so nothing asks Telegram for it again.
+    const other = await toSummary("Test Form Lost");
+    const before = fakeTopics.length;
+    fakeNext.lost = true;
+    await tap(other.chat, other.msg, ANU, button(shown(other.msg).keyboard, "Create"));
+    expect(fakeTopics).toHaveLength(before + 1);
+    expect(shown(other.msg).text).toContain("may or may not have been made");
+    expect(shown(other.msg).keyboard).toEqual([]);
+    await runDurableObjectAlarm(stubOf(other.chat));
+    expect(fakeTopics).toHaveLength(before + 1);
+    expect((await entriesOf(other.me.cookie, other.group.id))[0]).toMatchObject({ status: "failed" });
+  });
+
+  it("carries a run on by itself: one left mid-way is not made twice, and a missed drawing is drawn", async () => {
+    const { chat, msg, me, group } = await toSummary("Test Form Alarm");
+    const stub = stubOf(chat);
+    // The object stopped while Telegram was being asked for the topic.
+    await runInDurableObject(stub, (_o, state) => {
+      state.storage.sql.exec(`update form_runs set state = 'creating', stage = 'topic'`);
+    });
+    const topics = fakeTopics.length;
+    await runDurableObjectAlarm(stub);
+    expect(fakeTopics).toHaveLength(topics);
+    expect(shown(msg).text).toContain("may or may not have been made");
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "failed" });
+
+    // A step's drawing that never reached Telegram is drawn on the object's next look.
+    const b = newChat("Test Form Draw");
+    const groupB = await link(me, b);
+    await setForm(me.cookie, groupB.id);
+    await say(b, 11, ANU, "/dinner");
+    const m = fakeLastMessageId();
+    const drawn = fakeRewrites.length;
+    fakeNext.editDown = 1;
+    await tap(b, m, ANU, button(shown(m).keyboard, "Dinner"));
+    expect(fakeRewrites).toHaveLength(drawn);
+    expect(await runDurableObjectAlarm(stubOf(b))).toBe(true);
+    expect(fakeRewrites).toHaveLength(drawn + 1);
+    expect(shown(m).text).toContain("▸ Day?");
+  });
+
+  it("keeps forms to the people who linked the group, and lets go of everything with the group", async () => {
+    const { chat, msg, me, group } = await toSummary("Test Form Gone");
+    const other = await signUp("Test Form Stranger");
+    expect((await setForm(other.cookie, group.id)).status).toBe(404);
+    expect((await call(`/api/telegram/groups/${group.id}/forms`, { cookie: other.cookie })).status).toBe(404);
+    expect(
+      (await call(`/api/telegram/groups/${group.id}/form-entries`, { cookie: other.cookie })).status,
+    ).toBe(404);
+    const { forms } = await json<{ forms: { id: string; command: string; steps: unknown[] }[] }>(
+      await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),
+    );
+    expect(forms).toHaveLength(1);
+    expect(forms[0]!.steps).toHaveLength(4);
+    // Taken off: the command starts nothing, a run under way can still be finished.
+    const gone = await call(`/api/telegram/groups/${group.id}/forms/${forms[0]!.id}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+    });
+    expect(gone.status).toBe(200);
+    const sent = fakeSent.length;
+    await say(chat, 40, BIJU, "/dinner");
+    expect(fakeSent).toHaveLength(sent);
+    // The group is taken off the account while the summary is showing: nothing is made.
+    const create = button(shown(msg).keyboard, "Create");
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const topics = fakeTopics.length;
+    await tap(chat, msg, ANU, create);
+    expect(fakeToasts.at(-1)?.text).toBe("These buttons are no longer in use.");
+    expect(fakeTopics).toHaveLength(topics);
+    const rows = await runInDurableObject(stubOf(chat), (_o, state) =>
+      state.storage.sql
+        .exec(`select (select count(*) from forms) + (select count(*) from form_runs) as n`)
+        .one(),
+    );
+    expect(rows.n).toBe(0);
+  });
+
+  it("refuses a form that could not be run", async () => {
+    const me = await signUp("Test Form Bad");
+    const group = await link(me, newChat("Test Form Bad"));
+    const bad = async (body: Record<string, unknown>, command = "plan") =>
+      (await setForm(me.cookie, group.id, { title: "Plan", steps: DINNER.steps, ...body }, command)).status;
+    expect(await bad({}, "link")).toBe(400);
+    expect(await bad({}, "Bad-Name")).toBe(400);
+    expect(await bad({ steps: [] })).toBe(400);
+    expect(await bad({ steps: [{ label: "Meal", kind: "choice" }] })).toBe(400);
+    expect(
+      await bad({
+        steps: [
+          { label: "Meal", kind: "text" },
+          { label: "meal", kind: "text" },
+        ],
+      }),
+    ).toBe(400);
+    expect(await bad({ timezone: "Nowhere/Land" })).toBe(400);
+    expect(await bad({})).toBe(200);
+  });
+
+  it("reads a command, a day and a filled-in line as what they are", () => {
+    expect(commandOf("/dinner")).toEqual({ name: "dinner", bot: null });
+    expect(commandOf(" /Dinner@Some_Bot ")).toEqual({ name: "dinner", bot: "Some_Bot" });
+    // Words after it, or in front, make it an ordinary message.
+    expect(commandOf("/dinner tomorrow")).toBeNull();
+    expect(commandOf("about /dinner")).toBeNull();
+    // Monday 14 December 2026, late evening in India (already the 15th there after 18:30 UTC).
+    const late = new Date("2026-12-14T19:00:00Z");
+    expect(dateOptions({ label: "Day", kind: "date", weekdays: [6, 0] }, late, "Asia/Kolkata")).toEqual([
+      "Sat 19 Dec",
+      "Sun 20 Dec",
+      "Sat 26 Dec",
+      "Sun 27 Dec",
+      "Sat 2 Jan",
+      "Sun 3 Jan",
+    ]);
+    expect(dateOptions({ label: "Day", kind: "date" }, late, "Asia/Kolkata")[0]).toBe("Tue 15 Dec");
+    expect(dateOptions({ label: "Day", kind: "date" }, late, "America/New_York")[0]).toBe("Mon 14 Dec");
+    const spec = {
+      title: "Plan",
+      timezone: "Asia/Kolkata",
+      steps: [
+        { label: "Meal", kind: "choice", choices: ["Dinner"] },
+        { label: "Place", kind: "text" },
+      ],
+      create: { topic: null, text: null, buttons: [], mention: false },
+    } satisfies FormSpec;
+    expect(fill("{meal} at {Place} {Other}", spec, ["Dinner", null])).toBe("Dinner at {Other}");
+  });
+});

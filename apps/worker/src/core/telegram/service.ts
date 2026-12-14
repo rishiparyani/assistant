@@ -8,6 +8,7 @@ import { AppError } from "../errors.ts";
 import { getSetting } from "../settings.ts";
 import { hashToken } from "../tokens.ts";
 import { telegramGroupOf, type ButtonInput, type PageBody, type TelegramChat } from "./telegram-object.ts";
+import type { FormSpec } from "./forms.ts";
 
 const CODE_MINUTES = 10;
 /** No look-alikes (0/O, 1/I/L), so a code read off a screen types right. */
@@ -409,4 +410,46 @@ export async function unlinkTelegramGroup(ctx: OpUserCtx, i: { group_id: string 
   // after the group was linked again, or a link that lands in between, leaves the newer state.
   if (!linked_now) await listLink(ctx.d1, row.chat_id, ctx.user.id, { linked: false, seq });
   return { group: { id: row.id, title: row.title }, ...done };
+}
+
+/** The guided forms set up for a group (forms.ts): each a command people in the group run. */
+export async function telegramForms(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const list = await telegramGroupOf(ctx.objects, link.chat_id).forms(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...list };
+}
+
+export async function setTelegramForm(
+  ctx: OpUserCtx,
+  i: { group_id: string; command: string; spec: FormSpec },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const form = await telegramGroupOf(ctx.objects, link.chat_id).setForm(
+    { userId: ctx.user.id, source: ctx.source },
+    { command: i.command, spec: i.spec },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, form };
+}
+
+export async function removeTelegramForm(ctx: OpUserCtx, i: { group_id: string; form_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).removeForm(
+    { userId: ctx.user.id, source: ctx.source },
+    i.form_id,
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function telegramFormEntries(
+  ctx: UserCtx,
+  i: { group_id: string; form_id?: string | null; limit: number },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const list = await telegramGroupOf(ctx.objects, link.chat_id).formEntries(ctx.user.id, {
+    ...(i.form_id ? { formId: i.form_id } : {}),
+    limit: i.limit,
+  });
+  return { group: { id: link.id, title: link.title }, ...list };
 }
