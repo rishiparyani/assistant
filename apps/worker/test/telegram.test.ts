@@ -1690,7 +1690,9 @@ describe("Telegram groups", () => {
       (await open(await initData(ANU.id, param, { at: Math.floor(Date.now() / 1000) - 2 * 86400 }))).status,
     ).toBe(404);
     expect((await open(await initData(ANU.id, null))).status).toBe(404);
-    expect((await open(await initData(ANU.id, param.slice(0, -1) + "0"))).status).toBe(404);
+    // (Another id: the last letter changed to one it isn't.)
+    const other = param.slice(0, -1) + (param.endsWith("0") ? "1" : "0");
+    expect((await open(await initData(ANU.id, other))).status).toBe(404);
     expect((await open(await initData(ANU.id, `n999_${page.id}`))).status).toBe(404);
     expect((await open(42)).status).toBe(404);
     expect(
