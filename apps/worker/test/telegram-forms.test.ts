@@ -504,6 +504,35 @@ describe("Guided forms in a Telegram group", () => {
     expect(shown(m).text).toContain("▸ Meal?");
   });
 
+  it("makes at most thirty a day in a group, however many runs have come and gone since", async () => {
+    const me = await signUp("Test Form Many");
+    const chat = newChat("Test Form Many");
+    const group = await link(me, chat);
+    const quick = {
+      title: "Quick",
+      steps: [{ label: "Meal", kind: "choice", choices: ["Dinner", "Lunch"] }],
+    };
+    expect((await setForm(me.cookie, group.id, quick)).status).toBe(200);
+    const fill = async () => {
+      await say(chat, fakeLastMessageId() + 1, ANU, "/dinner");
+      const m = fakeLastMessageId();
+      await tap(chat, m, ANU, button(shown(m).keyboard, "Dinner"));
+      await tap(chat, m, ANU, button(shown(m).keyboard, "Create"));
+      return m;
+    };
+    for (let i = 0; i < 30; i++) await fill();
+    expect((await entriesOf(me.cookie, group.id)).filter((e) => e.status === "created")).toHaveLength(30);
+    // Many more runs were started since, and the made ones are no longer kept.
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(`delete from form_runs`);
+    });
+    const posts = fakeSent.length;
+    const last = await fill();
+    expect(fakeToasts.at(-1)?.text).toBe("That's enough for one day. Try again tomorrow.");
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(shown(last).text).toContain("Is this right?");
+  });
+
   it("keeps forms to the people who linked the group, and lets go of everything with the group", async () => {
     const { chat, msg, me, group } = await toSummary("Test Form Gone");
     const other = await signUp("Test Form Stranger");

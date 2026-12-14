@@ -2333,16 +2333,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         return { toast: "", run: r.id };
       }
       if (action !== "ok") return stale;
-      const made = this.sql
-        .exec<{
-          n: number;
-        }>(
-          `select count(*) as n from form_runs where state in ('creating', 'done') and updated_at > ?`,
-          new Date(Date.now() - 24 * 3600_000).toISOString(),
-        )
-        .one().n;
-      if (made >= CREATES_A_DAY)
+      // Counted apart from the kept runs: those are let go of as new ones start, the day's count is not.
+      const day = Date.now() - 24 * 3600_000;
+      const made = (JSON.parse(getMeta(this.sql, "form_creates") ?? "[]") as number[]).filter((t) => t > day);
+      if (made.length >= CREATES_A_DAY)
         return { toast: "That's enough for one day. Try again tomorrow.", run: null };
+      setMeta(this.sql, "form_creates", JSON.stringify([...made, Date.now()]));
       this.moveRun(r.id, { state: "creating", note: "" });
       return { toast: "On it…", run: r.id };
     });
