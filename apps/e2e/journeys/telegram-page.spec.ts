@@ -418,3 +418,47 @@ test("a list shows only one person's rows when their name is picked, and keeps w
   await expect(page.getByText("Test soup")).toHaveCount(0);
   await expectNoSideways(page);
 });
+
+test("a part of a list row keeps its note and link when it is given another name", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows: Record<string, unknown>[] = [
+    {
+      id: "a",
+      title: "Test starters",
+      parts: [
+        { title: "Test soup", tag: "5m", note: "Test note", url: "https://example.test/soup" },
+        { title: "Test salad", sub: "Test line" },
+      ],
+    },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "menu", heading: "Menu", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  await page.route("**/api/telegram/app/edit", (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { row: Record<string, unknown> } };
+    rows = [edit.row];
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByLabel(/^Parts/).fill("Test broth | 5m\nTest salad | ");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Test broth")).toBeVisible();
+  expect(rows[0]!.parts).toEqual([
+    { title: "Test broth", tag: "5m", note: "Test note", url: "https://example.test/soup" },
+    { title: "Test salad", sub: "Test line" },
+  ]);
+  await expectNoSideways(page);
+});

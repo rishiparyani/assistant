@@ -189,10 +189,15 @@ function PageList(h) {
         if (v.indexOf("https://") === 0 && v.length <= 500 && v.indexOf(" ") < 0) links[0] = { text: links[0] ? links[0].text : "Open", url: v };
         else if (!v) links.shift();
         if (links.length) row.links = links;
-        var ps = parts.value.split("\n").map(function (line) {
+        // A part keeps what the form doesn't show (its line under, note, link): found by its
+        // title, or, when the title was changed, by its place, if no other line has that title.
+        var typed = parts.value.split("\n").map(function (line) { return line.split("|")[0].trim().slice(0, 120); });
+        var ps = parts.value.split("\n").map(function (line, at) {
           var bits = line.split("|"), pt = bits[0].trim().slice(0, 120), pk = (bits[1] || "").trim().slice(0, 12);
           if (!pt) return null;
           var old = (r.parts || []).filter(function (p) { return p.title === pt; })[0];
+          var there = (r.parts || [])[at];
+          if (!old && there && typed.indexOf(there.title) < 0) old = there;
           var p = { title: pt };
           if (pk) p.tag = pk;
           if (old) { if (old.sub) p.sub = old.sub; if (old.note) p.note = old.note; if (old.url) p.url = old.url; }
