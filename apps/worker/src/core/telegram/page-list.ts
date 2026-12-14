@@ -152,8 +152,15 @@ function PageList(h) {
   function got(i, max) { return i.value === i.was ? i.orig : i.value.trim().slice(0, max); }
   function form(b, s, r) {
     var fresh = !r;
-    var box = el("li", null, "ed");
-    var out = {};
+    // The boxes of an open form are made once and kept while it stays open (s.form), so
+    // whatever redraws the list (Compact, a name picked, Remove asking first) keeps what was typed.
+    var li = el("li", null, "ed");
+    var kept = s.form && s.form.id === s.editing ? s.form : null;
+    var box = kept ? kept.box : el("div");
+    var out = kept ? kept.out : {};
+    li.appendChild(box);
+    if (!kept) (function () {
+    s.form = { id: s.editing, box: box, out: out };
     if (r && isPause(r) || s.editing === "pause") {
       var word = field(box, "Pause label", r ? r.divider : "Pause", "f-div");
       out.read = function () { var v = got(word, 120); return v ? { id: r ? r.id : "r" + rid(10), divider: v } : null; };
@@ -228,6 +235,7 @@ function PageList(h) {
         return row;
       };
     }
+    })();
     var btns = el("div", null, "btns");
     btns.appendChild(btn(fresh ? "Add" : "Save", "chip main", function () {
       var row = out.read();
@@ -240,8 +248,8 @@ function PageList(h) {
       if (s.sure) btns.appendChild(btn("Yes, remove it", "chip warn", function () { change(b, { kind: "remove", id: r.id }); }));
       else btns.appendChild(btn("Remove", "chip warn", function () { s.sure = true; h.redraw(); }));
     }
-    box.appendChild(btns);
-    return box;
+    li.appendChild(btns);
+    return li;
   }
   function drag(b, list, handle, row, sec) {
     handle.addEventListener("keydown", function (ev) {
@@ -304,6 +312,7 @@ function PageList(h) {
   function draw(b) {
     var s = st(b.key);
     var edits = b.can_edit && !s.big;
+    if (!s.editing) s.form = null;
     var box = el("section", null, "list" + (compact && !s.big ? " compact" : "") + (s.big ? " bigview" : ""));
     if (s.big) {
       var top = el("div", null, "bigtop");

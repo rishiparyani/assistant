@@ -541,6 +541,11 @@ test("two people with the same part on a list row are both still there after the
   await page.getByRole("button", { name: "Edit" }).first().click();
   await page.getByLabel("Helper", { exact: true }).nth(1).fill("Test Dev");
   await page.locator("#f-note").fill("Test soak the pans\nTest dry them\nTest put away");
+  // What is typed stays when the list is drawn again under the open form.
+  await page.getByRole("button", { name: "Compact" }).click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("button", { name: "Yes, remove it" })).toBeVisible();
+  await expect(page.locator("#f-note")).toHaveValue("Test soak the pans\nTest dry them\nTest put away");
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => (rows[0]!.people as { name: string }[])[1]!.name).toBe("Test Dev");
   expect(rows[0]!.note).toBe("Test soak the pans\nTest dry them\nTest put away");
