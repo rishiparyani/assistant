@@ -43,6 +43,8 @@ export interface FormRun {
   fromName: string;
   /** The step being asked; `spec.steps.length` is the summary. */
   step: number;
+  /** The number of this showing of a question (a question can be asked again). */
+  visit: number;
   /** The summary is showing its "which one to change" list. */
   menu: boolean;
   awaiting: boolean;
@@ -131,7 +133,7 @@ export function createdTopic(run: FormRun): string {
   return (name || run.spec.title).slice(0, 128);
 }
 
-const data = (run: FormRun, action: string) => `f:${run.id}:${run.step}:${action}`;
+const data = (run: FormRun, action: string) => `f:${run.id}:${run.visit}:${action}`;
 const rows = (buttons: Keyboard[number]): Keyboard => {
   const out: Keyboard = [];
   for (let i = 0; i < buttons.length; i += 2) out.push(buttons.slice(i, i + 2));
@@ -195,7 +197,7 @@ export function drawRun(run: FormRun): { text: string; keyboard: Keyboard } {
 }
 
 /** A tap on one of a run's buttons, read from the button's own data; null for anything else. */
-export function readFormTap(raw: string): { runId: string; step: number; action: string } | null {
-  const m = /^f:([0-9A-Z]{26}):(\d{1,2}):([a-z]{1,2})(\d{0,2})$/.exec(raw);
-  return m ? { runId: m[1]!, step: Number(m[2]), action: m[3]! + m[4]! } : null;
+export function readFormTap(raw: string): { runId: string; visit: number; action: string } | null {
+  const m = /^f:([0-9A-Z]{26}):(\d{1,6}):([a-z]{1,2})(\d{0,2})$/.exec(raw);
+  return m ? { runId: m[1]!, visit: Number(m[2]), action: m[3]! + m[4]! } : null;
 }

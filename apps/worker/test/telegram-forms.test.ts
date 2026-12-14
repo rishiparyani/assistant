@@ -249,6 +249,7 @@ describe("Guided forms in a Telegram group", () => {
     expect(shown(msg).text).toContain("✓ Meal: Dinner");
     // A button made up by someone, or one from another message, does nothing.
     await tap(chat, msg, ANU, "f:01ARZ3NDEKTSV4RRFFQ69G5FAV:1:c0");
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Stop").replace(/:\d+:x$/, ":99:x"));
     await tap(chat, msg + 5, ANU, button(shown(msg).keyboard, "Stop"));
     expect(shown(msg).text).toContain("▸ Day?");
     expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "in_progress" });
@@ -300,6 +301,48 @@ describe("Guided forms in a Telegram group", () => {
     });
     expect(fakeSent.at(-1)!.keyboard).toBeUndefined();
     expect(fakeSent.at(-1)!.mentions).toBeUndefined();
+  });
+
+  it("tells a late tap on a question's first showing from one on its second", async () => {
+    const me = await signUp("Test Form Revisit");
+    const chat = newChat("Test Form Revisit");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id);
+    await say(chat, 11, ANU, "/dinner");
+    const msg = fakeLastMessageId();
+    const first = shown(msg).keyboard;
+    await tap(chat, msg, ANU, button(first, "Dinner"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, shown(msg).keyboard[0]![0]!.text));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Test Cafe"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Skip"));
+    const summary = shown(msg).keyboard;
+    await tap(chat, msg, ANU, button(summary, "Change"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Meal"));
+    expect(shown(msg).text).toContain("▸ Meal?");
+    // A tap from the first time the question was shown, delivered only now, picks nothing.
+    await tap(chat, msg, ANU, button(first, "Lunch"));
+    expect(fakeToasts.at(-1)?.text).toBe("That one is already answered.");
+    expect(shown(msg).text).toContain("▸ Meal?");
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Dinner"));
+    expect(shown(msg).text).toContain("Is this right?");
+    // Nor does a late tap on the summary as it first stood open the list again.
+    await tap(chat, msg, ANU, button(summary, "Change"));
+    expect(shown(msg).text).toContain("Is this right?");
+  });
+
+  it("keeps the newer run when an older command of the same person arrives late", async () => {
+    const me = await signUp("Test Form Late");
+    const chat = newChat("Test Form Late");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id);
+    await say(chat, 12, ANU, "/dinner");
+    const msg = fakeLastMessageId();
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Dinner"));
+    const sent = fakeSent.length;
+    await say(chat, 11, ANU, "/dinner");
+    expect(fakeSent).toHaveLength(sent);
+    expect(shown(msg).text).toContain("▸ Day?");
+    expect((await entriesOf(me.cookie, group.id)).map((e) => e.status)).toEqual(["in_progress"]);
   });
 
   it("stops the earlier run when the same person starts again", async () => {

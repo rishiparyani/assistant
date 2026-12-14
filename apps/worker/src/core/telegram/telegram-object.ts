@@ -224,6 +224,11 @@ const MIGRATIONS: Migrations = [
   create index form_runs_state_idx on form_runs (state, updated_at);
   create index form_runs_work_idx on form_runs (id) where draw > 0 or state = 'creating';
   `,
+  // Each showing of a question has its own number, so a tap on an earlier showing of the
+  // same question (it can be asked again from the summary) is told apart from one on this.
+  `
+  alter table form_runs add column visit integer not null default 0;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -267,6 +272,7 @@ type RunRow = {
   made_tg_id: number | null;
   draw: number;
   rev: number;
+  visit: number;
   created_at: string;
   updated_at: string;
 };
@@ -2101,6 +2107,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       fromId: r.from_id,
       fromName: r.from_name,
       step: r.step,
+      visit: r.visit,
       menu: r.menu === 1,
       awaiting: r.awaiting === 1,
       options: JSON.parse(r.options) as string[],
@@ -2115,8 +2122,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const cols = Object.keys(set);
     this.sql.exec(
       `update form_runs set ${cols.map((c) => `${c} = ?`).join(", ")}${cols.length ? ", " : ""}
-         draw = max(draw, 1), rev = rev + 1, updated_at = ? where id = ?`,
+         draw = max(draw, 1), rev = rev + 1, visit = visit + ?, updated_at = ? where id = ?`,
       ...(Object.values(set) as SqlStorageValue[]),
+      // A new question, or the summary's other face: the buttons shown before are of the past.
+      "step" in set || "menu" in set ? 1 : 0,
       nowIso(),
       id,
     );
@@ -2162,8 +2171,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       )
       .toArray()[0];
     if (!form || !m.fromId) return none;
-    // The same message delivered again starts nothing new.
-    if (this.sql.exec(`select 1 from form_runs where start_tg_id = ?`, m.tgId).toArray().length) return none;
+    // The same message delivered again starts nothing new; nor does a command from before
+    // the one this person's latest run started with, arriving late.
+    const latest = this.sql
+      .exec<{ at: number | null }>(`select max(start_tg_id) as at from form_runs where from_id = ?`, m.fromId)
+      .one().at;
+    if (latest !== null && m.tgId <= latest) return none;
     const open = this.sql
       .exec<{ id: string }>(`select id from form_runs where from_id = ? and state = 'open'`, m.fromId)
       .toArray()
@@ -2276,7 +2289,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const spec = JSON.parse(r.spec) as FormSpec;
       const n = spec.steps.length;
       const stale = { toast: "That one is already answered.", run: null };
-      if (tap.step !== r.step) return stale;
+      if (tap.visit !== r.visit) return stale;
       const { action } = tap;
       const index = /^[ce](\d{1,2})$/.exec(action)?.[1];
       if (action === "x") {
