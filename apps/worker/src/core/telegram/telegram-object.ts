@@ -179,7 +179,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     code?: string,
   ): Promise<{ title: string; already: boolean; key: string | null; seq: number; linked: boolean }> {
     const home = this.home();
-    if (home) return { ...(await home.stub.link(userId, chat, code)), key: home.key };
+    if (home) {
+      // A code applied here before this became another name for the group stays applied: the
+      // person was brought over then, so its repeat only asks how things stand.
+      if (code && getMeta(this.sql, `code:${code}`) !== null)
+        return { ...(await home.stub.linkState(userId)), key: home.key };
+      return { ...(await home.stub.link(userId, chat, code)), key: home.key };
+    }
     return this.ctx.storage.transactionSync(() => {
       const state = (already: boolean) => ({
         title: getMeta(this.sql, "title") ?? "",
@@ -216,6 +222,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       return state(already);
     });
+  }
+
+  /** How things stand for this person, changing nothing. */
+  async linkState(
+    userId: string,
+  ): Promise<{ title: string; already: boolean; key: string | null; seq: number; linked: boolean }> {
+    const linked = this.owners().includes(userId);
+    return {
+      title: getMeta(this.sql, "title") ?? "",
+      already: linked,
+      key: null,
+      seq: this.linkSeq(),
+      linked,
+    };
   }
 
   /**
@@ -406,10 +426,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
   ): Promise<TelegramMessageView> {
     const userId = actor.userId ?? "";
     this.need(userId);
-    if (getMeta(this.sql, "left_at") !== null)
-      throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
-    const chatId = getMeta(this.sql, "chat_id");
-    if (!chatId) throw new ObjectError("not_found", "No such Telegram group");
     const hash = await hashOf({ text: input.text, replyTo: input.replyTo ?? null });
     if (key) {
       const taken = this.ctx.storage.transactionSync(() => {
@@ -443,6 +459,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       }
     }
+    // Only a new post needs the bot in the group; one already answered above stays answered.
+    if (getMeta(this.sql, "left_at") !== null)
+      throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!chatId) throw new ObjectError("not_found", "No such Telegram group");
     // Only now the message replied to: a request already answered above must stay answered
     // even when that message has since gone (pruned, or the group got a new id).
     let replyTg: number | null = null;

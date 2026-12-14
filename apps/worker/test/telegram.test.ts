@@ -765,6 +765,61 @@ describe("Telegram groups", () => {
     expect(page.messages.map((m) => m.text)).toEqual(["Still linked for the second person"]);
   });
 
+  it("answers a post already made even after the bot was removed", async () => {
+    const me = await signUp("Test Tele Bot Gone");
+    const { chat, group } = await link(me, newChat("Test Bot Gone"));
+    const post = () =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "Water is back" },
+        idempotencyKey: "tele-bot-gone-1",
+      });
+    expect((await post()).status).toBe(201);
+    await hook({ my_chat_member: { chat, new_chat_member: { status: "left" } } });
+    expect((await post()).status).toBe(201);
+    const fresh = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "A new one" },
+    });
+    expect(fresh.status).toBe(409);
+  });
+
+  it("does not link again from a code used under the new id before the group was brought together", async () => {
+    const first = await signUp("Test Tele Receipt First");
+    const second = await signUp("Test Tele Receipt Second");
+    const { chat } = await link(first, { ...newChat("Test Receipt Move"), type: "group" });
+    const next = { id: String(chat.id - 25_000_000), title: chat.title, type: "supergroup" };
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: second.cookie, body: {} }),
+    );
+    const real = db();
+    let failed = false;
+    // The second person's code links the group under its new id, but can't be used up.
+    const flakyDb = {
+      prepare: (sql: string) => {
+        if (sql.startsWith("delete from telegram_link_codes where code_hash") && !failed) {
+          failed = true;
+          throw new Error("the database was busy");
+        }
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const flakyEnv = { DB: flakyDb, TELEGRAM: (env as unknown as Env).TELEGRAM };
+    await expect(redeemCode(flakyEnv, made.code, next)).rejects.toThrow();
+    await groupMoved(flakyEnv, String(chat.id), next);
+    const theirs = async () =>
+      (
+        await json<{ groups: { id: string; title: string }[] }>(
+          await call("/api/telegram/groups", { cookie: second.cookie }),
+        )
+      ).groups.filter((g) => g.title === "Test Receipt Move");
+    for (const g of await theirs())
+      await call(`/api/telegram/groups/${g.id}`, { method: "DELETE", cookie: second.cookie });
+    // Telegram delivers the same /link again.
+    expect(await redeemCode(flakyEnv, made.code, next)).toBeNull();
+    expect(await theirs()).toEqual([]);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
