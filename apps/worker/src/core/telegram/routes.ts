@@ -95,13 +95,15 @@ export function toIncoming(m: TgMessage): IncomingMessage | null {
 export function toTopicEvent(m: TgMessage): Extract<Incoming, { type: "topic" }> | null {
   const topic = m.message_thread_id;
   if (typeof topic !== "number") return null;
-  if (m.forum_topic_created) return { type: "topic", topic, name: m.forum_topic_created.name ?? "" };
+  // Telegram numbers a chat's messages in order, notices included.
+  const seq = m.message_id;
+  if (m.forum_topic_created) return { type: "topic", topic, seq, name: m.forum_topic_created.name ?? "" };
   if (m.forum_topic_edited)
     return typeof m.forum_topic_edited.name === "string"
-      ? { type: "topic", topic, name: m.forum_topic_edited.name }
+      ? { type: "topic", topic, seq, name: m.forum_topic_edited.name }
       : null;
-  if (m.forum_topic_closed !== undefined) return { type: "topic", topic, closed: true };
-  if (m.forum_topic_reopened !== undefined) return { type: "topic", topic, closed: false };
+  if (m.forum_topic_closed !== undefined) return { type: "topic", topic, seq, closed: true };
+  if (m.forum_topic_reopened !== undefined) return { type: "topic", topic, seq, closed: false };
   return null;
 }
 

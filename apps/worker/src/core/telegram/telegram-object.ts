@@ -65,6 +65,14 @@ const MIGRATIONS: Migrations = [
   );
   create unique index topics_id_idx on topics (id);
   `,
+  // Telegram's notices about a topic can arrive late or twice: each kind of news remembers
+  // the number of the notice it came from, and only a later one replaces it. And the look
+  // for an open topic's name has its own index.
+  `
+  alter table topics add column name_seq integer not null default 0;
+  alter table topics add column closed_seq integer not null default 0;
+  create index topics_open_name_idx on topics (lower(name)) where closed = 0;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -101,8 +109,11 @@ export interface IncomingMessage {
 export type Incoming =
   | { type: "message"; message: IncomingMessage }
   | { type: "title"; title: string }
-  /** A topic was made, renamed, closed or opened again (only what is given changes). */
-  | { type: "topic"; topic: number; name?: string; closed?: boolean }
+  /**
+   * A topic was made, renamed, closed or opened again (only what is given changes). `seq` is
+   * Telegram's number for the notice, which orders them however they arrive.
+   */
+  | { type: "topic"; topic: number; seq: number; name?: string; closed?: boolean }
   | { type: "left" }
   | { type: "joined" };
 
@@ -173,6 +184,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   private sql: SqlStorage;
+  /**
+   * Names of topics on their way to Telegram right now (lower case). Held in memory: it only
+   * matters while this object is waiting on Telegram, and the object stays up for that long.
+   */
+  private topicsBeingMade = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -376,27 +392,45 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * Notes a topic. `name` and `closed` are news from Telegram and replace what is known;
-   * `found` is the name a message carried (the one the topic was made with), used only while
-   * no name is known. Returns the topic's id here.
+   * Notes a topic. `name` and `closed` are news from Telegram, numbered by `seq` (the notice's
+   * own number): each replaces what is known only when it is later than the news already
+   * taken, so a notice that arrives late or again changes nothing. `found` is the name a
+   * message carried (the one the topic was made with), used only while no news of a name has
+   * come. Returns the topic's id here.
    */
-  private seeTopic(topic: number, o: { name?: string; closed?: boolean; found?: string }): string {
+  private seeTopic(
+    topic: number,
+    o: { seq?: number; name?: string; closed?: boolean; found?: string },
+  ): string {
     this.sql.exec(
       `insert into topics (tg_id, id, name, created_at) values (?, ?, '', ?) on conflict (tg_id) do nothing`,
       topic,
       ulid(),
       nowIso(),
     );
+    const seq = o.seq ?? 0;
     if (o.name !== undefined)
-      this.sql.exec(`update topics set name = ? where tg_id = ?`, o.name.slice(0, TOPIC_NAME_MAX), topic);
+      this.sql.exec(
+        `update topics set name = ?, name_seq = ? where tg_id = ? and name_seq < ?`,
+        o.name.slice(0, TOPIC_NAME_MAX),
+        seq,
+        topic,
+        seq,
+      );
     else if (o.found)
       this.sql.exec(
-        `update topics set name = ? where tg_id = ? and name = ''`,
+        `update topics set name = ? where tg_id = ? and name = '' and name_seq = 0`,
         o.found.slice(0, TOPIC_NAME_MAX),
         topic,
       );
     if (o.closed !== undefined)
-      this.sql.exec(`update topics set closed = ? where tg_id = ?`, o.closed ? 1 : 0, topic);
+      this.sql.exec(
+        `update topics set closed = ?, closed_seq = ? where tg_id = ? and closed_seq < ?`,
+        o.closed ? 1 : 0,
+        seq,
+        topic,
+        seq,
+      );
     return this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, topic).one().id;
   }
 
@@ -842,6 +876,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   async createTopic(actor: Actor, input: { name: string }, key: string | null): Promise<TelegramTopicView> {
     const userId = actor.userId ?? "";
     const name = input.name.trim().slice(0, TOPIC_NAME_MAX);
+    let reserved = false;
     try {
       return await this.outward({
         userId,
@@ -850,6 +885,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         thing: "topic",
         done: "made",
         prepare: () => {
+          // Two requests for one name at the same moment: the second finds the first on its
+          // way (Telegram is still answering, so there is no topic to point at yet).
+          if (this.topicsBeingMade.has(name.toLowerCase()))
+            throw new ObjectError("conflict", "A topic with this name is being made right now", {
+              reason: "name_taken",
+            });
           const same = this.sql
             .exec<{
               id: string;
@@ -860,12 +901,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
               reason: "name_taken",
               topic_id: same.id,
             });
+          this.topicsBeingMade.add(name.toLowerCase());
+          reserved = true;
           return null;
         },
         call: (chatId) => createTopic(this.env, chatId, name),
         keep: (made, _p, sameChat) => {
-          // Telegram's own notice of the new topic may have arrived first: one row either way.
-          const id = sameChat ? this.seeTopic(made.topic, { name }) : ulid();
+          // Telegram's own notice of the new topic may have arrived first: one row either way
+          // (the notice that a topic was made carries the topic's own number).
+          const id = sameChat ? this.seeTopic(made.topic, { seq: made.topic, name }) : ulid();
           audit(this.sql, actor, {
             action: "telegram.topic_create",
             entityType: "telegram_topic",
@@ -884,6 +928,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           { reason: "topics_unavailable" },
         );
       throw err;
+    } finally {
+      if (reserved) this.topicsBeingMade.delete(name.toLowerCase());
     }
   }
 

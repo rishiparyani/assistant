@@ -1022,6 +1022,13 @@ describe("Telegram groups", () => {
     await hook(topicNotice(chat, 35, 30, { forum_topic_reopened: {} }));
     expect((await post("tele-topic-closed-2")).status).toBe(201);
     expect(fakeSent.at(-1)).toMatchObject({ topic: 30, text: "Slot 14 too" });
+    // The older "closed" and the first name, delivered again after the newer news: nothing
+    // goes back.
+    await hook(topicNotice(chat, 34, 30, { forum_topic_closed: {} }));
+    await hook(topicNotice(chat, 30, 30, { forum_topic_created: { name: "Parking" } }));
+    topics = await topicsOf(me.cookie, group.id);
+    expect(topics[0]).toMatchObject({ name: "Parking, new", closed: false });
+    expect((await post("tele-topic-closed-3")).status).toBe(201);
   });
 
   it("makes a topic once per key, and posts and replies inside it", async () => {
@@ -1090,6 +1097,40 @@ describe("Telegram groups", () => {
     });
     expect(wrong.status).toBe(409);
     expect(fakeSent).toHaveLength(sentBefore);
+  });
+
+  it("makes one topic when two requests ask for the same name at the same moment", async () => {
+    const me = await signUp("Test Tele Topic Race");
+    const { group } = await link(me, forum("Test Topic Race"));
+    const make = (key: string) =>
+      call(`/api/telegram/groups/${group.id}/topics`, {
+        cookie: me.cookie,
+        body: { name: "Bins" },
+        idempotencyKey: key,
+      });
+    const before = fakeTopics.length;
+    let release!: () => void;
+    fakeNext.hold = new Promise<void>((r) => (release = r));
+    const first = make("tele-topic-race-1");
+    // The first is with Telegram; the second arrives meanwhile, under another key.
+    await new Promise((r) => setTimeout(r, 150));
+    const second = await make("tele-topic-race-2");
+    expect(second.status).toBe(409);
+    expect(await json(second)).toMatchObject({ error: { details: { reason: "name_taken" } } });
+    release();
+    expect((await first).status).toBe(201);
+    expect(fakeTopics.slice(before)).toHaveLength(1);
+    // Once it is made, the name is free to nobody, and the reservation is gone with a refusal.
+    expect((await make("tele-topic-race-3")).status).toBe(409);
+    fakeNext.refused = true;
+    const other = (key: string) =>
+      call(`/api/telegram/groups/${group.id}/topics`, {
+        cookie: me.cookie,
+        body: { name: "Lights" },
+        idempotencyKey: key,
+      });
+    expect((await other("tele-topic-race-4")).status).toBe(409);
+    expect((await other("tele-topic-race-5")).status).toBe(201);
   });
 
   it("says why a topic could not be made, and never makes one twice for a lost answer", async () => {
@@ -1168,7 +1209,7 @@ describe("Telegram groups", () => {
     expect(toTopicEvent({ message_id: 9, date: 1, chat, text: "hi", message_thread_id: 4 })).toBeNull();
     expect(
       toTopicEvent({ message_id: 9, date: 1, chat, message_thread_id: 4, forum_topic_closed: {} }),
-    ).toEqual({ type: "topic", topic: 4, closed: true });
+    ).toEqual({ type: "topic", topic: 4, seq: 9, closed: true });
   });
 
   it("offers its tools to outside assistants, and asks before taking a group off", () => {
