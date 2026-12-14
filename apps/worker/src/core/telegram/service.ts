@@ -343,6 +343,22 @@ function pageBody(i: { sections: PageBody["sections"]; blocks?: PageBody["blocks
   return blocks.length ? { sections: i.sections, blocks } : { sections: i.sections };
 }
 
+export async function telegramGuests(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).guests(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function setTelegramGuests(ctx: OpUserCtx, i: { group_id: string; people: string[] }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).setGuests(
+    { userId: ctx.user.id, source: ctx.source },
+    { people: i.people },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 export async function readTelegramPage(ctx: UserCtx, i: { group_id: string; page_id: string }) {
   const link = await myLink(ctx, i.group_id);
   const out = await telegramGroupOf(ctx.objects, link.chat_id).readPage(ctx.user.id, i.page_id);

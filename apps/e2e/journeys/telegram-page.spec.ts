@@ -1,6 +1,7 @@
 // A page opened inside Telegram: two things ticked quickly stay ticked, even when the answers
 // come back the wrong way round and the first to arrive does not hold the other tick yet.
-// And when a tick's answer never comes, it is sent again before the page is read, never guessed.
+// And when a tick's answer never comes, it is sent again before the page is read, never guessed;
+// the same holds for a change to a list on the page.
 // Telegram's own script and the page's answers are stood in for here, with made-up data.
 import { expect, test } from "@playwright/test";
 import { expectNoSideways } from "./helpers";
@@ -235,4 +236,58 @@ test("of two quick ticks one saved and one didn't: the one that didn't goes agai
   await held[2]!();
   await expect(bread).toHaveAttribute("aria-pressed", "false");
   expect(asked).toEqual(["Test bread:true", "Test milk:true", "Test bread:false"]);
+});
+
+test("a list row removed without a connection goes once the change is sent again", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let down = false;
+  let rows = [
+    { id: "a", title: "Test soup", tag: "", people: [] },
+    { id: "b", title: "Test salad", tag: "", people: [] },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "menu", heading: "Menu", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    down ? route.abort("internetdisconnected") : route.fulfill({ json: answer() }),
+  );
+  const asked: string[] = [];
+  await page.route("**/api/telegram/app/edit", (route) => {
+    if (down) return route.abort("internetdisconnected");
+    const { edit } = route.request().postDataJSON() as { edit: { kind: string; id?: string } };
+    asked.push(edit.kind);
+    if (edit.kind === "remove") rows = rows.filter((r) => r.id !== edit.id);
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  await expect(page.getByText("Test soup")).toBeVisible();
+  const remove = async () => {
+    await page.getByRole("button", { name: "Edit" }).first().click();
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, remove it" }).click();
+  };
+  down = true;
+  await remove();
+  await expect(page.getByRole("status")).toContainText("didn't save");
+  const again = page.getByRole("button", { name: "Try again" });
+  await expect(again).toBeVisible();
+
+  // Back on a connection: the same change goes again, and the row is gone.
+  down = false;
+  await again.click();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  await expect(page.getByText("Test soup")).toHaveCount(0);
+  expect(asked).toEqual(["remove"]);
+  await expectNoSideways(page);
 });
