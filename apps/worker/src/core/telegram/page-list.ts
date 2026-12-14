@@ -9,7 +9,7 @@ export const LIST_STYLE = String.raw`
 .list h2 { margin-bottom: 2px; }
 .count { margin: 0 0 10px; font-size: 13px; color: var(--tg-theme-hint-color, var(--muted)); font-variant-numeric: tabular-nums; }
 .chips, .tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
-.chip { min-height: 36px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--tg-theme-hint-color, var(--muted)); background: none; font-size: 14px; font-weight: 600; }
+.chip { min-height: 44px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--tg-theme-hint-color, var(--muted)); background: none; font-size: 14px; font-weight: 600; }
 .chip[aria-pressed="true"] { background: var(--tg-theme-button-color, var(--accent)); border-color: var(--tg-theme-button-color, var(--accent)); color: var(--tg-theme-button-text-color, var(--on)); }
 .chip.main { background: var(--tg-theme-text-color, var(--fg)); border-color: var(--tg-theme-text-color, var(--fg)); color: var(--tg-theme-bg-color, var(--bg)); }
 .hint { margin: 0 0 10px; font-size: 13px; color: var(--tg-theme-hint-color, var(--muted)); }
@@ -17,6 +17,9 @@ ol.rows { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--t
 [hidden] { display: none !important; }
 .row { display: grid; grid-template-columns: auto 2.8ch minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 10px 0; border-top: 0; border-bottom: 1px solid var(--tg-theme-section-separator-color, var(--line)); background: var(--tg-theme-secondary-bg-color, var(--card)); }
 .row.drag { position: relative; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); border-radius: 8px; }
+/* Small things to tap (the handle, a link, a tag in the compact view) look their size and take 44 px: the ::after is the part that is tapped. */
+.grip, .lnk, button.tag { position: relative; }
+.grip::after, .lnk::after, .compact button.tag::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 .grip { width: 32px; height: 44px; border: 0; background: none; color: var(--tg-theme-hint-color, var(--muted)); font-size: 18px; line-height: 1; touch-action: none; cursor: grab; }
 .num { white-space: nowrap; text-align: right; font-weight: 700; font-size: 18px; color: var(--tg-theme-hint-color, var(--muted)); font-variant-numeric: tabular-nums; }
 .what { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -31,6 +34,7 @@ ol.rows { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--t
 .lnk { border: 0; background: none; padding: 6px 0; font-size: 13px; font-weight: 600; color: var(--tg-theme-link-color, var(--accent)); }
 .side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .tag { min-width: 50px; min-height: 36px; padding: 4px 8px; border: 2px solid var(--tg-theme-text-color, var(--fg)); border-radius: 5px; background: var(--tg-theme-bg-color, var(--bg)); font: 700 16px ui-monospace, Menlo, Consolas, monospace; text-align: center; color: inherit; }
+button.tag { min-height: 44px; }
 input.tag { width: 76px; }
 .mark { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--tg-theme-link-color, var(--accent)); }
 .parts { display: flex; flex-direction: column; gap: 8px; margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--tg-theme-text-color, var(--fg)); }
@@ -47,7 +51,6 @@ input.tag { width: 76px; }
 .ed .chk { flex-direction: row; align-items: center; gap: 8px; font-size: 15px; color: inherit; min-height: 44px; }
 .ed .chk input { width: 22px; height: 22px; }
 .btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.btns .chip { min-height: 44px; }
 .warn { color: #b3261e; border-color: #b3261e; }
 @media (prefers-color-scheme: dark) { .warn { color: #ff8a80; border-color: #ff8a80; } }
 .compact .row { padding: 2px 0; }

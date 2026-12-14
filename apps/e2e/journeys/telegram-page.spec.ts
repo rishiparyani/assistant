@@ -593,3 +593,72 @@ test("a list row's tag opened and left as it was changes nothing, and a new one 
   expect(sent[0]).toEqual({ id: "a", title: "Test washing up", tag: "9m" });
   await expectNoSideways(page);
 });
+
+test("everything to tap on a list takes 44 px, in the full view and the compact one", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          title: "Test dinner",
+          group: "Test group",
+          updated_at: "2026-01-05T10:00:00.000Z",
+          blocks: [
+            {
+              type: "list",
+              key: "jobs",
+              heading: "Jobs",
+              rows: [
+                {
+                  id: "a",
+                  title: "Test washing up",
+                  tag: "5m",
+                  people: [{ role: "Helper", name: "Test Anu" }],
+                },
+              ],
+              can_edit: true,
+              people: [{ name: "Test Anu", role: "Helper" }],
+              undo: null,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/api/telegram/app");
+  // The point 21 px from a thing's middle, up, down and to each side, is still that thing.
+  const taken = (sel: string) =>
+    page.evaluate((q) => {
+      const out: string[] = [];
+      for (const el of document.querySelectorAll(q)) {
+        const b = el.getBoundingClientRect();
+        const x = b.left + b.width / 2;
+        const y = b.top + b.height / 2;
+        for (const [dx, dy] of [
+          [0, -21],
+          [0, 21],
+          [-21, 0],
+          [21, 0],
+        ] as const)
+          if (document.elementFromPoint(x + dx, y + dy) !== el)
+            out.push(`${q} "${el.textContent}" ${dx},${dy}`);
+      }
+      return out;
+    }, sel);
+  for (const view of ["full", "compact"]) {
+    expect(await page.locator(".chip").count()).toBeGreaterThan(3);
+    expect(await taken(".chip"), view).toEqual([]);
+    expect(await taken(".grip"), view).toEqual([]);
+    expect(await taken("button.tag"), view).toEqual([]);
+    if (view === "full") {
+      expect(await taken(".lnk"), view).toEqual([]);
+      await page.getByRole("button", { name: "Compact" }).click();
+    }
+  }
+  await expectNoSideways(page);
+});
