@@ -58,8 +58,6 @@ const MIGRATIONS: Migrations = [
 export const KEEP_MESSAGES = 5000;
 const TEXT_MAX = 4096;
 const SEND_TTL_MS = 24 * 3600_000;
-/** A send that never finished (the object stopped mid-way) may be tried again after this. */
-const SEND_STUCK_MS = 120_000;
 
 export interface TelegramChat {
   id: string;
@@ -214,17 +212,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   /**
    * Telegram turned the group into a "supergroup", which gives it a new chat id and starts its
-   * message numbers again: the people who linked it are handed to the new group's object, and
-   * this one stops (its earlier messages stay here, unread, until a reset).
+   * message numbers again. In two steps, so a failure in between is finished by Telegram's
+   * re-delivery: `moving` only names who linked it; once they are linked to the new group's
+   * object and the index points there, `moved` ends this one (its earlier messages stay
+   * here, unread, until a reset).
    */
-  async moved(): Promise<string[]> {
-    const owners = this.owners();
-    if (owners.length)
-      this.ctx.storage.transactionSync(() => {
-        this.sql.exec(`delete from owners`);
-        setMeta(this.sql, "left_at", nowIso());
-      });
-    return owners;
+  async moving(): Promise<string[]> {
+    return this.owners();
+  }
+
+  async moved(): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      if (!this.owners().length) return;
+      this.sql.exec(`delete from owners`);
+      setMeta(this.sql, "left_at", nowIso());
+    });
   }
 
   private prune() {
@@ -336,9 +338,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (key) {
       const taken = this.ctx.storage.transactionSync(() => {
         this.sql.exec(
-          `delete from sends where created_at < ? or (state = 'sending' and created_at < ?)`,
+          `delete from sends where created_at < ?`,
           new Date(Date.now() - SEND_TTL_MS).toISOString(),
-          new Date(Date.now() - SEND_STUCK_MS).toISOString(),
         );
         const row = this.sql
           .exec<{
@@ -365,16 +366,33 @@ export class TelegramGroupObject extends DurableObject<Env> {
           });
         if (taken.state === "sent" && taken.response_json)
           return JSON.parse(taken.response_json) as TelegramMessageView;
-        throw new ObjectError("conflict", "This message is still being sent. Read the group to see it.");
+        // Still "sending": on its way right now, or its outcome was never learnt (Telegram's
+        // answer was lost, or this object stopped mid-way). Either way it is never sent again
+        // for this key: a second copy in front of the whole group is worse than a missing one.
+        throw new ObjectError(
+          "conflict",
+          "This message may already have been posted (Telegram's answer didn't arrive). Read the group to check; to post it again, send it as a new request.",
+          { reason: "send_outcome_unknown" },
+        );
       }
     }
+    // What a finished send must still find true (an unlink meanwhile erases and bumps this).
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
     let sent: { messageId: number; at: string };
     try {
       sent = await sendMessage(this.env, chatId, input.text, replyTg);
     } catch (err) {
-      // Not posted: free the key so the same request can be tried again.
-      if (key) this.sql.exec(`delete from sends where key = ? and state = 'sending'`, key);
       const kind = err instanceof TelegramError ? err.kind : "unreachable";
+      // No answer (a timeout, a dropped connection): Telegram may have posted it. The key
+      // stays taken, so the same request is never sent a second time.
+      if (kind === "unreachable")
+        throw new ObjectError(
+          "conflict",
+          "Telegram didn't answer, so the message may or may not have been posted. Read the group to check before posting it again.",
+          { reason: "send_outcome_unknown" },
+        );
+      // Telegram said no: nothing was posted, so the same request can be tried again.
+      if (key) this.sql.exec(`delete from sends where key = ? and state = 'sending'`, key);
       if (kind === "gone") {
         setMeta(this.sql, "left_at", nowIso());
         throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
@@ -388,6 +406,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       throw new ObjectError("internal", "Telegram didn't take the message. Nothing was posted.");
     }
     return this.ctx.storage.transactionSync(() => {
+      // The group was taken off while Telegram was answering: what was erased stays erased.
+      if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || !this.owners().includes(userId))
+        throw new ObjectError(
+          "conflict",
+          "The group was taken off your account while this was being sent. It was posted in Telegram, and nothing of it is kept here.",
+        );
       const id = ulid();
       this.sql.exec(
         `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id)
@@ -441,6 +465,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (last) {
         this.sql.exec(`delete from messages`);
         this.sql.exec(`delete from sends`);
+        // A send still waiting on Telegram finds this changed and keeps nothing.
+        setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
       }
       audit(this.sql, actor, {
         action: "telegram.unlink",

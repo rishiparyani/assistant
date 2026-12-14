@@ -13,6 +13,8 @@ const CODE_MINUTES = 10;
 /** No look-alikes (0/O, 1/I/L), so a code read off a screen types right. */
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_LENGTH = 8;
+/** Codes one person can hold at once. */
+const MAX_CODES = 5;
 
 function newCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH * 2));
@@ -35,10 +37,18 @@ export const normalizeCode = (raw: string) =>
 export async function linkCode(ctx: UserCtx) {
   const code = newCode();
   const expires = new Date(Date.now() + CODE_MINUTES * 60_000).toISOString();
+  // A code is kept only as its hash, so a repeated request can't be answered with the same
+  // code again. Instead every code given stays good for its ten minutes: a retry, or two
+  // answers arriving out of order, never leaves the person holding a dead one. At most a few
+  // at a time (the oldest go first).
   await ctx.d1.batch([
+    ctx.d1.prepare(`delete from telegram_link_codes where expires_at < ?`).bind(new Date().toISOString()),
     ctx.d1
-      .prepare(`delete from telegram_link_codes where expires_at < ? or user_id = ?`)
-      .bind(new Date().toISOString(), ctx.user.id),
+      .prepare(
+        `delete from telegram_link_codes where user_id = ? and code_hash not in (
+           select code_hash from telegram_link_codes where user_id = ? order by expires_at desc limit ?)`,
+      )
+      .bind(ctx.user.id, ctx.user.id, MAX_CODES - 1),
     ctx.d1
       .prepare(`insert into telegram_link_codes (code_hash, user_id, expires_at) values (?, ?, ?)`)
       .bind(await hashToken(code), ctx.user.id, expires),
@@ -97,13 +107,17 @@ export async function groupMoved(
   fromChatId: string,
   to: TelegramChat,
 ): Promise<void> {
-  const owners = await telegramGroupOf(env, fromChatId).moved();
+  const from = telegramGroupOf(env, fromChatId);
+  // Each step can be repeated; the old group lets go of its people only after the new one
+  // has them and the index points there, so a failure anywhere is finished by the re-delivery.
+  const owners = await from.moving();
   const next = telegramGroupOf(env, to.id);
   for (const userId of owners) await next.link(userId, to);
-  // A repeat finds nothing left under the old id; someone already linked to the new one keeps theirs.
+  // Someone already linked to the new id keeps theirs (the old row then just stays behind).
   await env.DB.prepare(`update or ignore telegram_links set chat_id = ? where chat_id = ?`)
     .bind(to.id, fromChatId)
     .run();
+  await from.moved();
 }
 
 type LinkRow = { id: string; chat_id: string; title: string; linked_at: string };
@@ -131,7 +145,11 @@ export async function myTelegramGroups(ctx: UserCtx) {
     .all<LinkRow>();
   const groups = await Promise.all(
     results.map(async (r) => {
-      const s = await telegramGroupOf(ctx.objects, r.chat_id).summary(ctx.user.id);
+      // One group that can't be read (its object says no) never hides the others.
+      const s = await telegramGroupOf(ctx.objects, r.chat_id)
+        .summary(ctx.user.id)
+        .catch(() => null);
+      if (!s) return null;
       return {
         id: r.id,
         title: s.title || r.title,
@@ -142,7 +160,7 @@ export async function myTelegramGroups(ctx: UserCtx) {
       };
     }),
   );
-  return { groups };
+  return { groups: groups.filter((g) => g !== null) };
 }
 
 export async function readTelegramGroup(
