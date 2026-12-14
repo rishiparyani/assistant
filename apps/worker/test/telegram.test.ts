@@ -579,6 +579,26 @@ describe("Telegram groups", () => {
     expect((await read(me.cookie, group.id)).status).toBe(200);
   });
 
+  it("still posts to the new id when a link from the old id arrives late", async () => {
+    const me = await signUp("Test Tele Late Link");
+    const { chat, group } = await link(me, { ...newChat("Test Late Link"), type: "group" });
+    const plain = { DB: db(), TELEGRAM: (env as unknown as Env).TELEGRAM };
+    const next = { id: String(chat.id - 15_000_000), title: chat.title, type: "supergroup" };
+    await groupMoved(plain, String(chat.id), next);
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    // A /link sent before the move, delivered after it.
+    await redeemCode(plain, made.code, { ...chat, id: String(chat.id) });
+    const before = fakeSent.length;
+    const sent = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Lift is fixed" },
+    });
+    expect(sent.status).toBe(201);
+    expect(fakeSent.slice(before)[0]?.chatId).toBe(next.id);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");

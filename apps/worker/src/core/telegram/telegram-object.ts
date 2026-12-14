@@ -158,6 +158,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   private setChat(chat: TelegramChat) {
+    // A late word from the id the group had before it moved never puts that id back.
+    if (getMeta(this.sql, "moved_from") === chat.id) return;
     if (getMeta(this.sql, "chat_id") !== chat.id) setMeta(this.sql, "chat_id", chat.id);
     if (chat.title && getMeta(this.sql, "title") !== chat.title) setMeta(this.sql, "title", chat.title);
     if (chat.type && getMeta(this.sql, "type") !== chat.type) setMeta(this.sql, "type", chat.type);
