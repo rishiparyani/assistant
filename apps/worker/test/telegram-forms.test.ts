@@ -569,6 +569,39 @@ describe("Guided forms in a Telegram group", () => {
     expect(await runDurableObjectAlarm(stub)).toBe(false);
   });
 
+  it("stops a run whose message Telegram will no longer change, rather than take answers nobody was asked for", async () => {
+    const me = await signUp("Test Form Refused Edit");
+    const chat = newChat("Test Form Refused Edit");
+    const group = await link(me, chat);
+    const two = {
+      title: "Shopping",
+      steps: [
+        { label: "What", kind: "text" },
+        { label: "Where", kind: "text" },
+      ],
+    };
+    expect((await setForm(me.cookie, group.id, two)).status).toBe(200);
+    await say(chat, 11, ANU, "/dinner");
+    const m = fakeLastMessageId();
+    // The message was deleted in the group: Telegram says no to showing "Where?".
+    fakeNext.editRefused = true;
+    await say(chat, m + 101, ANU, "Rice");
+    expect(fakeNext.editRefused).toBe(false);
+    expect(shown(m).text).toContain("▸ What?");
+    await say(chat, m + 102, ANU, "and lentils");
+    const [entry] = await entriesOf(me.cookie, group.id);
+    expect(entry).toMatchObject({ status: "failed" });
+    expect(JSON.stringify(entry)).not.toContain("and lentils");
+    // Nothing is left to try again, and the command starts a fresh one.
+    const drawn = fakeRewrites.length;
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(false);
+    expect(fakeRewrites).toHaveLength(drawn);
+    await say(chat, m + 103, ANU, "/dinner");
+    expect(shown(fakeLastMessageId()).text).toContain("▸ What?");
+    expect(fakeLastMessageId()).not.toBe(m);
+  });
+
   it("makes at most thirty a day in a group, however many runs have come and gone since", async () => {
     const me = await signUp("Test Form Many");
     const chat = newChat("Test Form Many");

@@ -30,6 +30,8 @@ export class TelegramError extends Error {
   constructor(
     readonly status: number,
     readonly kind: "not_set_up" | "gone" | "busy" | "refused" | "unreachable",
+    /** Telegram's "no" to an edit only because the message already reads so. */
+    readonly same = false,
   ) {
     super(`Telegram ${kind} (${status})`);
     this.name = "TelegramError";
@@ -54,7 +56,15 @@ async function post<T>(env: TelegramClientEnv, method: string, body: unknown): P
     // 403: the bot was removed or blocked; 400 "chat not found" reads the same to a person.
     const kind = res.status === 429 ? "busy" : res.status === 403 ? "gone" : "refused";
     console.warn(`telegram: ${method} answered ${res.status}`);
-    throw new TelegramError(res.status, kind);
+    // Telegram's own reason for a 400, read only to tell "already reads so" from a real no.
+    const why =
+      res.status === 400
+        ? await res
+            .json()
+            .then((b) => String((b as { description?: unknown }).description ?? ""))
+            .catch(() => "")
+        : "";
+    throw new TelegramError(res.status, kind, why.includes("message is not modified"));
   }
   return ((await res.json()) as { result: T }).result;
 }
@@ -72,7 +82,10 @@ export const fakeNext: {
   editDown: number;
   /** The next redraw of a message's buttons waits on this before Telegram takes it. */
   editHold: Promise<void> | null;
+  /** Telegram says no to the next rewrite of a message (it was deleted, say). */
+  editRefused: boolean;
 } = {
+  editRefused: false,
   editDown: 0,
   editHold: null,
   lost: false,
@@ -249,8 +262,10 @@ export async function editKeyboard(
 }
 
 /**
- * Rewrites one of the bot's own messages: its words and the buttons under them. Like
- * `editKeyboard`: Telegram saying no is the end of it, not reaching Telegram throws.
+ * Rewrites one of the bot's own messages: its words and the buttons under them. Not reaching
+ * Telegram throws, so the caller tries again later. False when Telegram says no (the message
+ * was deleted, or the bot may no longer write there): nobody is looking at what was sent.
+ * A "no" only because the message already reads so counts as shown.
  */
 export async function editMessage(
   env: TelegramClientEnv,
@@ -258,7 +273,7 @@ export async function editMessage(
   messageId: number,
   text: string,
   keyboard: Keyboard,
-): Promise<void> {
+): Promise<boolean> {
   if (isFake(env)) {
     if (fakeNext.editDown > 0) {
       fakeNext.editDown--;
@@ -269,7 +284,9 @@ export async function editMessage(
       fakeNext.editHold = null;
       await hold;
     }
-    return void fakeRewrites.push({ chatId, messageId, text, keyboard });
+    if (fakeNext.editRefused) return (fakeNext.editRefused = false);
+    fakeRewrites.push({ chatId, messageId, text, keyboard });
+    return true;
   }
   try {
     await post(env, "editMessageText", {
@@ -279,10 +296,12 @@ export async function editMessage(
       disable_web_page_preview: true,
       reply_markup: { inline_keyboard: keyboard },
     });
+    return true;
   } catch (err) {
-    const again =
-      err instanceof TelegramError && (err.status === 0 || err.status === 429 || err.status >= 500);
+    if (!(err instanceof TelegramError)) return true;
+    const again = err.status === 0 || err.status === 429 || err.status >= 500;
     if (again && err.kind !== "not_set_up") throw err;
+    return err.kind === "not_set_up" || err.same;
   }
 }
 

@@ -2382,7 +2382,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (r.tg_id === null || !chatId)
           return void this.sql.exec(`update form_runs set draw = 0 where id = ?`, id);
         const drawn = drawRun(this.runOf(r));
-        await editMessage(this.env, chatId, r.tg_id, drawn.text, drawn.keyboard);
+        const shown = await editMessage(this.env, chatId, r.tg_id, drawn.text, drawn.keyboard);
+        if (!shown) {
+          // Telegram won't show it (the message was deleted, or the bot may not write there):
+          // a run still asking ends here, so nothing typed next answers a question nobody sees.
+          return void this.sql.exec(
+            `update form_runs set draw = 0, awaiting = case when state = 'open' then 0 else awaiting end,
+               note = case when state = 'open' then ? else note end,
+               state = case when state = 'open' then 'failed' else state end, updated_at = ?
+             where id = ? and rev = ?`,
+            `Its message could no longer be changed, so this stopped. Send /${this.runOf(r).command} again.`,
+            nowIso(),
+            id,
+            r.rev,
+          );
+        }
         // Changed while Telegram was taking it: drawn once more, as it stands now.
         this.sql.exec(`update form_runs set draw = 0 where id = ? and rev = ?`, id, r.rev);
       }
