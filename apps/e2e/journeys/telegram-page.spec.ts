@@ -445,6 +445,7 @@ test("a part of a list row keeps its note and link when it is given another name
       parts: [
         { title: "Test soup", tag: "5m", note: "Test note", url: "https://example.test/soup" },
         { title: "Test salad", sub: "Test line" },
+        { title: "Test salad", url: "https://example.test/second" },
       ],
     },
   ];
@@ -464,6 +465,11 @@ test("a part of a list row keeps its note and link when it is given another name
   });
 
   await page.goto("/api/telegram/app");
+  // Two parts with one title each keep their own details when nothing is changed.
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => (rows[0]!.parts as { url?: string }[])[2]?.url).toBe("https://example.test/second");
+  expect((rows[0]!.parts as { sub?: string }[])[1]).toEqual({ title: "Test salad", sub: "Test line" });
   await page.getByRole("button", { name: "Edit" }).first().click();
   await page.getByLabel(/^Parts/).fill("Test broth | 5m\nTest salad | ");
   await page.getByRole("button", { name: "Save" }).click();

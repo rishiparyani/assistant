@@ -196,12 +196,20 @@ function PageList(h) {
         // A part keeps what the form doesn't show (its line under, note, link): found by its
         // title, or, when the title was changed, by its place, if no other line has that title.
         var typed = parts.value.split("\n").map(function (line) { return line.split("|")[0].trim().slice(0, 120); });
+        // Each old part is handed to one line only (two parts may share a title): first to the
+        // line still in its place, then to the first other line with its title.
+        var was = r.parts || [], given = [], from = [];
+        typed.forEach(function (pt, at) { if (pt && was[at] && was[at].title === pt) { from[at] = was[at]; given[at] = true; } });
+        typed.forEach(function (pt, at) {
+          if (!pt || from[at]) return;
+          for (var k = 0; k < was.length; k++) if (!given[k] && was[k].title === pt) { from[at] = was[k]; given[k] = true; return; }
+        });
         var ps = parts.value.split("\n").map(function (line, at) {
           var bits = line.split("|"), pt = bits[0].trim().slice(0, 120), pk = (bits[1] || "").trim().slice(0, 12);
           if (!pt) return null;
-          var old = (r.parts || []).filter(function (p) { return p.title === pt; })[0];
-          var there = (r.parts || [])[at];
-          if (!old && there && typed.indexOf(there.title) < 0) old = there;
+          var old = from[at];
+          var there = was[at];
+          if (!old && there && !given[at] && typed.indexOf(there.title) < 0) old = there;
           var p = { title: pt };
           if (pk) p.tag = pk;
           if (old) { if (old.sub) p.sub = old.sub; if (old.note) p.note = old.note; if (old.url) p.url = old.url; }
