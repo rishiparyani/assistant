@@ -118,3 +118,63 @@ test("a tick that didn't save is taken back, and the next tap asks for it again"
   expect(asked).toEqual([true]);
   await expectNoSideways(page);
 });
+
+test("of two quick ticks one saved and one didn't: the page asks again rather than guess", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let down = false;
+  const done = new Set<string>();
+  const answer = () =>
+    pageOf(
+      ["Test bread", "Test milk"].map((text) => ({
+        text,
+        done: done.has(text),
+        by: done.has(text) ? "Test Ada" : null,
+      })),
+    );
+  await page.route("**/api/telegram/app/page", (route) =>
+    down ? route.abort("internetdisconnected") : route.fulfill({ json: answer() }),
+  );
+  const held: (() => Promise<void>)[] = [];
+  const asked: string[] = [];
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    const { item, on } = route.request().postDataJSON() as { item: string; on: boolean };
+    asked.push(`${item}:${on}`);
+    if (item === "Test milk" && down) return route.abort("internetdisconnected");
+    if (on) done.add(item);
+    else done.delete(item);
+    await new Promise<void>((go) => {
+      held.push(async () => {
+        await route.fulfill({ json: answer() });
+        go();
+      });
+    });
+  });
+
+  await page.goto("/api/telegram/app");
+  const bread = page.getByRole("button", { name: /Test bread/ });
+  const milk = page.getByRole("button", { name: /Test milk/ });
+  await bread.click();
+  await expect.poll(() => held.length).toBe(1);
+  down = true;
+  await milk.click();
+  await held[0]!();
+  // The bread is saved, the milk is not, and the page can't be read: nothing is guessed.
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  down = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(bread).toHaveAttribute("aria-pressed", "true");
+  await expect(milk).toHaveAttribute("aria-pressed", "false");
+  // A tap on the saved one takes it back; it is not sent as a tick once more.
+  await bread.click();
+  await expect.poll(() => held.length).toBe(2);
+  await held[1]!();
+  await expect(bread).toHaveAttribute("aria-pressed", "false");
+  expect(asked).toEqual(["Test bread:true", "Test milk:true", "Test bread:false"]);
+});

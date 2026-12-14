@@ -2014,6 +2014,24 @@ describe("Telegram groups", () => {
     });
     const moved = await json<Seen>(await mark(await as(ANU, "Test Anu"), "Sun", true, 206));
     expect(picks(moved)).toEqual({ Fri: [], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+
+    // Back to several picks each: an old pick from before, arriving late, is still old.
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: { title: page.title, blocks: [days(true)] },
+          idempotencyKey: "tele-one-3",
+        })
+      ).status,
+    ).toBe(200);
+    await mark(await as(ANU, "Test Anu"), "Fri", true, 205);
+    await mark(await as(BIJU, "Test Biju"), "Sun", true, 150);
+    const late = await json<Seen>(await open(await as(ANU, "Test Anu")));
+    expect(picks(late)).toEqual({ Fri: [], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+    const more = await json<Seen>(await mark(await as(ANU, "Test Anu"), "Fri", true, 207));
+    expect(picks(more)).toEqual({ Fri: ["Test Anu"], Sat: ["Test Biju"], Sun: ["Test Anu"] });
   });
 
   it("refuses a page with nothing on it, two blocks of one name, or a link that isn't https", async () => {

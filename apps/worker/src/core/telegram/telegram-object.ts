@@ -2219,18 +2219,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // The newest change this person's phone has made here. Kept apart from the mark, so it
       // holds when the mark is not there yet (an "off" arriving before its "on") or was
       // changed since by someone else: an older or repeated change of theirs changes nothing.
+      // What they did while the block took one pick each ('') still counts once it takes
+      // several, so an old pick from then arriving late is known as old.
       const seen = this.sql
         .exec<{
-          seq: number;
+          seq: number | null;
         }>(
-          `select seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
+          `select max(seq) as seq from page_mark_seen
+           where page_id = ?1 and block = ?2 and who = ?4 and (item = ?3 or item = '')`,
           pageId,
           mark.block,
           slot,
           viewer.tgId,
         )
-        .toArray()[0];
-      if (seen && seen.seq >= mark.seq) return;
+        .one().seq;
+      if (seen !== null && seen >= mark.seq) return;
       this.sql.exec(
         `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?3, ?4, ?5)
          on conflict (page_id, block, item, who) do update set seq = ?5`,

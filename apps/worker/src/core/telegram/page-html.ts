@@ -232,12 +232,15 @@ const SCRIPT = `
       if (waiting) return;
       var bad = failed, again = mixed || mine !== turn;
       failed = "";
-      mixed = false;
       if (bad === "gone") return note("This page isn't available. It may have been taken down, or it is for people in another group.");
       if (bad) {
         oops(bad);
-        if (sure) draw(JSON.parse(sure));
+        // Several were on their way and not all saved: what did is only known by asking, so
+        // the page is fetched in the open, and says so (with "Try again") if that fails too.
+        if (mixed || !sure) { mixed = false; return load(false); }
+        draw(JSON.parse(sure));
       }
+      mixed = false;
       if (bad || again) return load(true);
       answered(r.body.page);
     }
