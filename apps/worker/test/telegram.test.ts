@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { call, json, signUp } from "./http.ts";
 import { fakeNext, fakeSent, webhookSecret } from "../src/core/telegram/client.ts";
-import { groupMoved, redeemCode } from "../src/core/telegram/service.ts";
+import { groupMoved, redeemCode, unlinkTelegramGroup } from "../src/core/telegram/service.ts";
 import { ensureTelegramWebhook, linkCommand, toIncoming } from "../src/core/telegram/routes.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
 import { toolList } from "../src/core/mcp/server.ts";
@@ -503,6 +503,80 @@ describe("Telegram groups", () => {
     await hook(said(chat, 50, "From the old id"));
     const page = await json<{ messages: { text: string }[] }>(await read(me.cookie, group.id));
     expect(page.messages).toEqual([]);
+  });
+
+  it("answers a reply already posted even after the message it replied to has gone", async () => {
+    const me = await signUp("Test Tele Reply Gone");
+    const { chat, group } = await link(me, { ...newChat("Test Reply Gone"), type: "group" });
+    await hook(said(chat, 2, "Who has the spare key?"));
+    const first = await json<{ messages: { id: string }[] }>(await read(me.cookie, group.id));
+    const post = () =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "It is with the neighbour", reply_to: first.messages[0]!.id },
+        idempotencyKey: "tele-reply-gone-1",
+      });
+    const before = fakeSent.length;
+    expect((await post()).status).toBe(201);
+    // The group gets a new id: what was kept under the old numbers is let go.
+    const next = { id: String(chat.id - 13_000_000), title: chat.title, type: "supergroup" };
+    await groupMoved({ DB: db(), TELEGRAM: (env as unknown as Env).TELEGRAM }, String(chat.id), next);
+    expect((await post()).status).toBe(201);
+    expect(fakeSent.slice(before).filter((m) => m.text === "It is with the neighbour")).toHaveLength(1);
+    // A new request to reply to it is still told the message isn't there, and takes no key.
+    const fresh = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Thanks", reply_to: first.messages[0]!.id },
+      idempotencyKey: "tele-reply-gone-2",
+    });
+    expect(fresh.status).toBe(404);
+  });
+
+  it("keeps a group listed when it is linked again while an unlink is still being written", async () => {
+    const me = await signUp("Test Tele Unlink Race");
+    const { chat, group } = await link(me, newChat("Test Unlink Race"));
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    const real = db();
+    const plain = { DB: real, TELEGRAM: (env as unknown as Env).TELEGRAM };
+    const who = await real
+      .prepare(`select user_id from telegram_links where id = ?`)
+      .bind(group.id)
+      .first<{ user_id: string }>();
+    let raced = false;
+    // The list's write for the unlink is held until the group has been linked again.
+    const slowDb = {
+      prepare: (sql: string) => {
+        const stmt = real.prepare(sql);
+        if (!sql.includes("update telegram_links set deleted_at") || raced) return stmt;
+        raced = true;
+        return {
+          bind: (...args: unknown[]) => ({
+            run: async () => {
+              await redeemCode(plain, made.code, { ...chat, id: String(chat.id) });
+              return stmt.bind(...args).run();
+            },
+          }),
+        };
+      },
+    } as unknown as D1Database;
+    await unlinkTelegramGroup(
+      {
+        d1: slowDb,
+        objects: plain,
+        user: { id: who!.user_id },
+        source: "web",
+        idempotencyKey: "tele-unlink-race-1",
+      } as never,
+      { group_id: group.id },
+    );
+    expect(raced).toBe(true);
+    const list = await json<{ groups: { id: string }[] }>(
+      await call("/api/telegram/groups", { cookie: me.cookie }),
+    );
+    expect(list.groups.map((g) => g.id)).toContain(group.id);
+    expect((await read(me.cookie, group.id)).status).toBe(200);
   });
 
   it("reads commands and messages as what they are", () => {

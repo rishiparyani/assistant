@@ -103,17 +103,43 @@ export async function redeemCode(
   )
     .bind(key, row.user_id)
     .first();
-  await env.DB.prepare(
-    `insert into telegram_links (id, chat_id, user_id, title) values (?, ?, ?, ?)
-     on conflict (chat_id, user_id) do update set title = excluded.title,
-       linked_at = case when telegram_links.deleted_at is null then telegram_links.linked_at else excluded.linked_at end,
-       deleted_at = null`,
-  )
-    .bind(ulid(), key, row.user_id, chat.title)
-    .run();
+  await listLink(env.DB, key, row.user_id, { linked: true, seq: linked.seq, title: chat.title });
   await env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
   // "Already" only when it was whole before: a link finished by a re-delivery is new to them.
   return { name: person.name, already: linked.already && !!listed };
+}
+
+/**
+ * Writes what the group's object says (this person has it linked, or not) to the list of
+ * groups. The object numbers every change, and a row takes only a newer number than it has,
+ * so writes that arrive late, twice or out of order end on the object's latest word.
+ */
+async function listLink(
+  d1: D1Database,
+  key: string,
+  userId: string,
+  now: { linked: true; seq: number; title: string } | { linked: false; seq: number },
+): Promise<void> {
+  if (now.linked) {
+    await d1
+      .prepare(
+        `insert into telegram_links (id, chat_id, user_id, title, seq) values (?, ?, ?, ?, ?)
+         on conflict (chat_id, user_id) do update set title = excluded.title, seq = max(telegram_links.seq, excluded.seq),
+           linked_at = case when telegram_links.deleted_at is null then telegram_links.linked_at else excluded.linked_at end,
+           deleted_at = null
+         where excluded.seq > telegram_links.seq or telegram_links.deleted_at is null`,
+      )
+      .bind(ulid(), key, userId, now.title, now.seq)
+      .run();
+    return;
+  }
+  await d1
+    .prepare(
+      `update telegram_links set deleted_at = ?, seq = ?
+       where chat_id = ? and user_id = ? and deleted_at is null and seq < ?`,
+    )
+    .bind(new Date().toISOString(), now.seq, key, userId, now.seq)
+    .run();
 }
 
 /**
@@ -201,27 +227,17 @@ export async function sendToTelegramGroup(
 
 export async function unlinkTelegramGroup(ctx: OpUserCtx, i: { group_id: string }) {
   const row = await ctx.d1
-    .prepare(
-      `select id, chat_id, title, deleted_at, linked_at from telegram_links where id = ? and user_id = ?`,
-    )
+    .prepare(`select id, chat_id, title, deleted_at from telegram_links where id = ? and user_id = ?`)
     .bind(i.group_id, ctx.user.id)
-    .first<{ id: string; chat_id: string; title: string; deleted_at: string | null; linked_at: string }>();
+    .first<{ id: string; chat_id: string; title: string; deleted_at: string | null }>();
   if (!row) throw new AppError("not_found", "No such Telegram group");
   // The object first (it remembers the key, so a repeat is answered the same), then the index.
-  const { linked_now, ...done } = await telegramGroupOf(ctx.objects, row.chat_id).unlink(
+  const { linked_now, seq, ...done } = await telegramGroupOf(ctx.objects, row.chat_id).unlink(
     { userId: ctx.user.id, source: ctx.source },
     ctx.idempotencyKey,
   );
-  // A repeat of an old unlink, after the group was linked again, is answered as before but
-  // must not take the new link off the list: only the link that was read above goes, and
-  // only when the object no longer has this person.
-  if (!linked_now) {
-    await ctx.d1
-      .prepare(
-        `update telegram_links set deleted_at = ? where id = ? and deleted_at is null and linked_at = ?`,
-      )
-      .bind(new Date().toISOString(), row.id, row.linked_at)
-      .run();
-  }
+  // The list takes the object's word as it is now, by its number: a repeat of an old unlink
+  // after the group was linked again, or a link that lands in between, leaves the newer state.
+  if (!linked_now) await listLink(ctx.d1, row.chat_id, ctx.user.id, { linked: false, seq });
   return { group: { id: row.id, title: row.title }, ...done };
 }

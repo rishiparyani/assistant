@@ -145,6 +145,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!row) throw new ObjectError("not_found", "No such Telegram group");
   }
 
+  /**
+   * Counts every change to who has this group linked. The list of groups (D1) is written with
+   * this number and keeps only the newest, so a late or repeated write never undoes a newer one.
+   */
+  private linkSeq(): number {
+    return Number(getMeta(this.sql, "link_seq") ?? "0");
+  }
+
+  private bumpLinkSeq() {
+    setMeta(this.sql, "link_seq", String(this.linkSeq() + 1));
+  }
+
   private setChat(chat: TelegramChat) {
     if (getMeta(this.sql, "chat_id") !== chat.id) setMeta(this.sql, "chat_id", chat.id);
     if (chat.title && getMeta(this.sql, "title") !== chat.title) setMeta(this.sql, "title", chat.title);
@@ -155,7 +167,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   async link(
     userId: string,
     chat: TelegramChat,
-  ): Promise<{ title: string; already: boolean; key: string | null }> {
+  ): Promise<{ title: string; already: boolean; key: string | null; seq: number }> {
     const home = this.home();
     if (home) return { ...(await home.stub.link(userId, chat)), key: home.key };
     return this.ctx.storage.transactionSync(() => {
@@ -165,6 +177,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const already = this.owners().includes(userId);
       if (!already) {
         this.sql.exec(`insert into owners (user_id, linked_at) values (?, ?)`, userId, nowIso());
+        this.bumpLinkSeq();
         audit(
           this.sql,
           { userId, source: "system" },
@@ -176,7 +189,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           },
         );
       }
-      return { title: getMeta(this.sql, "title") ?? "", already, key: null };
+      return { title: getMeta(this.sql, "title") ?? "", already, key: null, seq: this.linkSeq() };
     });
   }
 
@@ -352,14 +365,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
       throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
     const chatId = getMeta(this.sql, "chat_id");
     if (!chatId) throw new ObjectError("not_found", "No such Telegram group");
-    let replyTg: number | null = null;
-    if (input.replyTo) {
-      const row = this.sql
-        .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, input.replyTo)
-        .toArray()[0];
-      if (!row) throw new ObjectError("not_found", "No such message to reply to in this group");
-      replyTg = row.tg_id;
-    }
     const hash = await hashOf({ text: input.text, replyTo: input.replyTo ?? null });
     if (key) {
       const taken = this.ctx.storage.transactionSync(() => {
@@ -374,16 +379,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
             response_json: string | null;
           }>(`select request_hash, state, response_json from sends where key = ?`, key)
           .toArray()[0];
-        if (!row) {
-          this.sql.exec(
-            `insert into sends (key, request_hash, state, created_at) values (?, ?, 'sending', ?)`,
-            key,
-            hash,
-            nowIso(),
-          );
-          return null;
-        }
-        return row;
+        return row ?? null;
       });
       if (taken) {
         if (taken.request_hash !== hash)
@@ -402,6 +398,24 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       }
     }
+    // Only now the message replied to: a request already answered above must stay answered
+    // even when that message has since gone (pruned, or the group got a new id).
+    let replyTg: number | null = null;
+    if (input.replyTo) {
+      const row = this.sql
+        .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, input.replyTo)
+        .toArray()[0];
+      if (!row) throw new ObjectError("not_found", "No such message to reply to in this group");
+      replyTg = row.tg_id;
+    }
+    // The key is taken before Telegram is called (nothing waits between here and the look above).
+    if (key)
+      this.sql.exec(
+        `insert into sends (key, request_hash, state, created_at) values (?, ?, 'sending', ?)`,
+        key,
+        hash,
+        nowIso(),
+      );
     // What a finished send must still find true (an unlink meanwhile erases and bumps this).
     const linked = getMeta(this.sql, "linked_gen") ?? "0";
     let sent: { messageId: number; at: string };
@@ -485,11 +499,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
   async unlink(
     actor: Actor,
     key: string | null,
-  ): Promise<{ unlinked: true; messages_removed: boolean; linked_now: boolean }> {
+  ): Promise<{ unlinked: true; messages_removed: boolean; linked_now: boolean; seq: number }> {
     const userId = actor.userId ?? "";
     const done = await idempotent(this.ctx.storage, key, await hashOf({ unlink: userId }), () => {
       this.need(userId);
       this.sql.exec(`delete from owners where user_id = ?`, userId);
+      this.bumpLinkSeq();
       const last = this.owners().length === 0;
       if (last) {
         this.sql.exec(`delete from messages`);
@@ -506,7 +521,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       return { unlinked: true as const, messages_removed: last };
     });
     // Read now, not remembered: a repeat of an old request says whether they are linked today.
-    return { ...done, linked_now: this.owners().includes(userId) };
+    return { ...done, linked_now: this.owners().includes(userId), seq: this.linkSeq() };
   }
 }
 

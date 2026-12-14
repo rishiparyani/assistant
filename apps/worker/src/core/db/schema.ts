@@ -2,7 +2,7 @@
 // Objects, docs/design/gig-centric.md §4). Conventions: ULID text ids, snake_case, UTC
 // ISO timestamps as text, indexes on every filtered column.
 import { sql } from "drizzle-orm";
-import { index, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { user } from "./auth-schema.ts";
 
 export * from "./auth-schema.ts";
@@ -236,6 +236,9 @@ export const telegramLinks = sqliteTable(
     title: text("title").notNull(),
     linkedAt: timestamp("linked_at"),
     deletedAt: text("deleted_at"),
+    // The group object's count of link changes this row was written from; only a newer one
+    // may change it (architecture rule 16: apply by sequence number).
+    seq: integer("seq").notNull().default(0),
   },
   (t) => [
     uniqueIndex("telegram_links_chat_user_idx").on(t.chatId, t.userId),
