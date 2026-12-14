@@ -1,7 +1,7 @@
 // A page opened inside Telegram: two things ticked quickly stay ticked, even when the answers
 // come back the wrong way round and the first to arrive does not hold the other tick yet.
 // And when a tick's answer never comes, it is sent again before the page is read, never guessed;
-// the same holds for a change to a list on the page.
+// the same holds for a change to a list on the page, and list changes go one at a time.
 // Telegram's own script and the page's answers are stood in for here, with made-up data.
 import { expect, test } from "@playwright/test";
 import { expectNoSideways } from "./helpers";
@@ -289,5 +289,61 @@ test("a list row removed without a connection goes once the change is sent again
   await expect(page.getByText("Test salad")).toBeVisible();
   await expect(page.getByText("Test soup")).toHaveCount(0);
   expect(asked).toEqual(["remove"]);
+  await expectNoSideways(page);
+});
+
+test("list changes made quickly are sent one at a time, in the order they were made", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows = [
+    { id: "a", title: "Test soup", tag: "", people: [] },
+    { id: "b", title: "Test salad", tag: "", people: [] },
+    { id: "c", title: "Test bread", tag: "", people: [] },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "menu", heading: "Menu", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  const arrived: string[] = [];
+  const held: (() => Promise<void>)[] = [];
+  await page.route("**/api/telegram/app/edit", async (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { id: string } };
+    arrived.push(edit.id);
+    await new Promise<void>((go) => {
+      held.push(async () => {
+        rows = rows.filter((r) => r.id !== edit.id);
+        await route.fulfill({ json: answer() });
+        go();
+      });
+    });
+  });
+
+  await page.goto("/api/telegram/app");
+  const remove = async () => {
+    await page.getByRole("button", { name: "Edit" }).first().click();
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, remove it" }).click();
+  };
+  await remove();
+  await remove();
+  await expect(page.getByText("Test soup")).toHaveCount(0);
+  await expect(page.getByText("Test salad")).toHaveCount(0);
+  // The second waits for the first to be answered.
+  await page.waitForTimeout(400);
+  expect(arrived).toEqual(["a"]);
+  await held[0]!();
+  await expect.poll(() => arrived).toEqual(["a", "b"]);
+  await held[1]!();
+  await expect(page.getByText("Test bread")).toBeVisible();
+  await expect(page.getByText("Test salad")).toHaveCount(0);
   await expectNoSideways(page);
 });

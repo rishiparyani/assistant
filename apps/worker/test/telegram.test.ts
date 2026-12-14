@@ -1,7 +1,7 @@
 // Telegram groups for outside assistants (decision 2026-12-14): the webhook, linking a group
 // with a code, reading and posting, and who may. Telegram itself is a stand-in
 // (TELEGRAM_FAKE); every name and message here is made up.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
@@ -2228,6 +2228,46 @@ describe("Telegram groups", () => {
         (_o, state) => state.storage.sql.exec<{ n: number }>(`select count(*) as n from guests`).one().n,
       ),
     ).toBe(0);
+  });
+
+  it("ignores a list change sent again after many others, and takes back changes made in one instant newest first", async () => {
+    const me = await signUp("Test Tele List Order");
+    const { chat, group } = await link(me);
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-order-1", {
+        sections: undefined,
+        blocks: [{ type: "list", heading: "Running order", rows: ROWS }],
+      }),
+    );
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const anu = () => initData(ANU.id, param, { name: "Test Anu" });
+    let n = 0;
+    const edit = async (e: Record<string, unknown>, key = `test-order-${++n}`) =>
+      json<Listed>(
+        await call(`${APP}/edit`, { body: { init_data: await anu(), block: "Running order", key, edit: e } }),
+      );
+    const order = (seen: Listed) => seen.page.blocks[0]!.rows.map((r) => r.id).join("");
+    const first = (id: string) => ({ kind: "move", id, after: null });
+
+    // More changes after it than the record of changes holds; then it arrives once more.
+    expect(order(await edit(first("d"), "test-order-old"))).toBe("dabpc");
+    let now = "";
+    for (let i = 0; i < 22; i++) now = order(await edit(first(i % 2 ? "b" : "a")));
+    expect(now).toBe("badpc");
+    expect(order(await edit(first("d"), "test-order-old"))).toBe("badpc");
+
+    // Six changes in the same millisecond, then taken back one by one: newest first.
+    const at = Date.now();
+    const frozen = vi.spyOn(Date, "now").mockReturnValue(at);
+    try {
+      const was = [now];
+      for (let i = 0; i < 6; i++) was.push(order(await edit(first(["c", "p", "d"][i % 3]!))));
+      expect(new Set(was).size).toBeGreaterThan(3);
+      for (let i = 5; i >= 0; i--) expect(order(await edit({ kind: "undo" }))).toBe(was[i]);
+    } finally {
+      frozen.mockRestore();
+    }
   });
 
   it("refuses a page with nothing on it, two blocks of one name, or a link that isn't https", async () => {

@@ -239,34 +239,59 @@ const SCRIPT = `
     seq = Math.max(seq + 1, Date.now());
     change("/mark", { block: block, item: item, on: on, seq: seq });
   }
+  // Changes to a list go one at a time, in the order they were made: the next is sent when
+  // the one before it is answered. When one's answer never comes, it and those waiting
+  // behind it are owed together, in that order.
+  var line = [], sending = false;
   function change(path, body) {
-    var mine = ++turn;
+    var job = { path: path, body: body, mine: ++turn };
     if (waiting) mixed = true;
     waiting++;
     if (shown) draw(shown);
-    function settle(r, lost) {
-      waiting--;
-      if (lost) { failed = lost; owed.push({ path: path, body: body }); }
-      else if (r.status === 404) failed = "gone";
+    if (path === "/edit") {
+      if (sending) return void line.push(job);
+      sending = true;
+    }
+    send(job);
+  }
+  function send(job) {
+    ask(job.path, job.body, 15000).then(
+      function (r) { settle(job, r, ""); },
+      function () { settle(job, null, "That didn't save. Check your connection."); },
+    );
+  }
+  function settle(job, r, lost) {
+    waiting--;
+    if (lost) {
+      failed = lost;
+      owed.push(job);
+      if (job.path === "/edit") {
+        waiting -= line.length;
+        owed = owed.concat(line);
+        line = [];
+        sending = false;
+      }
+    } else {
+      if (r.status === 404) failed = "gone";
       else if (r.status === 429) failed = "That's enough changes for one day.";
       else if (!(r.status === 200 && r.body && r.body.page)) failed = "That didn't save. Try again.";
-      if (waiting) return;
-      var bad = failed, again = mixed || mine !== turn;
-      failed = "";
-      mixed = false;
-      // No longer theirs to change, or gone: shown as it now is.
-      if (bad === "gone") { oops("That didn't save."); return load(false); }
-      if (bad) {
-        oops(bad);
-        return load(false);
+      if (job.path === "/edit") {
+        var next = line.shift();
+        if (next) send(next); else sending = false;
       }
-      if (again) return load(true);
-      answered(r.body.page);
     }
-    ask(path, body, 15000).then(
-      function (r) { settle(r, ""); },
-      function () { settle(null, "That didn't save. Check your connection."); },
-    );
+    if (waiting) return;
+    var bad = failed, again = mixed || job.mine !== turn;
+    failed = "";
+    mixed = false;
+    // No longer theirs to change, or gone: shown as it now is.
+    if (bad === "gone") { oops("That didn't save."); return load(false); }
+    if (bad) {
+      oops(bad);
+      return load(false);
+    }
+    if (again) return load(true);
+    answered(r.body.page);
   }
   function load(quiet) {
     var mine = ++turn;

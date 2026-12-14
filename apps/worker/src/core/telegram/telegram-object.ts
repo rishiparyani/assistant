@@ -318,6 +318,20 @@ const MIGRATIONS: Migrations = [
   create unique index page_changes_key_idx on page_changes (page_id, key);
   create index page_changes_page_idx on page_changes (page_id, id);
   `,
+  // Changes in the order they were made (`n` only grows; two ids made in one millisecond
+  // say nothing of their order), and the names of the changes already dealt with, kept a
+  // day apart from the record of changes, which holds only the newest few.
+  `
+  alter table page_changes add column n integer not null default 0;
+  create index page_changes_n_idx on page_changes (page_id, n);
+  create table page_edit_keys (
+    page_id text not null,
+    key text not null,
+    at text not null,
+    primary key (page_id, key)
+  ) without rowid;
+  create index page_edit_keys_at_idx on page_edit_keys (at);
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -900,6 +914,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from page_changes`);
+        this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
@@ -2141,6 +2156,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
       this.sql.exec(`delete from page_mark_seen where page_id = ?`, pageId);
       this.sql.exec(`delete from page_changes where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_edit_keys where page_id = ?`, pageId);
       audit(this.sql, actor, {
         action: "telegram.page_remove",
         entityType: "telegram_page",
@@ -2231,7 +2247,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           block: string;
           name: string;
           kind: string;
-        }>(`select block, name, kind from page_changes where page_id = ? and undone = 0 order by id`, pageId)
+        }>(`select block, name, kind from page_changes where page_id = ? and undone = 0 order by n`, pageId)
         .toArray())
         undo.set(c.block, { by: c.name, kind: c.kind });
     return { canEdit, undo };
@@ -2252,7 +2268,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         at: string;
         undone: number;
       }>(
-        `select name, kind, at, undone from page_changes where page_id = ? order by id desc limit ?`,
+        `select name, kind, at, undone from page_changes where page_id = ? order by n desc limit ?`,
         pageId,
         CHANGES_KEPT,
       )
@@ -2347,13 +2363,24 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const block = (body.blocks ?? []).find((b) => b.type === "list" && blockKey(b) === input.block);
       if (!block || block.type !== "list") return void (found = false);
       const seen = this.sql
-        .exec(`select 1 from page_changes where page_id = ? and key = ?`, pageId, input.key)
+        .exec(`select 1 from page_edit_keys where page_id = ? and key = ?`, pageId, input.key)
         .toArray().length;
       if (seen) return;
       const today = nowIso().slice(0, 10);
       const count = JSON.parse(getMeta(this.sql, "page_edits") ?? "{}") as { day?: string; n?: number };
       const soFar = count.day === today ? (count.n ?? 0) : 0;
       if (soFar >= EDITS_A_DAY) return void (tooMany = true);
+      // Dealt with from here on, whatever comes of it: the same change sent again within a
+      // day changes nothing, however many others came after it. Each counts for the day.
+      const day = 24 * 60 * 60 * 1000;
+      this.sql.exec(`delete from page_edit_keys where at < ?`, new Date(Date.now() - day).toISOString());
+      this.sql.exec(
+        `insert into page_edit_keys (page_id, key, at) values (?, ?, ?)`,
+        pageId,
+        input.key,
+        nowIso(),
+      );
+      setMeta(this.sql, "page_edits", JSON.stringify({ day: today, n: soFar + 1 }));
       const edit = input.edit;
       let rows: ListRow[] | null;
       let undoing: string | null = null;
@@ -2364,7 +2391,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
             before: string;
           }>(
             `select id, before from page_changes where page_id = ? and block = ? and undone = 0
-             order by id desc limit 1`,
+             order by n desc limit 1`,
             pageId,
             input.block,
           )
@@ -2375,9 +2402,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       } else rows = applyListEdit(block.rows, edit);
       if (!rows) return;
       const now = nowIso();
+      const n = Number(getMeta(this.sql, "page_change_n") ?? "0") + 1;
+      setMeta(this.sql, "page_change_n", String(n));
       this.sql.exec(
-        `insert into page_changes (id, page_id, block, key, by, name, kind, before, undone, at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into page_changes (id, page_id, block, key, by, name, kind, before, undone, at, n)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ulid(),
         pageId,
         input.block,
@@ -2389,9 +2418,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
         // An undo is kept for the record, and is not itself taken back.
         edit.kind === "undo" ? 1 : 0,
         now,
+        n,
       );
       if (undoing) this.sql.exec(`update page_changes set undone = 1 where id = ?`, undoing);
-      setMeta(this.sql, "page_edits", JSON.stringify({ day: today, n: soFar + 1 }));
       block.rows = rows;
       this.sql.exec(
         `update pages set body = ?, updated_at = ? where id = ?`,
@@ -2401,7 +2430,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       this.sql.exec(
         `delete from page_changes where page_id = ?1 and id in (
-           select id from page_changes where page_id = ?1 order by id desc limit -1 offset ?2)`,
+           select id from page_changes where page_id = ?1 order by n desc limit -1 offset ?2)`,
         pageId,
         CHANGES_KEPT,
       );
@@ -3503,6 +3532,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from page_changes`);
+        this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(REPLY_OFF);
         this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg')`);
         this.sql.exec(`delete from forms`);
