@@ -2327,6 +2327,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // Taken off every account and linked again while the model thinks: what it was handed
     // has been erased, so its answer is never posted.
     const linked = getMeta(this.sql, "linked_gen") ?? "0";
+    const chatId = getMeta(this.sql, "chat_id");
+    /** Still the group, and the numbering of messages, the answer was made for. */
+    const sameGroup = () =>
+      (getMeta(this.sql, "linked_gen") ?? "0") === linked && getMeta(this.sql, "chat_id") === chatId;
     let outcome = "nothing_asked";
     try {
       if (!context) return;
@@ -2340,8 +2344,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const text = content?.trim().slice(0, 1500);
       if (!text) return;
       // Turned off, or the group taken off, while the model was thinking: nothing is said.
-      if (getMeta(this.sql, "reply_user") !== user || (getMeta(this.sql, "linked_gen") ?? "0") !== linked)
-        return void (outcome = "turned_off");
+      if (getMeta(this.sql, "reply_user") !== user || !sameGroup()) return void (outcome = "turned_off");
       outcome = "not_posted";
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
       outcome = "answered";

@@ -294,6 +294,31 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.slice(before).filter((s) => s.text.includes("Test answer"))).toEqual([]);
   });
 
+  it("drops an answer when the group became another chat while the model was thinking", async () => {
+    const { chat } = await ready("Test Reply Moved");
+    await naming(chat, 60, "fake_test_bot", "what was said before?");
+    let release = () => {};
+    fakeReply.hold = new Promise<void>((r) => (release = r));
+    const answering = runDurableObjectAlarm(stubOf(chat));
+    for (let i = 0; i < 100 && fakeReply.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeReply.hold).toBeNull();
+    // Telegram turns the group into a new chat: message numbers start over there.
+    const next = newChat("Test Reply Moved");
+    await hook({ message: { message_id: 61, date: 1_800_000_061, chat, migrate_to_chat_id: next.id } });
+    const before = fakeSent.length;
+    release();
+    await answering;
+    expect(fakeSent.slice(before).filter((s) => s.text.includes("Test answer"))).toEqual([]);
+    // A form can't take the command the bot's voices use.
+    const { me, group } = await ready("Test Reply Reserved");
+    const taken = await call(`/api/telegram/groups/${group.id}/forms/persona`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { title: "Shopping", steps: [{ label: "What", kind: "text" }] },
+    });
+    expect(taken.status).toBe(400);
+  });
+
   it("answers each topic where it was addressed, from what was said there", async () => {
     const { chat } = await ready("Test Reply Topics");
     const inTopic = (topic: number) => ({ message_thread_id: topic, is_topic_message: true });
