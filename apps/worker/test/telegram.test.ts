@@ -900,6 +900,28 @@ describe("Telegram groups", () => {
     expect(fakeSent.slice(before).filter((m) => m.text === "Parcel is at the gate")).toHaveLength(1);
   });
 
+  it("keeps a group linked again under its new id when the old unlink is sent once more after it was brought together", async () => {
+    const first = await signUp("Test Tele Off First");
+    const second = await signUp("Test Tele Off Second");
+    const { chat } = await link(first, { ...newChat("Test Off Move"), type: "group" });
+    const next = { ...chat, id: chat.id - 31_000_000, type: "supergroup" };
+    const theirs = await link(second, next);
+    const unlink = (id: string) =>
+      call(`/api/telegram/groups/${id}`, {
+        method: "DELETE",
+        cookie: second.cookie,
+        idempotencyKey: "tele-off-move-1",
+      });
+    expect((await unlink(theirs.group.id)).status).toBe(200);
+    const again = await link(second, next);
+    await hook({ message: { message_id: 7, date: 1_800_000_007, chat, migrate_to_chat_id: next.id } });
+    const read = () => call(`/api/telegram/groups/${again.group.id}/messages`, { cookie: second.cookie });
+    expect((await read()).status).toBe(200);
+    // The old request, sent again, is answered as before: the newer link stands.
+    expect((await unlink(again.group.id)).status).toBe(200);
+    expect((await read()).status).toBe(200);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");

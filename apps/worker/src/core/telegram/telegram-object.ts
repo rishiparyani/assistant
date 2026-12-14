@@ -124,6 +124,9 @@ type SendReceipt = {
   created_at: string;
 };
 
+type WriteReceipt = { key: string; request_hash: string; response_json: string; created_at: string };
+type Receipts = { sends: SendReceipt[]; writes: WriteReceipt[] };
+
 /** How long a used link code is remembered here (codes last ten minutes; re-deliveries, hours). */
 const CODE_MEMORY_MS = 3 * 24 * 60 * 60 * 1000;
 
@@ -383,21 +386,37 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * What was posted through this id before it became another name for the group: the keys go
    * with the people, so the same request sent again is answered, not posted again.
    */
-  async receipts(): Promise<SendReceipt[]> {
-    return this.sql
-      .exec<SendReceipt>(`select key, request_hash, state, response_json, created_at from sends`)
-      .toArray();
+  async receipts(): Promise<Receipts> {
+    return {
+      sends: this.sql
+        .exec<SendReceipt>(`select key, request_hash, state, response_json, created_at from sends`)
+        .toArray(),
+      // Finished writes too (taking the group off): the same request sent again after the
+      // group is brought together must be answered, not applied to a newer link.
+      writes: this.sql
+        .exec<WriteReceipt>(`select key, request_hash, response_json, created_at from _idempotency`)
+        .toArray(),
+    };
   }
 
-  async adoptReceipts(rows: SendReceipt[]): Promise<void> {
+  async adoptReceipts(rows: Receipts): Promise<void> {
     this.ctx.storage.transactionSync(() => {
-      for (const r of rows)
+      for (const r of rows.sends)
         this.sql.exec(
           `insert into sends (key, request_hash, state, response_json, created_at)
            values (?, ?, ?, ?, ?) on conflict (key) do nothing`,
           r.key,
           r.request_hash,
           r.state,
+          r.response_json,
+          r.created_at,
+        );
+      for (const r of rows.writes)
+        this.sql.exec(
+          `insert into _idempotency (key, request_hash, response_json, created_at)
+           values (?, ?, ?, ?) on conflict (key) do nothing`,
+          r.key,
+          r.request_hash,
           r.response_json,
           r.created_at,
         );
