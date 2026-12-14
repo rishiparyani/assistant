@@ -220,6 +220,7 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
         a.poll_id,
         { id: String(a.user.id), name: personName(a.user) || "Someone" },
         Array.isArray(a.option_ids) ? a.option_ids : [],
+        update.update_id,
       );
     return;
   }

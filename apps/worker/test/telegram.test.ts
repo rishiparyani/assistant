@@ -1419,6 +1419,58 @@ describe("Telegram groups", () => {
     expect(theirs.poll).toBeUndefined();
   });
 
+  it("keeps the later choice when an earlier tap is delivered again after it", async () => {
+    const me = await signUp("Test Tele Tap Order");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Picnic on Sunday?", buttons: [{ text: "Coming" }, { text: "Not coming" }] },
+      idempotencyKey: "tele-tap-order-1",
+    });
+    const tg = fakeLastMessageId();
+    await tap(chat, tg, ANU, "c:0", "tap-order-a");
+    await tap(chat, tg, ANU, "c:1", "tap-order-b");
+    // Telegram sends the first tap once more (it wasn't answered in time): nothing moves back.
+    await tap(chat, tg, ANU, "c:0", "tap-order-a");
+    let now = await lastFrom(me.cookie, group.id, "Picnic on Sunday?");
+    expect(now.choices).toEqual([
+      { text: "Coming", people: [] },
+      { text: "Not coming", people: ["Test Anu"] },
+    ]);
+    // Taken back, then the tap that picked it delivered again: it stays taken back.
+    await tap(chat, tg, ANU, "c:1", "tap-order-c");
+    await tap(chat, tg, ANU, "c:1", "tap-order-b");
+    now = await lastFrom(me.cookie, group.id, "Picnic on Sunday?");
+    expect(now.choices?.map((c) => c.people)).toEqual([[], []]);
+  });
+
+  it("goes by the latest vote when votes arrive out of order, and keeps one that comes early", async () => {
+    const me = await signUp("Test Tele Vote Order");
+    const { group } = await link(me);
+    // A vote can reach the app before the app has finished noting the poll: it is kept.
+    const pollId = `fake-poll-${fakeLastMessageId() + 1}`;
+    const vote = (who: { id: number; first_name: string }, option_ids: number[], update_id: number) =>
+      hook({ update_id, poll_answer: { poll_id: pollId, user: who, option_ids } });
+    await vote(BIJU, [0], 900_010);
+    await vote(BIJU, [1], 900_011);
+    await call(`/api/telegram/groups/${group.id}/polls`, {
+      cookie: me.cookie,
+      body: { question: "Soup or salad?", options: ["Soup", "Salad"] },
+      idempotencyKey: "tele-vote-order-1",
+    });
+    expect(`fake-poll-${fakeLastMessageId()}`).toBe(pollId);
+    let now = await lastFrom(me.cookie, group.id, "Soup or salad?");
+    expect(now.poll?.options.map((o) => o.people)).toEqual([[], ["Test Biju"]]);
+    // Anu votes, changes it, and the first vote arrives late: the change stands.
+    await vote(ANU, [1], 900_021);
+    await vote(ANU, [0], 900_020);
+    // Biju takes the vote back, and an older delivery arrives after: it stays taken back.
+    await vote(BIJU, [], 900_030);
+    await vote(BIJU, [1], 900_011);
+    now = await lastFrom(me.cookie, group.id, "Soup or salad?");
+    expect(now.poll?.options.map((o) => o.people)).toEqual([[], ["Test Anu"]]);
+  });
+
   it("forgets a poll's votes with the group, and ignores a vote that comes after", async () => {
     const me = await signUp("Test Tele Poll Gone");
     const { chat, group } = await link(me);

@@ -287,7 +287,7 @@ export async function pollTelegramGroup(
   i: { group_id: string; question: string; options: string[]; multiple: boolean; topic_id?: string | null },
 ) {
   const link = await myLink(ctx, i.group_id);
-  const { message, poll_id } = await telegramGroupOf(ctx.objects, link.chat_id).poll(
+  const { message } = await telegramGroupOf(ctx.objects, link.chat_id).poll(
     { userId: ctx.user.id, source: ctx.source },
     {
       question: i.question,
@@ -297,30 +297,27 @@ export async function pollTelegramGroup(
     },
     ctx.idempotencyKey,
   );
-  // Telegram's word of a vote names only the poll: this is how the group is found then.
-  // Written again on a repeat of the request, so a first try that stopped here is finished.
-  await pollPointer(ctx.objects, poll_id).pointPoll(link.chat_id);
   return { group: { id: link.id, title: link.title }, message };
 }
 
 const pollPointer = (objects: Pick<Env, "TELEGRAM">, pollId: string) =>
   objects.TELEGRAM.getByName(`poll:${pollId}`);
 
-/** A vote arrived (from the webhook). Unknown polls are ignored. */
+/**
+ * A vote arrived (from the webhook); `seq` is the number of the delivery. Telegram's word of
+ * a vote names only the poll, so a small object named for the poll says which group it is in
+ * (the group's object tells it, and keeps trying until it has). A vote that comes before
+ * that is kept by the small object and handed over then.
+ */
 export async function pollVoted(
   env: Pick<Env, "TELEGRAM">,
   pollId: string,
   from: { id: string; name: string },
   options: number[],
+  seq: number,
 ): Promise<void> {
-  let key = await pollPointer(env, pollId).pollHome();
-  if (!key) {
-    // A vote can arrive in the moment between Telegram posting the poll and this app noting
-    // where it is: look once more.
-    await scheduler.wait(1500);
-    key = await pollPointer(env, pollId).pollHome();
-  }
-  if (key) await telegramGroupOf(env, key).vote(pollId, from, options);
+  const key = await pollPointer(env, pollId).pollHomeOrHold(from, options, seq);
+  if (key) await telegramGroupOf(env, key).vote(pollId, from, options, seq);
 }
 
 /** The topics of a group that has them turned on. */
