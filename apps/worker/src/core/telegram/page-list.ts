@@ -188,7 +188,8 @@ function PageList(h) {
         var row = { id: fresh ? "r" + rid(10) : r.id, title: t };
         var v = got(sub, 120); if (v) row.sub = v;
         v = got(tag, 12); if (v) row.tag = v;
-        if (row.tag && row.tag === r.tag && r.tag_mark) row.tag_mark = r.tag_mark;
+        // The word beside the tag stays while the tag is as it was, a tag there isn't included.
+        if ((row.tag || "") === (r.tag || "") && r.tag_mark) row.tag_mark = r.tag_mark;
         var people = who.map(function (w) { return { role: w.role, name: got(w.input, 60) }; }).filter(function (p) { return p.name; });
         (r.people || []).forEach(function (p) { if (roles.indexOf(p.role) < 0) people.push(p); });
         if (people.length) row.people = people.slice(0, 4);
