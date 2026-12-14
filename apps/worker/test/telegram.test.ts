@@ -1799,7 +1799,19 @@ describe("Telegram groups", () => {
     } finally {
       fakeBot.miniApp = true;
     }
-    // Once it is on, the same request goes through.
+    // The bot isn't an admin in the group: it couldn't check who opens the page, so none is posted.
+    fakeBot.admin = false;
+    try {
+      const refused = await postPage(me.cookie, group.id, "tele-page-off-1");
+      expect(refused.status).toBe(409);
+      const body = await json<{ error: { message: string; details: { reason: string } } }>(refused);
+      expect(body.error.details.reason).toBe("bot_not_admin");
+      expect(body.error.message).toContain("Administrators");
+      expect(fakeSent).toHaveLength(before);
+    } finally {
+      fakeBot.admin = true;
+    }
+    // Once both are so, the same request goes through.
     expect((await postPage(me.cookie, group.id, "tele-page-off-1")).status).toBe(201);
     // Telegram won't pin (the bot isn't an admin): the post stands and says it isn't pinned.
     fakeNext.refused = false;

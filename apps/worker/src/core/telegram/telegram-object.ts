@@ -22,6 +22,7 @@ import { ObjectError } from "../objects/errors.ts";
 import {
   TelegramError,
   botInfo,
+  botIsAdmin,
   createTopic,
   editKeyboard,
   isMember,
@@ -1641,6 +1642,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
               "conflict",
               `The bot's page inside Telegram isn't turned on yet. In Telegram, open @BotFather: /mybots, choose @${bot.username}, Bot Settings, Configure Mini App, Enable Mini App, and give it this address: ${this.env.BASE_URL}${TELEGRAM_APP_PATH}`,
               { reason: "mini_app_off" },
+            );
+          // Only the group's people may read a page, and Telegram only promises to say who
+          // they are to a bot that is an admin there.
+          const admin = await botIsAdmin(this.env, chatId).catch(() => {
+            throw new ObjectError("conflict", "Telegram can't be reached right now. Nothing was posted.");
+          });
+          if (!admin)
+            throw new ObjectError(
+              "conflict",
+              `The bot must be an admin in this group before a page can be posted: only then can it check that whoever opens the page is in the group. In the group's settings in Telegram, open Administrators and add @${bot.username}.`,
+              { reason: "bot_not_admin" },
             );
           const linkBase = pageLinkBase(bot.username, groupKey);
           const button = { text: "Open", url: `${linkBase}${p.pageId}` };

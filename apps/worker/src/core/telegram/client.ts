@@ -244,7 +244,7 @@ export async function createTopic(
 }
 
 /** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
-export const fakeBot = { miniApp: true };
+export const fakeBot = { miniApp: true, admin: true };
 export const fakeMembers = new Set<string>();
 export const fakePins: { chatId: string; messageId: number }[] = [];
 
@@ -253,6 +253,22 @@ export async function botInfo(env: TelegramClientEnv): Promise<{ username: strin
   if (isFake(env)) return { username: "fake_test_bot", miniApp: fakeBot.miniApp };
   const me = await post<{ username: string; has_main_web_app?: boolean }>(env, "getMe", {});
   return { username: me.username, miniApp: me.has_main_web_app === true };
+}
+
+/**
+ * Whether the bot is an admin in the chat. Telegram only promises to say who is in a group
+ * to a bot that is an admin there, so pages (shown to the group's people only) need it.
+ */
+export async function botIsAdmin(env: TelegramClientEnv, chatId: string): Promise<boolean> {
+  if (isFake(env)) return fakeBot.admin;
+  const me = await post<{ id: number }>(env, "getMe", {});
+  try {
+    const m = await post<{ status: string }>(env, "getChatMember", { chat_id: chatId, user_id: me.id });
+    return m.status === "administrator" || m.status === "creator";
+  } catch (err) {
+    if (err instanceof TelegramError && (err.kind === "refused" || err.kind === "gone")) return false;
+    throw err;
+  }
 }
 
 /** The bot's @name (for the "add the bot" instructions). */
