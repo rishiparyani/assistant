@@ -51,6 +51,9 @@ import {
 import {
   PERSONAS_MAX,
   fakeReply,
+  NOTES_MAX,
+  NOTES_A_DAY,
+  splitNote,
   personaCalled,
   personaKeys,
   voiced,
@@ -332,6 +335,18 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index page_edit_keys_at_idx on page_edit_keys (at);
   `,
+  // The short notes kept for the group, which the bot's own answers are handed (replies.ts).
+  // `by` is 'bot' (it kept one while answering; `name` is who it was answering) or a user id
+  // (someone who has the group linked added it). At most NOTES_MAX: the oldest goes first.
+  `
+  create table notes (
+    id text primary key,
+    text text not null,
+    by text not null,
+    name text not null,
+    at text not null
+  ) without rowid;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -393,6 +408,15 @@ export interface TelegramRepliesView {
   replies: boolean;
   persona: string | null;
   personas: Persona[];
+}
+
+/** A note kept for the group. `from` is who the bot was answering when it kept it. */
+export interface TelegramNoteView {
+  id: string;
+  text: string;
+  from: string;
+  by_bot: boolean;
+  at: string;
 }
 
 /** A form as the people who linked the group see it. */
@@ -913,6 +937,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
+        this.sql.exec(`delete from notes`);
         this.sql.exec(`delete from page_changes`);
         this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from forms`);
@@ -2840,6 +2865,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         year: "numeric",
       }).format(new Date()),
       persona: this.personaNow(),
+      kept: this.noteRows().map((n) => ({ text: n.text, from: n.name, on: n.at.slice(0, 10) })),
       pages: pages.map((r) => ({
         title: r.title,
         sections: plainSections(JSON.parse(r.body) as PageBody, this.pageMarks(r.id)),
@@ -2897,10 +2923,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         fakeReply.hold = null;
         await hold;
       }
-      const text = content?.trim().slice(0, 1500);
-      if (!text) return;
-      // Turned off, or the group taken off, while the model was thinking: nothing is said.
+      const { say: text, note } = splitNote(content?.trim().slice(0, 1500) ?? "");
+      // Turned off, or the group taken off, while the model was thinking: nothing is said or kept.
       if (getMeta(this.sql, "reply_user") !== user || !sameGroup()) return void (outcome = "turned_off");
+      if (note) this.keepNote(note, context.asked[0]!.from);
+      if (!text) return;
       outcome = "not_posted";
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
       outcome = "answered";
@@ -2910,6 +2937,110 @@ export class TelegramGroupObject extends DurableObject<Env> {
         setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome }));
       if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
     }
+  }
+
+  // ---- The group's kept notes: short lines the bot's answers are handed, and may add to. ----
+
+  private noteRows(): { id: string; text: string; by: string; name: string; at: string }[] {
+    return this.sql
+      .exec<{
+        id: string;
+        text: string;
+        by: string;
+        name: string;
+        at: string;
+      }>(`select id, text, by, name, at from notes order by id`)
+      .toArray();
+  }
+
+  private notesView(): { notes: TelegramNoteView[] } {
+    return {
+      notes: this.noteRows().map((n) => ({
+        id: n.id,
+        text: n.text,
+        from: n.name,
+        by_bot: n.by === "bot",
+        at: n.at,
+      })),
+    };
+  }
+
+  private putNote(text: string, by: string, name: string) {
+    this.sql.exec(
+      `insert into notes (id, text, by, name, at) values (?, ?, ?, ?, ?)`,
+      ulid(),
+      text.replace(/\s+/g, " ").trim(),
+      by,
+      name.slice(0, 200),
+      nowIso(),
+    );
+    // Full: the oldest go.
+    this.sql.exec(
+      `delete from notes where id not in (select id from notes order by id desc limit ?)`,
+      NOTES_MAX,
+    );
+  }
+
+  /** The bot keeps a note while answering: only so many a day, and never the same words twice. */
+  private keepNote(text: string, from: string) {
+    const day = nowIso().slice(0, 10);
+    const had = JSON.parse(getMeta(this.sql, "notes_day") ?? "{}") as { day?: string; n?: number };
+    const n = had.day === day ? (had.n ?? 0) : 0;
+    if (n >= NOTES_A_DAY) return;
+    if (this.noteRows().some((r) => r.text.toLowerCase() === text.toLowerCase())) return;
+    setMeta(this.sql, "notes_day", JSON.stringify({ day, n: n + 1 }));
+    this.putNote(text, "bot", from);
+    audit(
+      this.sql,
+      // The app kept it by itself, for the account answering is turned on by.
+      { userId: getMeta(this.sql, "reply_user"), source: "system" },
+      {
+        action: "telegram.note_keep",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never a note's words: only how many there are.
+        after: { notes: this.noteRows().length },
+      },
+    );
+  }
+
+  async notes(userId: string): Promise<{ notes: TelegramNoteView[] }> {
+    this.need(userId);
+    return this.notesView();
+  }
+
+  async addNote(actor: Actor, input: { text: string }, key: string | null) {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ note_add: input }), () => {
+      this.need(userId);
+      this.putNote(input.text, userId, "the person who set the bot up");
+      audit(this.sql, actor, {
+        action: "telegram.note_add",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never a note's words: only how many there are.
+        after: { notes: this.noteRows().length },
+      });
+      return this.notesView();
+    });
+  }
+
+  /** Erases one note, or all of them (`noteId` null). Erased, not hidden: there is nothing to bring back. */
+  async removeNotes(actor: Actor, input: { noteId: string | null }, key: string | null) {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ note_remove: input }), () => {
+      this.need(userId);
+      if (input.noteId === null) this.sql.exec(`delete from notes`);
+      else if (this.sql.exec(`delete from notes where id = ?`, input.noteId).rowsWritten === 0)
+        throw new ObjectError("not_found", "No such note in this group");
+      audit(this.sql, actor, {
+        action: input.noteId === null ? "telegram.notes_clear" : "telegram.note_remove",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        after: { notes: this.noteRows().length },
+      });
+      return this.notesView();
+    });
   }
 
   // ---- Guided forms (forms.ts): forms are data; anyone in the group runs one. ----
@@ -3533,10 +3664,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
+        this.sql.exec(`delete from notes`);
         this.sql.exec(`delete from page_changes`);
         this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(REPLY_OFF);
-        this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg')`);
+        this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg', 'notes_day')`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.sql.exec(`delete from sends`);

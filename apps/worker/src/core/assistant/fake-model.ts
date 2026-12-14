@@ -115,6 +115,13 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
     const text = last.content ?? "";
     const asked = text.slice(text.lastIndexOf("<<<") + 3, text.lastIndexOf(">>>")).trim();
     if (asked.includes("Test silent")) return say("");
+    // "Test remember: x" keeps x as a note; "Test recall" says back the notes it was handed.
+    const keep = /Test remember: ([^\n]+)/.exec(asked)?.[1];
+    if (keep) return say(`Test noted.\nNOTE: ${keep}`);
+    if (asked.includes("Test recall")) {
+      const kept = /Kept for the group:\n((?:- [^\n]*\n?)+)/.exec(text)?.[1] ?? "";
+      return say(`Test kept: ${kept.trim().replace(/\n/g, " / ") || "nothing"}`);
+    }
     const voice = /\nVoice: [^:]+: (.*)$/s.exec(String(messages[0]?.content ?? ""))?.[1];
     return say(`Test answer${voice ? ` (${voice})` : ""} to: ${asked.replace(/\n/g, " / ")}`);
   }
