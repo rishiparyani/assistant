@@ -478,6 +478,32 @@ describe("Guided forms in a Telegram group", () => {
     expect(shown(m).text).toContain("▸ Day?");
   });
 
+  it("is set to look again before a typed answer's drawing goes out, in case that is cut short", async () => {
+    const me = await signUp("Test Form Typed Alarm");
+    const chat = newChat("Test Form Typed Alarm");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id, {
+      ...DINNER,
+      steps: [{ label: "Place", kind: "text" }, DINNER.steps[0]],
+      topic: "{Meal} at {Place}",
+    });
+    await say(chat, 11, ANU, "/dinner");
+    const m = fakeLastMessageId();
+    const stub = stubOf(chat);
+    await runInDurableObject(stub, (_o, state) => state.storage.deleteAlarm());
+    // Telegram is slow to take the next question; the object could stop right here.
+    let release = () => {};
+    fakeNext.editHold = new Promise<void>((r) => (release = r));
+    const typed = say(chat, m + 101, ANU, "Test Cafe");
+    for (let i = 0; i < 50 && fakeNext.editHold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.editHold).toBeNull();
+    const alarm = await runInDurableObject(stub, (_o, state) => state.storage.getAlarm());
+    release();
+    await typed;
+    expect(alarm).not.toBeNull();
+    expect(shown(m).text).toContain("▸ Meal?");
+  });
+
   it("keeps forms to the people who linked the group, and lets go of everything with the group", async () => {
     const { chat, msg, me, group } = await toSummary("Test Form Gone");
     const other = await signUp("Test Form Stranger");

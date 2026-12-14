@@ -671,6 +671,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }
       }
     });
+    // Should the drawing be cut short (the object stopping mid-way), the alarm draws it.
+    if (forms.draw.length && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 20_000);
     // The message is kept whatever becomes of the form's own message.
     await this.formAfter(forms).catch(() => undefined);
     return "kept";
