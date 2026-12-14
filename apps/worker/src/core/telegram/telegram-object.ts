@@ -32,6 +32,7 @@ import {
   sendPoll,
   type Keyboard,
   type Mention,
+  isFake,
 } from "./client.ts";
 import {
   ANSWER_MAX,
@@ -47,6 +48,19 @@ import {
   type FormRun,
   type FormSpec,
 } from "./forms.ts";
+import {
+  PERSONAS_MAX,
+  fakeReply,
+  personaCalled,
+  personaKeys,
+  voiced,
+  REPLY_MAX_OUTPUT,
+  personaKey,
+  replyMessages,
+  type Persona,
+  type ReplyContext,
+} from "./replies.ts";
+import { systemAsk } from "../assistant/system-call.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -255,6 +269,13 @@ const RUNS_KEPT = 500;
 const RUN_TTL_MS = 2 * 3600_000;
 const CREATES_A_DAY = 30;
 const MENTIONS_MAX = 20;
+/** Answering when addressed: how long messages are gathered before one answer, and how many answers an hour. */
+const REPLY_WAIT_MS = 4000;
+/** How many topics can have an answer waiting at once; more are not answered. */
+const REPLY_TOPICS_WAITING = 5;
+const REPLIES_PER_HOUR = 20;
+const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
+type ReplyPending = { tgIds: number[]; topic: number | null };
 type RunRow = {
   id: string;
   form_id: string;
@@ -284,6 +305,13 @@ type RunRow = {
   created_at: string;
   updated_at: string;
 };
+
+/** Whether the bot answers when addressed, in which voice, and the voices set up. */
+export interface TelegramRepliesView {
+  replies: boolean;
+  persona: string | null;
+  personas: Persona[];
+}
 
 /** A form as the people who linked the group see it. */
 export type TelegramFormView = { id: string; command: string; updated_at: string } & FormSpec;
@@ -377,6 +405,10 @@ export interface IncomingMessage {
   topicName?: string | null;
   /** A command it is ("/name", nothing after it), without the slash. */
   command?: string | null;
+  /** It names the bot, or replies to something the bot said (Telegram's own marks for both). */
+  addressed?: boolean;
+  /** It is the "/persona" command: the name after it ("" when none was given). */
+  persona?: string;
 }
 
 export type Incoming =
@@ -427,6 +459,9 @@ export interface TelegramGroupSummary {
   left: boolean;
   messages: number;
   last_message_at: string | null;
+  /** The bot answers when it is addressed in the group, and in which voice (none: plainly). */
+  replies: boolean;
+  persona: string | null;
 }
 
 type Row = {
@@ -640,6 +675,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // A late word from the id the group had before it moved changes nothing.
     if (getMeta(this.sql, "moved_from") === chat.id) return "ignored";
     let forms: { start: string | null; draw: string[] } = { start: null, draw: [] };
+    const m0 = ev.type === "message" ? ev.message : null;
+    let told = false;
+    let voice: string | null = null;
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
       if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
@@ -678,12 +716,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
           if (run) forms = { start: null, draw: [run] };
         }
       }
+      // The bot was addressed (once per message, however often it is delivered). A line a
+      // form took as its answer was for the form, even when sent as a reply to the bot.
+      const forForm = forms.start !== null || forms.draw.length > 0;
+      if (m.addressed && !seen && !m.editedAt && !forForm) told = this.noteAddressed(m.tgId, m.topic ?? null);
+      if (m.persona !== undefined && !m.editedAt && !seen) voice = this.personaCommand(m);
     });
     // Should the drawing be cut short (the object stopping mid-way), the alarm draws it.
     if (forms.draw.length && (await this.ctx.storage.getAlarm()) === null)
       await this.ctx.storage.setAlarm(Date.now() + 20_000);
     // The message is kept whatever becomes of the form's own message.
     await this.formAfter(forms).catch(() => undefined);
+    if (told) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
+    if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
     return "kept";
   }
 
@@ -827,6 +872,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private forgetMessages() {
     for (const table of ["messages", "topics", "answers", "taps", "polls", "poll_votes"])
       this.sql.exec(`delete from ${table}`);
+    this.sql.exec(`delete from _meta where key = 'reply_pending'`);
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
       `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
@@ -863,6 +909,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       left: getMeta(this.sql, "left_at") !== null,
       messages: stats.n,
       last_message_at: stats.last,
+      replies: getMeta(this.sql, "reply_user") !== null,
+      persona: this.personaNow()?.name ?? null,
     };
   }
 
@@ -1233,6 +1281,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .exec<{ id: string }>(`select id from form_runs where draw > 0 or state = 'creating' limit 20`)
       .toArray())
       await this.formContinue(id).catch(() => undefined);
+    await this.replyNow().catch(() => undefined);
     // More than one lot was waiting (or one came in meanwhile): the next lot soon.
     const more =
       this.sql.exec(`select 1 from messages where redraw > 0 limit 1`).toArray().length > 0 ||
@@ -1985,6 +2034,356 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * A person takes the group off their account. When nobody has it linked any more, the
    * kept messages go too (they were kept only for those people).
    */
+  // ---- Answering when the bot is addressed (replies.ts). ----
+
+  /** Wakes this object by then at the latest (an earlier wake already set is kept). */
+  private async wakeBy(at: number): Promise<void> {
+    const set = await this.ctx.storage.getAlarm();
+    if (set === null || set > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  private personas(): Persona[] {
+    return JSON.parse(getMeta(this.sql, "personas") ?? "[]") as Persona[];
+  }
+
+  private personaNow(): Persona | null {
+    const key = getMeta(this.sql, "persona");
+    return key ? (this.personas().find((p) => personaKey(p.name) === key) ?? null) : null;
+  }
+
+  private repliesView(): TelegramRepliesView {
+    return {
+      replies: getMeta(this.sql, "reply_user") !== null,
+      persona: this.personaNow()?.name ?? null,
+      personas: this.personas(),
+    };
+  }
+
+  async repliesState(userId: string): Promise<TelegramRepliesView> {
+    this.need(userId);
+    return this.repliesView();
+  }
+
+  /**
+   * Turns answering on or off, and picks the voice (null: plainly). The model's cost is this
+   * person's, like any call the app makes for them.
+   */
+  async setReplies(
+    actor: Actor,
+    input: { on?: boolean; persona?: string | null },
+    key: string | null,
+  ): Promise<TelegramRepliesView> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ replies: input }), () => {
+      this.need(userId);
+      if (input.persona !== undefined) this.usePersona(input.persona);
+      if (input.on === true) setMeta(this.sql, "reply_user", userId);
+      if (input.on === false) this.sql.exec(REPLY_OFF);
+      audit(this.sql, actor, {
+        action: "telegram.replies_set",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never a voice's name or words: only that one is in use.
+        after: { on: getMeta(this.sql, "reply_user") !== null, voice: getMeta(this.sql, "persona") !== null },
+      });
+      return this.repliesView();
+    });
+  }
+
+  private usePersona(name: string | null) {
+    if (name === null) return void this.sql.exec(`delete from _meta where key = 'persona'`);
+    const hit = personaCalled(this.personas(), name);
+    if (!hit)
+      throw new ObjectError("not_found", "No such voice in this group", {
+        voices: this.personas().map((p) => p.name),
+      });
+    setMeta(this.sql, "persona", personaKey(hit.name));
+  }
+
+  /** Adds a voice, or replaces the one with the same name; `style: null` takes it away. */
+  async setPersona(
+    actor: Actor,
+    input: { name: string; style: string | null; emoji?: string | null; also?: string[] | null },
+    key: string | null,
+  ): Promise<TelegramRepliesView> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ persona: input }), () => {
+      this.need(userId);
+      const k = personaKey(input.name);
+      const rest = this.personas().filter((p) => personaKey(p.name) !== k);
+      if (input.style === null) {
+        if (rest.length === this.personas().length)
+          throw new ObjectError("not_found", "No such voice in this group");
+        if (getMeta(this.sql, "persona") === k) this.sql.exec(`delete from _meta where key = 'persona'`);
+      } else if (rest.length >= PERSONAS_MAX)
+        throw new ObjectError("conflict", `A group can have ${PERSONAS_MAX} voices. Remove one first.`);
+      const also = [...new Map((input.also ?? []).map((a) => [personaKey(a), a.trim()])).entries()]
+        .filter(([key]) => key && key !== k)
+        .map(([, a]) => a);
+      // No silent guessing later: a name can only ever mean one voice.
+      const taken = rest.find((p) => [k, ...also.map(personaKey)].some((n) => personaKeys(p).includes(n)));
+      if (input.style !== null && taken)
+        throw new ObjectError("conflict", "Another voice already goes by one of these names", {
+          voice: taken.name,
+        });
+      const next =
+        input.style === null
+          ? rest
+          : [
+              ...rest,
+              {
+                name: input.name.trim(),
+                style: input.style,
+                ...(input.emoji ? { emoji: input.emoji } : {}),
+                ...(also.length ? { also } : {}),
+              },
+            ];
+      setMeta(this.sql, "personas", JSON.stringify(next));
+      audit(this.sql, actor, {
+        action: input.style === null ? "telegram.persona_remove" : "telegram.persona_set",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        after: { voices: next.length },
+      });
+      return this.repliesView();
+    });
+  }
+
+  /**
+   * "/persona name" in the group: taken only from the Telegram account of someone who linked
+   * the group (noted when they sent their link code). Returns what the bot says back, or
+   * null (anyone else is not answered at all). In `receive`'s transaction.
+   */
+  private personaCommand(m: IncomingMessage): string | null {
+    const mine = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
+    const owner = m.fromId ? this.owners().find((u) => mine[u] === m.fromId) : undefined;
+    if (!owner) return null;
+    const had = getMeta(this.sql, "persona") !== null;
+    /** Like the same change made from the app: who, and only whether a voice is in use. */
+    const noted = () =>
+      audit(
+        this.sql,
+        { userId: owner, source: "system" },
+        {
+          action: "telegram.persona_pick",
+          entityType: "telegram_group",
+          entityId: getMeta(this.sql, "chat_id") ?? "",
+          before: { voice: had },
+          after: { voice: getMeta(this.sql, "persona") !== null },
+        },
+      );
+    const names = this.personas().map((p) => p.name);
+    const list = names.length ? `Voices: ${names.join(", ")}, or "plain".` : "No voices are set up yet.";
+    const want = personaKey(m.persona ?? "");
+    if (!want) return `Answering ${this.personaNow() ? `as ${this.personaNow()!.name}` : "plainly"}. ${list}`;
+    if (want === "plain" || want === "off") {
+      this.usePersona(null);
+      noted();
+      return "Answering plainly from now on.";
+    }
+    const hit = personaCalled(this.personas(), want);
+    if (!hit) return `No voice called that. ${list}`;
+    this.usePersona(hit.name);
+    noted();
+    return `Answering as ${hit.name} from now on.`;
+  }
+
+  /** Notes which Telegram account sent a person's link code (for "/persona"). */
+  async noteLinker(userId: string, tgUserId: string): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.noteLinker(userId, tgUserId);
+    if (!this.owners().includes(userId)) return;
+    const mine = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
+    if (mine[userId] === tgUserId) return;
+    // No await between these: the note and its line in the log are one step.
+    setMeta(this.sql, "linker_tg", JSON.stringify({ ...mine, [userId]: tgUserId }));
+    audit(
+      this.sql,
+      { userId, source: "system" },
+      {
+        action: "telegram.linker_set",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Whether an account was noted before, and that one is now: never which.
+        before: { noted: userId in mine },
+        after: { noted: true },
+      },
+    );
+  }
+
+  /** A line from the bot that nothing depends on (kept, so it reads back like any message). */
+  private async sayPlain(text: string, topic: number | null, replyTo: number | null = null): Promise<void> {
+    const chatId = getMeta(this.sql, "chat_id");
+    const user = this.owners()[0];
+    if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
+    const sent = await sendMessage(this.env, chatId, text, replyTo, topic);
+    if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || getMeta(this.sql, "chat_id") !== chatId)
+      return;
+    const id = ulid();
+    const account = getMeta(this.sql, "reply_user") ?? user;
+    this.sql.exec(
+      `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic)
+       values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
+      id,
+      sent.messageId,
+      sent.at,
+      text.slice(0, TEXT_MAX),
+      replyTo,
+      account,
+      topic,
+    );
+    audit(
+      this.sql,
+      // The app posted it by itself, for the account answering is turned on by.
+      { userId: account, source: "system" },
+      {
+        action: "telegram.say",
+        entityType: "telegram_message",
+        entityId: id,
+        // Never the words: that a message was posted, how long, and where.
+        after: { tg_id: sent.messageId, chars: text.length, reply_to: replyTo, topic },
+      },
+    );
+  }
+
+  /** Notes a message that addressed the bot; true when it is to be answered. In `receive`'s transaction. */
+  private noteAddressed(tgId: number, topic: number | null): boolean {
+    const user = getMeta(this.sql, "reply_user");
+    if (!user || !this.owners().includes(user)) return false;
+    const waiting = this.repliesWaiting();
+    // Several within a few seconds get one answer (to the first, where it was said); each
+    // topic has its own, answered there from what was said there.
+    const had = waiting.find((w) => w.topic === topic);
+    if (had) had.tgIds = [...had.tgIds, tgId].slice(0, 10);
+    else if (waiting.length < REPLY_TOPICS_WAITING) waiting.push({ tgIds: [tgId], topic });
+    else return false;
+    setMeta(this.sql, "reply_pending", JSON.stringify(waiting));
+    return true;
+  }
+
+  /** What is waiting for an answer, one batch per topic, oldest first. */
+  private repliesWaiting(): ReplyPending[] {
+    const raw = getMeta(this.sql, "reply_pending");
+    return raw ? (JSON.parse(raw) as ReplyPending[]) : [];
+  }
+
+  /** What the answer is made from: only what this group's object holds. */
+  private replyContext(p: ReplyPending): ReplyContext | null {
+    const said = (tg: number) =>
+      this.sql
+        .exec<{
+          from_name: string;
+          text: string;
+          kind: string;
+        }>(`select from_name, text, kind from messages where tg_id = ?`, tg)
+        .toArray()[0];
+    const asked = p.tgIds.flatMap((tg) => {
+      const m = said(tg);
+      return m && m.text ? [{ from: m.from_name, text: m.text }] : [];
+    });
+    if (!asked.length) return null;
+    const recent = this.sql
+      .exec<{
+        from_name: string;
+        text: string;
+      }>(
+        `select from_name, text from messages where topic is ? and tg_id < ? and text <> ''
+         order by tg_id desc limit 25`,
+        p.topic,
+        p.tgIds[0]!,
+      )
+      .toArray()
+      .reverse();
+    const pages = this.sql
+      .exec<{
+        title: string;
+        body: string;
+      }>(`select title, body from pages where deleted_at is null order by updated_at desc limit 8`)
+      .toArray();
+    const entries = this.sql
+      .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 12`)
+      .toArray();
+    const timezone = entries.length ? (JSON.parse(entries[0]!.spec) as FormSpec).timezone : "Asia/Kolkata";
+    return {
+      group: getMeta(this.sql, "title") ?? "",
+      today: new Intl.DateTimeFormat("en-GB", {
+        timeZone: timezone,
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }).format(new Date()),
+      persona: this.personaNow(),
+      pages: pages.map((r) => ({ title: r.title, sections: (JSON.parse(r.body) as PageBody).sections })),
+      entries: entries.map((r) => {
+        const spec = JSON.parse(r.spec) as FormSpec;
+        const answers = JSON.parse(r.answers) as (string | null)[];
+        return {
+          title: spec.title,
+          by: r.from_name,
+          answers: spec.steps.map((s, i) => ({ label: s.label, value: answers[i] ?? null })),
+        };
+      }),
+      recent: recent.map((m) => ({ from: m.from_name, text: m.text })),
+      asked,
+    };
+  }
+
+  /**
+   * Answers what is waiting, once: it is taken off the list before the model is asked, so a
+   * model or a Telegram that doesn't answer never becomes two replies in front of the group.
+   * The model has no tools; what it says is posted as plain words.
+   */
+  private async replyNow(): Promise<void> {
+    const [p, ...rest] = this.repliesWaiting();
+    if (!p) return;
+    const clear = () => this.sql.exec(`delete from _meta where key = 'reply_pending'`);
+    const user = getMeta(this.sql, "reply_user");
+    if (!user || !this.owners().includes(user) || getMeta(this.sql, "left_at") !== null) return void clear();
+    const now = Date.now();
+    const sent = (JSON.parse(getMeta(this.sql, "reply_sent") ?? "[]") as number[]).filter(
+      (t) => t > now - 3600_000,
+    );
+    // Too many this hour: it waits until the oldest is an hour old.
+    if (sent.length >= REPLIES_PER_HOUR) return this.wakeBy(sent[0]! + 3600_000 + 1000);
+    // This one batch is taken; another topic's waits for the next look.
+    if (rest.length) setMeta(this.sql, "reply_pending", JSON.stringify(rest));
+    else clear();
+    setMeta(this.sql, "reply_sent", JSON.stringify([...sent, now]));
+    const context = this.replyContext(p);
+    // Taken off every account and linked again while the model thinks: what it was handed
+    // has been erased, so its answer is never posted.
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
+    const chatId = getMeta(this.sql, "chat_id");
+    /** Still the group, and the numbering of messages, the answer was made for. */
+    const sameGroup = () =>
+      (getMeta(this.sql, "linked_gen") ?? "0") === linked && getMeta(this.sql, "chat_id") === chatId;
+    let outcome = "nothing_asked";
+    try {
+      if (!context) return;
+      outcome = "no_model";
+      const { content } = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      if (isFake(this.env) && fakeReply.hold) {
+        const hold = fakeReply.hold;
+        fakeReply.hold = null;
+        await hold;
+      }
+      const text = content?.trim().slice(0, 1500);
+      if (!text) return;
+      // Turned off, or the group taken off, while the model was thinking: nothing is said.
+      if (getMeta(this.sql, "reply_user") !== user || !sameGroup()) return void (outcome = "turned_off");
+      outcome = "not_posted";
+      await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
+      outcome = "answered";
+    } finally {
+      // Only how it went, never a word of it.
+      if (getMeta(this.sql, "reply_user") === user)
+        setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome }));
+      if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
+    }
+  }
+
   // ---- Guided forms (forms.ts): forms are data; anyone in the group runs one. ----
 
   private formView(r: { id: string; command: string; spec: string; updated_at: string }): TelegramFormView {
@@ -2594,11 +2993,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const done = await idempotent(this.ctx.storage, key, await hashOf({ unlink: userId }), () => {
       this.need(userId);
       this.sql.exec(`delete from owners where user_id = ?`, userId);
+      if (getMeta(this.sql, "reply_user") === userId) this.sql.exec(REPLY_OFF);
+      const linkers = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
+      delete linkers[userId];
+      setMeta(this.sql, "linker_tg", JSON.stringify(linkers));
       this.bumpLinkSeq();
       const last = this.owners().length === 0;
       if (last) {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
+        this.sql.exec(REPLY_OFF);
+        this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg')`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.sql.exec(`delete from sends`);
