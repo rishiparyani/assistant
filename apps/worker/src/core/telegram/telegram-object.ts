@@ -2336,11 +2336,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       if (action !== "ok") return stale;
       // Counted apart from the kept runs: those are let go of as new ones start, the day's count is not.
+      // A run counts once, however often Telegram says no and it is tried again.
       const day = Date.now() - 24 * 3600_000;
-      const made = (JSON.parse(getMeta(this.sql, "form_creates") ?? "[]") as number[]).filter((t) => t > day);
-      if (made.length >= CREATES_A_DAY)
-        return { toast: "That's enough for one day. Try again tomorrow.", run: null };
-      setMeta(this.sql, "form_creates", JSON.stringify([...made, Date.now()]));
+      const made = (
+        JSON.parse(getMeta(this.sql, "form_creates") ?? "[]") as { t: number; r: string }[]
+      ).filter((c) => c.t > day);
+      if (!made.some((c) => c.r === r.id)) {
+        if (made.length >= CREATES_A_DAY)
+          return { toast: "That's enough for one day. Try again tomorrow.", run: null };
+        setMeta(this.sql, "form_creates", JSON.stringify([...made, { t: Date.now(), r: r.id }]));
+      }
       this.moveRun(r.id, { state: "creating", note: "" });
       return { toast: "On it…", run: r.id };
     });

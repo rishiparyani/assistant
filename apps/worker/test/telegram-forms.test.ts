@@ -551,7 +551,17 @@ describe("Guided forms in a Telegram group", () => {
       await tap(chat, m, ANU, button(shown(m).keyboard, "Create"));
       return m;
     };
-    for (let i = 0; i < 30; i++) await fill();
+    for (let i = 0; i < 29; i++) await fill();
+    // Telegram says no to the thirtieth, twice; trying it again is still the thirtieth.
+    await say(chat, fakeLastMessageId() + 1, ANU, "/dinner");
+    const retried = fakeLastMessageId();
+    await tap(chat, retried, ANU, button(shown(retried).keyboard, "Dinner"));
+    for (let i = 0; i < 2; i++) {
+      fakeNext.refused = true;
+      await tap(chat, retried, ANU, button(shown(retried).keyboard, "Create"));
+      expect(shown(retried).text).toContain("Is this right?");
+    }
+    await tap(chat, retried, ANU, button(shown(retried).keyboard, "Create"));
     expect((await entriesOf(me.cookie, group.id)).filter((e) => e.status === "created")).toHaveLength(30);
     // Many more runs were started since, and the made ones are no longer kept.
     await runInDurableObject(stubOf(chat), (_o, state) => {
