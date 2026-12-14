@@ -853,6 +853,32 @@ describe("Telegram groups", () => {
     expect(fakeSent.length).toBe(before + 1);
   });
 
+  it("still tells the group about someone brought over before they could be announced", async () => {
+    const first = await signUp("Test Tele Untold First");
+    const second = await signUp("Test Tele Untold Second");
+    const { chat, group } = await link(first, { ...newChat("Test Untold Move"), type: "group" });
+    const next = { ...chat, id: chat.id - 27_000_000, type: "supergroup" };
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: second.cookie, body: {} }),
+    );
+    // The second person links it under its new id, and Telegram refuses the bot's message.
+    fakeNext.refused = true;
+    await hook(said(next, 1, `/link ${made.code}`));
+    await hook({ message: { message_id: 5, date: 1_800_000_005, chat, migrate_to_chat_id: next.id } });
+    // Still refused: nothing said is kept, for anyone.
+    fakeNext.refused = true;
+    await hook(said(next, 2, "Said before the group was told"));
+    const none = await json<{ messages: unknown[] }>(await read(first.cookie, group.id));
+    expect(none.messages).toEqual([]);
+    const before = fakeSent.length;
+    await hook(said(next, 3, "Said as the group was told"));
+    expect(fakeSent.slice(before).map((m) => m.text)).toEqual([
+      expect.stringContaining("Linked to Test Tele Untold Second's Gigspree"),
+    ]);
+    const page = await json<{ messages: { text: string }[] }>(await read(first.cookie, group.id));
+    expect(page.messages.map((m) => m.text)).toEqual(["Said as the group was told"]);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");

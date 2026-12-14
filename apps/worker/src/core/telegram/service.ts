@@ -164,10 +164,10 @@ export async function groupMoved(
   // Rarely, someone linked the group under its new id before this arrived: they come over,
   // so the group is one object (their entry in the list becomes the group's own).
   const others = await there.aliasTo(fromChatId);
-  for (const userId of others) {
+  for (const { userId, untold } of others) {
     // Applied once, by its own name: a repeat of the move after they took the group off
     // does not put them back.
-    const linked = await home.link(userId, to, `move:${to.id}:${userId}`);
+    const linked = await home.link(userId, to, `move:${to.id}:${userId}`, untold);
     if (linked.linked)
       await listLink(env.DB, fromChatId, userId, { linked: true, seq: linked.seq, title: to.title });
     await env.DB.prepare(

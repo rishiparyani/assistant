@@ -177,6 +177,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     userId: string,
     chat: TelegramChat,
     code?: string,
+    /** For someone brought over in a move: whether the group has yet to be told about them. */
+    untold?: boolean,
   ): Promise<{ title: string; already: boolean; key: string | null; seq: number; linked: boolean }> {
     const home = this.home();
     if (home) {
@@ -184,7 +186,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // person was brought over then, so its repeat only asks how things stand.
       if (code && getMeta(this.sql, `code:${code}`) !== null)
         return { ...(await home.stub.linkState(userId)), key: home.key };
-      return { ...(await home.stub.link(userId, chat, code)), key: home.key };
+      return { ...(await home.stub.link(userId, chat, code, untold)), key: home.key };
     }
     return this.ctx.storage.transactionSync(() => {
       const state = (already: boolean) => ({
@@ -210,8 +212,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`insert into owners (user_id, linked_at) values (?, ?)`, userId, nowIso());
         this.bumpLinkSeq();
         // The group is told before anything said there is kept (a move brings people who
-        // were already told).
-        if (code && !code.startsWith("move:")) this.setUntold([...this.untold(), userId]);
+        // were already told, unless it says otherwise).
+        if (code && (untold ?? !code.startsWith("move:"))) this.setUntold([...this.untold(), userId]);
         audit(
           this.sql,
           { userId, source: "system" },
@@ -343,11 +345,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * under this id in the meantime is handed over (returned here, and again on a repeat until
    * `handedOver`), so the group is one object: what this one kept is let go.
    */
-  async aliasTo(key: string): Promise<string[]> {
+  async aliasTo(key: string): Promise<{ userId: string; untold: boolean }[]> {
     return this.ctx.storage.transactionSync(() => {
       if (getMeta(this.sql, "alias_of") !== null)
-        return JSON.parse(getMeta(this.sql, "handover") ?? "[]") as string[];
-      const owners = this.owners();
+        return JSON.parse(getMeta(this.sql, "handover") ?? "[]") as { userId: string; untold: boolean }[];
+      const waiting = this.untold();
+      const owners = this.owners().map((userId) => ({ userId, untold: waiting.includes(userId) }));
       if (owners.length) {
         this.sql.exec(`delete from owners`);
         this.sql.exec(`delete from messages`);
@@ -355,6 +358,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.bumpLinkSeq();
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         setMeta(this.sql, "handover", JSON.stringify(owners));
+        this.sql.exec(`delete from _meta where key = 'untold'`);
       }
       setMeta(this.sql, "alias_of", key);
       return owners;
