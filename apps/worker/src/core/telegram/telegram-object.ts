@@ -35,6 +35,9 @@ import {
 } from "./client.ts";
 import {
   ANSWER_MAX,
+  calendarDay,
+  calendarMonth,
+  todayIn,
   createdText,
   createdTopic,
   drawRun,
@@ -229,6 +232,10 @@ const MIGRATIONS: Migrations = [
   `
   alter table form_runs add column visit integer not null default 0;
   `,
+  // A date step can show a calendar: the month it is showing.
+  `
+  alter table form_runs add column cal text not null default '';
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -273,6 +280,7 @@ type RunRow = {
   draw: number;
   rev: number;
   visit: number;
+  cal: string;
   created_at: string;
   updated_at: string;
 };
@@ -2115,6 +2123,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       visit: r.visit,
       locked: r.made_topic !== null,
       menu: r.menu === 1,
+      cal: r.cal,
       awaiting: r.awaiting === 1,
       options: JSON.parse(r.options) as string[],
       answers: JSON.parse(r.answers) as (string | null)[],
@@ -2131,7 +2140,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
          draw = max(draw, 1), rev = rev + 1, visit = visit + ?, updated_at = ? where id = ?`,
       ...(Object.values(set) as SqlStorageValue[]),
       // A new question, or the summary's other face: the buttons shown before are of the past.
-      "step" in set || "menu" in set ? 1 : 0,
+      "step" in set || "menu" in set || "cal" in set ? 1 : 0,
       nowIso(),
       id,
     );
@@ -2162,6 +2171,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return {
       step,
       menu: 0,
+      cal: "",
       ...(typed ? { last_msg: this.newestSeen() } : {}),
       awaiting: typed ? 1 : 0,
       options: JSON.stringify(optionsOf(spec, step, new Date())),
@@ -2319,7 +2329,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
           this.moveRun(r.id, { awaiting: 1, last_msg: this.newestSeen() });
         else if (action.startsWith("c") && index !== undefined && r.awaiting === 0 && options[Number(index)])
           this.answerRun(r, options[Number(index)]!);
-        else return stale;
+        else if (step.kind === "date" && r.awaiting === 0) {
+          // The calendar: opened, moved by a month, a day picked, or closed again.
+          const today = todayIn(spec.timezone, new Date());
+          const arg = action.slice(1);
+          if (action === "n") return { toast: "", run: null };
+          if (action === "p" && !r.cal)
+            this.moveRun(r.id, { cal: `${today.y}-${String(today.m).padStart(2, "0")}` });
+          else if (action === "q" && r.cal) this.moveRun(r.id, { cal: "" });
+          else if (action.startsWith("m") && r.cal && calendarMonth(arg, today))
+            this.moveRun(r.id, { cal: `${arg.slice(0, 4)}-${arg.slice(4)}` });
+          else if (action.startsWith("d") && r.cal && calendarDay(arg, today))
+            this.answerRun(r, calendarDay(arg, today));
+          else return stale;
+        } else return stale;
         return { toast: "", run: r.id };
       }
       if (r.menu === 1) {

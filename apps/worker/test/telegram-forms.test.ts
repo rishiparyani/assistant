@@ -16,7 +16,14 @@ import {
   type Keyboard,
 } from "../src/core/telegram/client.ts";
 import { commandOf } from "../src/core/telegram/routes.ts";
-import { dateOptions, fill, type FormSpec } from "../src/core/telegram/forms.ts";
+import {
+  calendarDay,
+  calendarMonth,
+  dateOptions,
+  fill,
+  todayIn,
+  type FormSpec,
+} from "../src/core/telegram/forms.ts";
 
 const HOOK = "/api/telegram/webhook";
 let chatSeq = 0;
@@ -148,7 +155,8 @@ describe("Guided forms in a Telegram group", () => {
     const days = shown(msg)
       .keyboard.flat()
       .map((b) => b.text);
-    expect(days).toHaveLength(8);
+    expect(days).toHaveLength(9);
+    expect(days.slice(6)).toEqual(["📅 Another day", "Something else", "Stop"]);
     expect(days.slice(0, 6).every((d) => /^(Fri|Sat|Sun) \d{1,2} \w{3}$/.test(d))).toBe(true);
     await tap(chat, msg, BIJU, button(shown(msg).keyboard, "Something else"));
     expect(shown(msg).text).toContain("Send your answer as a message here.");
@@ -402,6 +410,70 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeTopics).toHaveLength(topics + 1);
     expect(fakeSent).toHaveLength(posts + 1);
     expect(fakeSent.at(-1)).toMatchObject({ topic: fakeTopics.at(-1)!.topic });
+  });
+
+  it("offers a calendar for a date: months to move through, a day to pick, nothing in the past", async () => {
+    const me = await signUp("Test Form Calendar");
+    const chat = newChat("Test Form Calendar");
+    const group = await link(me, chat);
+    await setForm(me.cookie, group.id, {
+      title: "Outing",
+      timezone: "Asia/Kolkata",
+      steps: [{ label: "Day", kind: "date" }],
+    });
+    await say(chat, 11, ANU, "/dinner");
+    const msg = fakeLastMessageId();
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "📅 Another day"));
+    const today = todayIn("Asia/Kolkata", new Date());
+    const thisMonth = shown(msg).keyboard;
+    expect(shown(msg).text).toContain("▸ Day? Pick a day.");
+    expect(thisMonth[1]!.map((b) => b.text)).toEqual(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]);
+    // No way back before this month, and no day before today.
+    expect(thisMonth[0]![0]!.text).toBe(" ");
+    const dayTexts = thisMonth
+      .slice(2, -1)
+      .flat()
+      .map((b) => b.text);
+    expect(dayTexts).toContain(String(today.d));
+    if (today.d > 1) expect(dayTexts).not.toContain(String(today.d - 1));
+    // A tap on an empty place or a heading does nothing.
+    const drawn = fakeRewrites.length;
+    await tap(chat, msg, ANU, button(thisMonth, "Mo"));
+    expect(fakeRewrites).toHaveLength(drawn);
+    await tap(chat, msg, ANU, button(thisMonth, "›"));
+    const next = shown(msg).keyboard;
+    expect(next[0]![0]!.text).toBe("‹");
+    expect(
+      next
+        .slice(2, -1)
+        .flat()
+        .filter((b) => b.text !== " ")[0]!.text,
+    ).toBe("1");
+    // A day from the month shown before (a late tap) picks nothing.
+    await tap(chat, msg, ANU, button(thisMonth, String(today.d)));
+    expect(fakeToasts.at(-1)?.text).toBe("That one is already answered.");
+    // Nor does a day that isn't one, a day gone by, or a month too far off.
+    const made = (action: string) => button(next, "15").replace(/:[a-z]\d+$/, `:${action}`);
+    await tap(chat, msg, ANU, made("d20270230"));
+    await tap(chat, msg, ANU, made("d20200101"));
+    await tap(chat, msg, ANU, made("m209912"));
+    expect(shown(msg).text).toContain("▸ Day? Pick a day.");
+    await tap(chat, msg, ANU, button(next, "15"));
+    const month = today.m === 12 ? { y: today.y + 1, m: 1 } : { y: today.y, m: today.m + 1 };
+    const expected = calendarDay(`${month.y}${String(month.m).padStart(2, "0")}15`, today)!;
+    expect(expected).toMatch(/^\w{3} 15 \w{3}( \d{4})?$/);
+    expect(shown(msg).text).toContain(`✓ Day: ${expected}`);
+    expect(shown(msg).text).toContain("Is this right?");
+    // Back from the calendar gives the first buttons again.
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Change"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Day"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "📅 Another day"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Back"));
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((b) => b.text),
+    ).toContain("📅 Another day");
   });
 
   it("stops the earlier run when the same person starts again", async () => {
@@ -719,6 +791,18 @@ describe("Guided forms in a Telegram group", () => {
     ]);
     expect(dateOptions({ label: "Day", kind: "date" }, late, "Asia/Kolkata")[0]).toBe("Tue 15 Dec");
     expect(dateOptions({ label: "Day", kind: "date" }, late, "America/New_York")[0]).toBe("Mon 14 Dec");
+    // The calendar's own reading of a month and a day, on a fixed today.
+    const day = { y: 2026, m: 12, d: 14 };
+    expect(calendarMonth("202612", day)).toEqual({ y: 2026, m: 12 });
+    expect(calendarMonth("202611", day)).toBeNull();
+    expect(calendarMonth("202812", day)).toEqual({ y: 2028, m: 12 });
+    expect(calendarMonth("202901", day)).toBeNull();
+    expect(calendarMonth("202613", day)).toBeNull();
+    expect(calendarDay("20261214", day)).toBe("Mon 14 Dec");
+    expect(calendarDay("20261213", day)).toBeNull();
+    expect(calendarDay("20270102", day)).toBe("Sat 2 Jan 2027");
+    expect(calendarDay("20270229", day)).toBeNull();
+    expect(calendarDay("20280229", day)).toBe("Tue 29 Feb 2028");
     const spec = {
       title: "Plan",
       timezone: "Asia/Kolkata",
