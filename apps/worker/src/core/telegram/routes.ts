@@ -110,6 +110,16 @@ export function toIncoming(m: TgMessage): IncomingMessage | null {
   };
 }
 
+/**
+ * A message that is only a command ("/name", or "/name@bot" as Telegram writes it in groups):
+ * the name and the bot it was meant for. Telegram's own form for commands, not a reading of
+ * what someone meant.
+ */
+export function commandOf(text: string | undefined): { name: string; bot: string | null } | null {
+  const m = /^\/([a-z][a-z0-9_]{0,31})(?:@(\w+))?\s*$/i.exec(text?.trim() ?? "");
+  return m ? { name: m[1]!.toLowerCase(), bot: m[2] ?? null } : null;
+}
+
 /** Telegram's notice that a topic was made, renamed, closed or opened again; null for anything else. */
 export function toTopicEvent(m: TgMessage): Extract<Incoming, { type: "topic" }> | null {
   const topic = m.message_thread_id;
@@ -190,10 +200,27 @@ async function tellGroup(env: Env, chat: TelegramChat): Promise<"told" | "nothin
  * again with the new counts (the object does the drawing, and keeps at it if Telegram can't
  * be reached). `seq` is the number of Telegram's delivery: taps count in that order.
  */
+const ourName = (env: Env) =>
+  botUsername(env)
+    .then((n) => n.toLowerCase())
+    .catch(() => "");
+
 async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, seq: number): Promise<void> {
   const m = tap.message;
   if (!m || !isGroup(m.chat) || typeof tap.data !== "string") return answerTap(env, tap.id, "");
   const group = telegramGroupOf(env, String(m.chat.id));
+  // A button of a guided form: the person is told, then the form carries on.
+  if (tap.data.startsWith("f:")) {
+    const step = await group.formTap(
+      chatOf(m.chat),
+      m.message_id,
+      { id: String(tap.from.id), name: personName(tap.from) || "Someone" },
+      tap.data,
+    );
+    await answerTap(env, tap.id, step.toast);
+    if (step.run) await group.formContinue(step.run);
+    return;
+  }
   const done = await group.tap(
     chatOf(m.chat),
     m.message_id,
@@ -280,6 +307,10 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
   }
   const incoming = toIncoming(m);
   if (!incoming) return;
+  const command = edited ? null : commandOf(m.text);
+  // A command written for another bot is not ours.
+  if (command && (!command.bot || command.bot.toLowerCase() === (await ourName(env))))
+    incoming.command = command.name;
   const ev: Incoming = { type: "message", message: incoming };
   if ((await group.receive(chat, ev)) !== "untold") return;
   if ((await tellGroup(env, chat)) === "told") await group.receive(chat, ev);

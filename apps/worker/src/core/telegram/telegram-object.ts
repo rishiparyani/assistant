@@ -25,12 +25,25 @@ import {
   botIsAdmin,
   createTopic,
   editKeyboard,
+  editMessage,
   isMember,
   pinMessage,
   sendMessage,
   sendPoll,
   type Keyboard,
+  type Mention,
 } from "./client.ts";
+import {
+  ANSWER_MAX,
+  createdText,
+  createdTopic,
+  drawRun,
+  optionsOf,
+  readFormTap,
+  typedOnly,
+  type FormRun,
+  type FormSpec,
+} from "./forms.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -163,6 +176,59 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index pages_live_idx on pages (id) where deleted_at is null;
   `,
+  // Guided forms (forms.ts): the forms set up for this group, and each time one was run.
+  `
+  create table forms (
+    id text primary key,
+    command text not null,
+    spec text not null,
+    by_user_id text not null,
+    created_at text not null,
+    updated_at text not null,
+    deleted_at text
+  ) without rowid;
+  create unique index forms_command_idx on forms (command) where deleted_at is null;
+  create table form_runs (
+    id text primary key,
+    form_id text not null,
+    command text not null,
+    -- The form as it was when this run started.
+    spec text not null,
+    from_id text not null,
+    from_name text not null,
+    -- The message that started it, the bot's one message for it, and the topic both are in.
+    start_tg_id integer,
+    tg_id integer,
+    topic integer,
+    step integer not null,
+    menu integer not null default 0,
+    back integer not null default 0,
+    awaiting integer not null default 0,
+    last_msg integer not null default 0,
+    options text not null,
+    answers text not null,
+    state text not null default 'open',
+    -- What is being asked of Telegram right now ('topic', 'post'), so it is never asked twice.
+    stage text not null default '',
+    note text not null default '',
+    made_topic integer,
+    made_tg_id integer,
+    draw integer not null default 0,
+    rev integer not null default 0,
+    created_at text not null,
+    updated_at text not null
+  ) without rowid;
+  create unique index form_runs_start_idx on form_runs (start_tg_id);
+  create index form_runs_person_idx on form_runs (from_id, state);
+  create index form_runs_form_idx on form_runs (form_id, id);
+  create index form_runs_state_idx on form_runs (state, updated_at);
+  create index form_runs_work_idx on form_runs (id) where draw > 0 or state = 'creating';
+  `,
+  // Each showing of a question has its own number, so a tap on an earlier showing of the
+  // same question (it can be asked again from the summary) is told apart from one on this.
+  `
+  alter table form_runs add column visit integer not null default 0;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -176,6 +242,54 @@ const REDRAW_TRIES = 8;
 const HELD_VOTES = 500;
 type HeldVote = { name: string; options: number[]; seq: number };
 const SEND_TTL_MS = 24 * 3600_000;
+/** Forms per group, kept runs, how long a run waits for its person, and how much one day may make. */
+const FORMS_MAX = 20;
+const RUNS_KEPT = 500;
+const RUN_TTL_MS = 2 * 3600_000;
+const CREATES_A_DAY = 30;
+const MENTIONS_MAX = 20;
+type RunRow = {
+  id: string;
+  form_id: string;
+  command: string;
+  spec: string;
+  from_id: string;
+  from_name: string;
+  start_tg_id: number | null;
+  tg_id: number | null;
+  topic: number | null;
+  step: number;
+  menu: number;
+  back: number;
+  awaiting: number;
+  last_msg: number;
+  options: string;
+  answers: string;
+  state: string;
+  stage: string;
+  note: string;
+  made_topic: number | null;
+  made_tg_id: number | null;
+  draw: number;
+  rev: number;
+  visit: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A form as the people who linked the group see it. */
+export type TelegramFormView = { id: string; command: string; updated_at: string } & FormSpec;
+export interface TelegramFormEntryView {
+  id: string;
+  form_id: string;
+  command: string;
+  by: string;
+  started_at: string;
+  status: "created" | "in_progress" | "stopped" | "failed";
+  answers: { label: string; value: string | null }[];
+  topic_id: string | null;
+  message_id: string | null;
+}
 
 export interface TelegramChat {
   id: string;
@@ -253,6 +367,8 @@ export interface IncomingMessage {
   topic?: number | null;
   /** That topic's name as this message carried it (the name it was made with), if it did. */
   topicName?: string | null;
+  /** A command it is ("/name", nothing after it), without the slash. */
+  command?: string | null;
 }
 
 export type Incoming =
@@ -515,6 +631,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (ev.type === "message" && this.untold().some((id) => this.owners().includes(id))) return "untold";
     // A late word from the id the group had before it moved changes nothing.
     if (getMeta(this.sql, "moved_from") === chat.id) return "ignored";
+    let forms: { start: string | null; draw: string[] } = { start: null, draw: [] };
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
       if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
@@ -522,6 +639,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (ev.type === "title") return setMeta(this.sql, "title", ev.title);
       if (ev.type === "topic") return this.seeTopic(ev.topic, ev);
       const m = ev.message;
+      const seen = this.sql.exec(`select 1 from messages where tg_id = ?`, m.tgId).toArray().length > 0;
       // A topic is known from the first thing said in it (its name may come later).
       if (m.topic != null) this.seeTopic(m.topic, { found: m.topicName ?? "" });
       this.sql.exec(
@@ -543,7 +661,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
         m.topic ?? null,
       );
       this.prune();
+      // A form's command starts a run; a line from someone whose run waits for one answers it.
+      // Only a message arriving for the first time: one delivered again was dealt with then.
+      if (!seen && !m.editedAt && m.fromId) {
+        if (m.command) forms = this.formStart(m);
+        else {
+          const run = this.formTyped(m);
+          if (run) forms = { start: null, draw: [run] };
+        }
+      }
     });
+    // Should the drawing be cut short (the object stopping mid-way), the alarm draws it.
+    if (forms.draw.length && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 20_000);
+    // The message is kept whatever becomes of the form's own message.
+    await this.formAfter(forms).catch(() => undefined);
     return "kept";
   }
 
@@ -623,6 +755,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from owners`);
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
+        this.sql.exec(`delete from forms`);
+        this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         setMeta(this.sql, "handover", JSON.stringify(owners));
@@ -685,6 +819,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private forgetMessages() {
     for (const table of ["messages", "topics", "answers", "taps", "polls", "poll_votes"])
       this.sql.exec(`delete from ${table}`);
+    // What forms made is still told, without the messages it pointed at; runs under way stop.
+    this.sql.exec(
+      `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
+         stage = '', draw = 0, awaiting = 0, tg_id = null, made_tg_id = null, made_topic = null,
+         start_tg_id = null`,
+    );
   }
 
   private prune() {
@@ -1080,8 +1220,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .exec<{ tg_id: number }>(`select tg_id from messages where redraw > 0 order by tg_id limit 20`)
       .toArray())
       await this.redraw(tg_id);
+    // Forms: a run left mid-way is carried on, and a run's message not yet drawn is drawn.
+    for (const { id } of this.sql
+      .exec<{ id: string }>(`select id from form_runs where draw > 0 or state = 'creating' limit 20`)
+      .toArray())
+      await this.formContinue(id).catch(() => undefined);
     // More than one lot was waiting (or one came in meanwhile): the next lot soon.
-    const more = this.sql.exec(`select 1 from messages where redraw > 0 limit 1`).toArray().length > 0;
+    const more =
+      this.sql.exec(`select 1 from messages where redraw > 0 limit 1`).toArray().length > 0 ||
+      this.sql.exec(`select 1 from form_runs where draw > 0 or state = 'creating' limit 1`).toArray().length >
+        0;
     if (more && (await this.ctx.storage.getAlarm()) === null)
       await this.ctx.storage.setAlarm(Date.now() + 1000);
   }
@@ -1829,6 +1977,592 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * A person takes the group off their account. When nobody has it linked any more, the
    * kept messages go too (they were kept only for those people).
    */
+  // ---- Guided forms (forms.ts): forms are data; anyone in the group runs one. ----
+
+  private formView(r: { id: string; command: string; spec: string; updated_at: string }): TelegramFormView {
+    const spec = JSON.parse(r.spec) as FormSpec;
+    return { id: r.id, command: r.command, ...spec, updated_at: r.updated_at };
+  }
+
+  /** Sets a form up, or replaces the one with the same command. Runs under way keep the form they started with. */
+  async setForm(
+    actor: Actor,
+    input: { command: string; spec: FormSpec },
+    key: string | null,
+  ): Promise<TelegramFormView> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ form_set: input }), () => {
+      this.need(userId);
+      const now = nowIso();
+      const spec = JSON.stringify(input.spec);
+      const had = this.sql
+        .exec<{ id: string }>(`select id from forms where command = ? and deleted_at is null`, input.command)
+        .toArray()[0];
+      const live = this.sql
+        .exec<{ n: number }>(`select count(*) as n from forms where deleted_at is null`)
+        .one().n;
+      if (!had && live >= FORMS_MAX)
+        throw new ObjectError("conflict", `A group can have ${FORMS_MAX} forms. Remove one first.`);
+      const id = had?.id ?? ulid();
+      if (had) this.sql.exec(`update forms set spec = ?, updated_at = ? where id = ?`, spec, now, id);
+      else
+        this.sql.exec(
+          `insert into forms (id, command, spec, by_user_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?)`,
+          id,
+          input.command,
+          spec,
+          userId,
+          now,
+          now,
+        );
+      audit(this.sql, actor, {
+        action: had ? "telegram.form_update" : "telegram.form_create",
+        entityType: "telegram_form",
+        entityId: id,
+        // Never the words: only the shape.
+        after: { steps: input.spec.steps.length, kinds: input.spec.steps.map((s) => s.kind) },
+      });
+      return this.formView({ id, command: input.command, spec, updated_at: now });
+    });
+  }
+
+  async forms(userId: string): Promise<{ forms: TelegramFormView[] }> {
+    this.need(userId);
+    const rows = this.sql
+      .exec<{
+        id: string;
+        command: string;
+        spec: string;
+        updated_at: string;
+      }>(`select id, command, spec, updated_at from forms where deleted_at is null order by command`)
+      .toArray();
+    return { forms: rows.map((r) => this.formView(r)) };
+  }
+
+  async removeForm(actor: Actor, formId: string, key: string | null): Promise<{ removed: true }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ form_remove: formId }), () => {
+      this.need(userId);
+      const row = this.sql
+        .exec(`select 1 from forms where id = ? and deleted_at is null`, formId)
+        .toArray()[0];
+      if (!row) throw new ObjectError("not_found", "No such form in this group");
+      this.sql.exec(`update forms set deleted_at = ? where id = ?`, nowIso(), formId);
+      audit(this.sql, actor, {
+        action: "telegram.form_remove",
+        entityType: "telegram_form",
+        entityId: formId,
+      });
+      return { removed: true as const };
+    });
+  }
+
+  /** What people have filled in, newest first. Their answers are their own words: data. */
+  async formEntries(
+    userId: string,
+    o: { formId?: string; limit: number },
+  ): Promise<{ entries: TelegramFormEntryView[] }> {
+    this.need(userId);
+    const rows = this.sql
+      .exec<RunRow>(
+        `select * from form_runs where (? is null or form_id = ?) order by id desc limit ?`,
+        o.formId ?? null,
+        o.formId ?? null,
+        o.limit,
+      )
+      .toArray();
+    const one = <T extends Record<string, SqlStorageValue>>(q: string, v: number | null) =>
+      v === null ? null : ((this.sql.exec<T>(q, v).toArray()[0] as T | undefined) ?? null);
+    return {
+      entries: rows.map((r) => {
+        const spec = JSON.parse(r.spec) as FormSpec;
+        const answers = JSON.parse(r.answers) as (string | null)[];
+        return {
+          id: r.id,
+          form_id: r.form_id,
+          command: r.command,
+          by: r.from_name,
+          started_at: r.created_at,
+          status:
+            r.state === "done"
+              ? "created"
+              : r.state === "open" || r.state === "creating"
+                ? "in_progress"
+                : r.state === "cancelled"
+                  ? "stopped"
+                  : "failed",
+          answers: spec.steps.map((s, i) => ({ label: s.label, value: answers[i] ?? null })),
+          topic_id: one<{ id: string }>(`select id from topics where tg_id = ?`, r.made_topic)?.id ?? null,
+          message_id:
+            one<{ id: string }>(`select id from messages where tg_id = ?`, r.made_tg_id)?.id ?? null,
+        };
+      }),
+    };
+  }
+
+  private runRow(id: string): RunRow | null {
+    return this.sql.exec<RunRow>(`select * from form_runs where id = ?`, id).toArray()[0] ?? null;
+  }
+
+  private runOf(r: RunRow): FormRun {
+    return {
+      id: r.id,
+      command: r.command,
+      spec: JSON.parse(r.spec) as FormSpec,
+      fromId: r.from_id,
+      fromName: r.from_name,
+      step: r.step,
+      visit: r.visit,
+      locked: r.made_topic !== null,
+      menu: r.menu === 1,
+      awaiting: r.awaiting === 1,
+      options: JSON.parse(r.options) as string[],
+      answers: JSON.parse(r.answers) as (string | null)[],
+      state: r.state as FormRun["state"],
+      note: r.note,
+    };
+  }
+
+  /** Writes a run's next state; its message is drawn again afterwards. */
+  private moveRun(id: string, set: Partial<Omit<RunRow, "id">>) {
+    const cols = Object.keys(set);
+    this.sql.exec(
+      `update form_runs set ${cols.map((c) => `${c} = ?`).join(", ")}${cols.length ? ", " : ""}
+         draw = max(draw, 1), rev = rev + 1, visit = visit + ?, updated_at = ? where id = ?`,
+      ...(Object.values(set) as SqlStorageValue[]),
+      // A new question, or the summary's other face: the buttons shown before are of the past.
+      "step" in set || "menu" in set ? 1 : 0,
+      nowIso(),
+      id,
+    );
+  }
+
+  /** Takes the answer to the step being asked, and moves to the next one (or back to the summary). */
+  private answerRun(r: RunRow, value: string | null, more: Partial<RunRow> = {}) {
+    const spec = JSON.parse(r.spec) as FormSpec;
+    const answers = JSON.parse(r.answers) as (string | null)[];
+    answers[r.step] = value;
+    const next = r.back === 1 ? spec.steps.length : r.step + 1;
+    this.moveRun(r.id, {
+      ...more,
+      answers: JSON.stringify(answers),
+      ...this.atStep(spec, next),
+      back: 0,
+      note: "",
+    });
+  }
+
+  /** The newest message kept: a typed answer must be newer than the question it answers. */
+  private newestSeen(): number {
+    return this.sql.exec<{ n: number }>(`select coalesce(max(tg_id), 0) as n from messages`).one().n;
+  }
+
+  private atStep(spec: FormSpec, step: number): Partial<RunRow> {
+    const typed = step < spec.steps.length && typedOnly(spec, step);
+    return {
+      step,
+      menu: 0,
+      ...(typed ? { last_msg: this.newestSeen() } : {}),
+      awaiting: typed ? 1 : 0,
+      options: JSON.stringify(optionsOf(spec, step, new Date())),
+    };
+  }
+
+  private runIsStale = (r: RunRow) => Date.parse(r.updated_at) < Date.now() - RUN_TTL_MS;
+
+  /** Someone sent a form's command: a run starts for them (their earlier one stops). In `receive`'s transaction. */
+  private formStart(m: IncomingMessage): { start: string | null; draw: string[] } {
+    const none = { start: null, draw: [] };
+    const form = this.sql
+      .exec<{
+        id: string;
+        command: string;
+        spec: string;
+      }>(
+        `select id, command, spec from forms where command = ? and deleted_at is null`,
+        m.command!.toLowerCase(),
+      )
+      .toArray()[0];
+    if (!form || !m.fromId) return none;
+    // The same message delivered again starts nothing new; nor does a command from before
+    // the one this person's latest run started with, arriving late.
+    const latest = this.sql
+      .exec<{ at: number | null }>(`select max(start_tg_id) as at from form_runs where from_id = ?`, m.fromId)
+      .one().at;
+    if (latest !== null && m.tgId <= latest) return none;
+    const open = this.sql
+      .exec<{ id: string }>(`select id from form_runs where from_id = ? and state = 'open'`, m.fromId)
+      .toArray()
+      .map((r) => r.id);
+    for (const id of open) this.moveRun(id, { state: "cancelled", awaiting: 0 });
+    const spec = JSON.parse(form.spec) as FormSpec;
+    const id = ulid();
+    const now = nowIso();
+    const at = this.atStep(spec, 0);
+    this.sql.exec(
+      `insert into form_runs (id, form_id, command, spec, from_id, from_name, start_tg_id, topic, step,
+         awaiting, options, answers, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      id,
+      form.id,
+      form.command,
+      form.spec,
+      m.fromId,
+      m.fromName.slice(0, 60),
+      m.tgId,
+      m.topic ?? null,
+      at.awaiting!,
+      at.options!,
+      JSON.stringify(spec.steps.map(() => null)),
+      now,
+      now,
+    );
+    // Only so many are kept: the oldest go, and ones that came to nothing go after a week.
+    this.sql.exec(
+      `delete from form_runs where id in (select id from form_runs order by id desc limit -1 offset ?)`,
+      RUNS_KEPT,
+    );
+    this.sql.exec(
+      `delete from form_runs where state in ('cancelled', 'failed') and updated_at < ?`,
+      new Date(Date.now() - 7 * 24 * 3600_000).toISOString(),
+    );
+    return { start: id, draw: open };
+  }
+
+  /** A typed line from someone whose run is waiting for one is their answer. In `receive`'s transaction. */
+  private formTyped(m: IncomingMessage): string | null {
+    if (m.kind !== "text" || !m.fromId) return null;
+    const r = this.sql
+      .exec<RunRow>(
+        `select * from form_runs where from_id = ? and state = 'open' and awaiting = 1 order by id desc limit 1`,
+        m.fromId,
+      )
+      .toArray()[0];
+    if (!r || r.tg_id === null || this.runIsStale(r)) return null;
+    // The question as it now stands isn't on their screen yet: a line written meanwhile isn't its answer.
+    if (r.draw > 0) return null;
+    // Only what was written after the question, where it was asked, and never the same line twice.
+    if (m.tgId <= r.tg_id || m.tgId <= r.last_msg || (m.topic ?? null) !== r.topic) return null;
+    const value = m.text.trim().slice(0, ANSWER_MAX);
+    if (!value || value.startsWith("/")) return null;
+    this.answerRun(r, value, { last_msg: m.tgId });
+    return r.id;
+  }
+
+  /** After `receive` has kept a message: a new run's message is posted, and changed runs are drawn. */
+  private async formAfter(after: { start: string | null; draw: string[] }): Promise<void> {
+    for (const id of after.draw) await this.formContinue(id);
+    const r = after.start ? this.runRow(after.start) : null;
+    if (!r || r.tg_id !== null || r.state !== "open") return;
+    const chatId = getMeta(this.sql, "chat_id");
+    const fail = () => this.sql.exec(`update form_runs set state = 'failed', draw = 0 where id = ?`, r.id);
+    if (!chatId || getMeta(this.sql, "left_at") !== null) return void fail();
+    const drawn = drawRun(this.runOf(r));
+    try {
+      const sent = await sendMessage(this.env, chatId, drawn.text, r.start_tg_id, r.topic, drawn.keyboard);
+      this.sql.exec(`update form_runs set tg_id = ? where id = ?`, sent.messageId, r.id);
+      // Stopped meanwhile (they started another): its message says so.
+      if ((this.runRow(r.id)?.rev ?? r.rev) !== r.rev) await this.formContinue(r.id);
+      else this.sql.exec(`update form_runs set draw = 0 where id = ? and rev = ?`, r.id, r.rev);
+    } catch {
+      // Not posted (or nobody can tell): the person sends the command again.
+      fail();
+    }
+  }
+
+  /**
+   * A tap on one of a run's buttons. Only the person who started the run answers it; a tap on
+   * a step already answered (a second tap, a late one) changes nothing. Returns the few words
+   * the person sees, and the run to carry on with once they have been told.
+   */
+  async formTap(
+    chat: TelegramChat,
+    tgId: number,
+    from: { id: string; name: string },
+    data: string,
+  ): Promise<{ toast: string; run: string | null }> {
+    const home = this.home();
+    if (home) return home.stub.formTap(chat, tgId, from, data);
+    const gone = { toast: "These buttons are no longer in use.", run: null };
+    const tap = readFormTap(data);
+    if (!tap || !this.owners().length || getMeta(this.sql, "moved_from") === chat.id) return gone;
+    const done = this.ctx.storage.transactionSync((): { toast: string; run: string | null } => {
+      const r = this.runRow(tap.runId);
+      if (!r || r.tg_id !== tgId) return gone;
+      if (from.id !== r.from_id)
+        return {
+          toast: `This one is ${r.from_name}'s. Send /${r.command} to start your own.`.slice(0, 190),
+          run: null,
+        };
+      if (r.state === "creating") return { toast: "On it…", run: r.id };
+      if (r.state === "done") return { toast: "Already done.", run: null };
+      if (r.state !== "open") return gone;
+      if (this.runIsStale(r)) {
+        this.moveRun(r.id, { state: "cancelled", awaiting: 0 });
+        return { toast: `This timed out. Send /${r.command} to start again.`, run: r.id };
+      }
+      const spec = JSON.parse(r.spec) as FormSpec;
+      const n = spec.steps.length;
+      const stale = { toast: "That one is already answered.", run: null };
+      if (tap.visit !== r.visit) return stale;
+      const { action } = tap;
+      const index = /^[ce](\d{1,2})$/.exec(action)?.[1];
+      if (action === "x") {
+        this.moveRun(r.id, { state: "cancelled", awaiting: 0 });
+        return { toast: "Stopped.", run: r.id };
+      }
+      if (r.step < n) {
+        const step = spec.steps[r.step]!;
+        const options = JSON.parse(r.options) as string[];
+        if (action === "k" && step.optional) this.answerRun(r, null);
+        else if (action === "o" && step.other && r.awaiting === 0)
+          this.moveRun(r.id, { awaiting: 1, last_msg: this.newestSeen() });
+        else if (action.startsWith("c") && index !== undefined && r.awaiting === 0 && options[Number(index)])
+          this.answerRun(r, options[Number(index)]!);
+        else return stale;
+        return { toast: "", run: r.id };
+      }
+      if (r.menu === 1) {
+        if (action === "b") this.moveRun(r.id, { menu: 0 });
+        else if (action.startsWith("e") && index !== undefined && Number(index) < n)
+          this.moveRun(r.id, { ...this.atStep(spec, Number(index)), back: 1 });
+        else return stale;
+        return { toast: "", run: r.id };
+      }
+      // Once its topic is made, the answers that named it stand.
+      if (action === "ed" && r.made_topic === null) {
+        this.moveRun(r.id, { menu: 1, note: "" });
+        return { toast: "", run: r.id };
+      }
+      if (action !== "ok") return stale;
+      // Counted apart from the kept runs: those are let go of as new ones start, the day's count is not.
+      // A run counts once, however often Telegram says no and it is tried again.
+      const day = Date.now() - 24 * 3600_000;
+      const made = (
+        JSON.parse(getMeta(this.sql, "form_creates") ?? "[]") as { t: number; r: string }[]
+      ).filter((c) => c.t > day);
+      if (!made.some((c) => c.r === r.id)) {
+        if (made.length >= CREATES_A_DAY)
+          return { toast: "That's enough for one day. Try again tomorrow.", run: null };
+        setMeta(this.sql, "form_creates", JSON.stringify([...made, { t: Date.now(), r: r.id }]));
+      }
+      this.moveRun(r.id, { state: "creating", note: "" });
+      return { toast: "On it…", run: r.id };
+    });
+    // Should the carrying on never be asked for, the alarm does it.
+    if (done.run && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 20_000);
+    return done;
+  }
+
+  private formWork = new Map<string, Promise<void>>();
+
+  /** Carries a run on: makes what a filled-in form makes, and draws its message as it now stands. One at a time per run. */
+  async formContinue(runId: string): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.formContinue(runId);
+    const mine = (this.formWork.get(runId) ?? Promise.resolve()).then(async () => {
+      if (this.runRow(runId)?.state === "creating") await this.createNow(runId);
+      await this.drawRunNow(runId);
+    });
+    this.formWork.set(runId, mine);
+    try {
+      await mine;
+    } finally {
+      if (this.formWork.get(runId) === mine) this.formWork.delete(runId);
+    }
+  }
+
+  private async drawRunNow(id: string): Promise<void> {
+    const chatId = getMeta(this.sql, "chat_id");
+    try {
+      for (let i = 0; i < 3; i++) {
+        const r = this.runRow(id);
+        if (!r || r.draw === 0) return;
+        if (r.tg_id === null || !chatId)
+          return void this.sql.exec(`update form_runs set draw = 0 where id = ?`, id);
+        const drawn = drawRun(this.runOf(r));
+        const shown = await editMessage(this.env, chatId, r.tg_id, drawn.text, drawn.keyboard);
+        if (!shown) {
+          // Telegram won't show it (the message was deleted, or the bot may not write there):
+          // a run still asking ends here, so nothing typed next answers a question nobody sees.
+          return void this.sql.exec(
+            `update form_runs set draw = 0, awaiting = case when state = 'open' then 0 else awaiting end,
+               note = case when state = 'open' then ? else note end,
+               state = case when state = 'open' then 'failed' else state end, updated_at = ?
+             where id = ? and rev = ?`,
+            `Its message could no longer be changed, so this stopped. Send /${this.runOf(r).command} again.`,
+            nowIso(),
+            id,
+            r.rev,
+          );
+        }
+        // Changed while Telegram was taking it: drawn once more, as it stands now.
+        this.sql.exec(`update form_runs set draw = 0 where id = ? and rev = ?`, id, r.rev);
+      }
+    } catch {
+      const r = this.runRow(id);
+      if (r && r.draw >= REDRAW_TRIES && r.state === "open") {
+        // Given up on showing a question: the run ends there (and its message is tried a
+        // while longer, to say so). Left open, a line typed next would be kept as the answer
+        // to a question nobody saw.
+        const run = this.runOf(r);
+        this.moveRun(id, {
+          state: "failed",
+          awaiting: 0,
+          note: `Telegram couldn't be reached, so this stopped. Send /${run.command} again.`,
+        });
+      } else
+        this.sql.exec(
+          `update form_runs set draw = case when draw >= ? then 0 else draw + 1 end where id = ?`,
+          REDRAW_TRIES,
+          id,
+        );
+    }
+    if ((this.runRow(id)?.draw ?? 0) > 0) await this.ctx.storage.setAlarm(Date.now() + 30_000);
+  }
+
+  /** The people who have written in the group lately, to name under a new post. */
+  private mentionLine(start: number): { text: string; mentions: Mention[] } {
+    const people = this.sql
+      .exec<{
+        from_id: string;
+        from_name: string;
+      }>(
+        `select from_id, max(from_name) as from_name from messages where from_id is not null and by_user_id is null
+          group by from_id order by max(tg_id) desc limit ?`,
+        MENTIONS_MAX,
+      )
+      .toArray()
+      .filter((p) => /^\d+$/.test(p.from_id));
+    let text = "";
+    const mentions: Mention[] = [];
+    for (const p of people) {
+      const name = p.from_name.slice(0, 40) || "Someone";
+      if (text) text += ", ";
+      mentions.push({ offset: start + text.length, length: name.length, userId: p.from_id });
+      text += name;
+    }
+    return { text, mentions };
+  }
+
+  /**
+   * Makes what a filled-in form makes: a topic (when the form asks for one), then the post.
+   * Each is asked of Telegram once: before asking, the run says so (`stage`); found still
+   * saying so later (this object stopped mid-way, or Telegram never answered), nobody can
+   * tell whether it was made, and it is not made a second time.
+   */
+  private async createNow(id: string): Promise<void> {
+    const r0 = this.runRow(id);
+    if (!r0 || r0.state !== "creating") return;
+    const run = this.runOf(r0);
+    const unknown = () =>
+      this.moveRun(id, {
+        state: "failed",
+        stage: "",
+        note: `Telegram didn't answer, so this may or may not have been made. Look in the group before sending /${run.command} again.`,
+      });
+    if (r0.stage !== "") return unknown();
+    const chatId = getMeta(this.sql, "chat_id");
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
+    const stillHere = () =>
+      (getMeta(this.sql, "linked_gen") ?? "0") === linked && getMeta(this.sql, "chat_id") === chatId;
+    if (!chatId || getMeta(this.sql, "left_at") !== null)
+      return this.moveRun(id, { state: "failed", note: "The bot is no longer in this group." });
+    /** Telegram said no (nothing was made): back to the summary, with why. */
+    const refused = (err: unknown, why: string) => {
+      const kind = err instanceof TelegramError ? err.kind : "unreachable";
+      if (kind === "unreachable") return unknown();
+      if (kind === "gone") setMeta(this.sql, "left_at", nowIso());
+      this.moveRun(id, {
+        state: kind === "gone" ? "failed" : "open",
+        stage: "",
+        note:
+          kind === "gone"
+            ? "The bot is no longer in this group."
+            : kind === "busy"
+              ? "Telegram is busy right now. Tap Create again in a minute."
+              : why,
+      });
+    };
+    let topic = r0.made_topic;
+    if (run.spec.create.topic && topic === null) {
+      const name = createdTopic(run);
+      this.sql.exec(`update form_runs set stage = 'topic' where id = ?`, id);
+      let made: { topic: number };
+      try {
+        made = await createTopic(this.env, chatId, name);
+      } catch (err) {
+        return refused(
+          err,
+          "Couldn't make the topic. The group needs topics turned on, and the bot must be an admin there who may manage topics. Then tap Create again.",
+        );
+      }
+      if (!stillHere()) return;
+      topic = made.topic;
+      this.ctx.storage.transactionSync(() => {
+        this.seeTopic(made.topic, { seq: made.topic, name });
+        this.sql.exec(`update form_runs set stage = '', made_topic = ? where id = ?`, made.topic, id);
+      });
+    }
+    const body = createdText(run);
+    const named = run.spec.create.mention ? this.mentionLine(body.length + 2) : { text: "", mentions: [] };
+    const text = named.text ? `${body}\n\n${named.text}` : body;
+    const buttons: ButtonInput[] = run.spec.create.buttons.map((b) => ({ text: b }));
+    const where = topic ?? r0.topic;
+    this.sql.exec(`update form_runs set stage = 'post' where id = ?`, id);
+    let sent: { messageId: number; at: string };
+    try {
+      sent = await sendMessage(
+        this.env,
+        chatId,
+        text,
+        null,
+        where,
+        buttons.length ? keyboardOf(buttons, new Map()) : null,
+        named.mentions,
+      );
+    } catch (err) {
+      return refused(
+        err,
+        topic !== null
+          ? "The topic is made, but Telegram didn't take the post. Tap Create again."
+          : "Telegram didn't take it. Tap Create again.",
+      );
+    }
+    if (!stillHere()) return;
+    this.ctx.storage.transactionSync(() => {
+      const form = this.sql
+        .exec<{ by_user_id: string }>(`select by_user_id from forms where id = ?`, r0.form_id)
+        .toArray()[0];
+      this.sql.exec(
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic, buttons)
+         values (?, ?, ?, null, 'Bot', 'text', ?, null, ?, ?, ?)
+         on conflict (tg_id) do nothing`,
+        ulid(),
+        sent.messageId,
+        sent.at,
+        text,
+        form?.by_user_id ?? "",
+        where,
+        buttons.length ? JSON.stringify(buttons) : null,
+      );
+      this.prune();
+      this.moveRun(id, { state: "done", stage: "", made_tg_id: sent.messageId });
+      audit(
+        this.sql,
+        { userId: null, source: "system" },
+        {
+          action: "telegram.form_entry",
+          entityType: "telegram_form",
+          entityId: r0.form_id,
+          // Never the answers: only that the form was filled in, and what it made.
+          after: { run: id, topic: topic !== null && r0.made_topic === null, tg_id: sent.messageId },
+        },
+      );
+    });
+  }
+
   async unlink(
     actor: Actor,
     key: string | null,
@@ -1842,6 +2576,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (last) {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
+        this.sql.exec(`delete from forms`);
+        this.sql.exec(`delete from form_runs`);
         this.sql.exec(`delete from sends`);
         // A send still waiting on Telegram finds this changed and keeps nothing.
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));

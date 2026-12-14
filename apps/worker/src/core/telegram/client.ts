@@ -30,6 +30,8 @@ export class TelegramError extends Error {
   constructor(
     readonly status: number,
     readonly kind: "not_set_up" | "gone" | "busy" | "refused" | "unreachable",
+    /** Telegram's "no" to an edit only because the message already reads so. */
+    readonly same = false,
   ) {
     super(`Telegram ${kind} (${status})`);
     this.name = "TelegramError";
@@ -54,7 +56,15 @@ async function post<T>(env: TelegramClientEnv, method: string, body: unknown): P
     // 403: the bot was removed or blocked; 400 "chat not found" reads the same to a person.
     const kind = res.status === 429 ? "busy" : res.status === 403 ? "gone" : "refused";
     console.warn(`telegram: ${method} answered ${res.status}`);
-    throw new TelegramError(res.status, kind);
+    // Telegram's own reason for a 400, read only to tell "already reads so" from a real no.
+    const why =
+      res.status === 400
+        ? await res
+            .json()
+            .then((b) => String((b as { description?: unknown }).description ?? ""))
+            .catch(() => "")
+        : "";
+    throw new TelegramError(res.status, kind, why.includes("message is not modified"));
   }
   return ((await res.json()) as { result: T }).result;
 }
@@ -72,7 +82,10 @@ export const fakeNext: {
   editDown: number;
   /** The next redraw of a message's buttons waits on this before Telegram takes it. */
   editHold: Promise<void> | null;
+  /** Telegram says no to the next rewrite of a message (it was deleted, say). */
+  editRefused: boolean;
 } = {
+  editRefused: false,
   editDown: 0,
   editHold: null,
   lost: false,
@@ -91,8 +104,11 @@ export const fakeSent: {
   replyTo: number | null;
   topic: number | null;
   keyboard?: Keyboard;
+  mentions?: Mention[];
   poll?: { options: string[]; multiple: boolean };
 }[] = [];
+/** The messages the fake was asked to rewrite (words and buttons), newest last. */
+export const fakeRewrites: { chatId: string; messageId: number; text: string; keyboard: Keyboard }[] = [];
 /** What the fake was asked to change or answer after a tap on a button, newest last. */
 export const fakeEdits: { chatId: string; messageId: number; keyboard: Keyboard }[] = [];
 export const fakeToasts: { id: string; text: string }[] = [];
@@ -121,6 +137,9 @@ async function fakeCall<T>(record: () => void, answer: () => T): Promise<T> {
 /** The buttons under a message, row by row: a link, or a choice (its `data` comes back on a tap). */
 export type Keyboard = ({ text: string; url: string } | { text: string; callback_data: string })[][];
 
+/** A stretch of a message's words that names a person, so Telegram tells them. */
+export type Mention = { offset: number; length: number; userId: string };
+
 /** Posts a message in a chat (in one of its topics, when given); returns Telegram's id and time. */
 export async function sendMessage(
   env: TelegramClientEnv,
@@ -129,10 +148,19 @@ export async function sendMessage(
   replyTo: number | null = null,
   topic: number | null = null,
   keyboard: Keyboard | null = null,
+  mentions: Mention[] | null = null,
 ): Promise<{ messageId: number; at: string }> {
   if (isFake(env))
     return fakeCall(
-      () => fakeSent.push({ chatId, text, replyTo, topic, ...(keyboard ? { keyboard } : {}) }),
+      () =>
+        fakeSent.push({
+          chatId,
+          text,
+          replyTo,
+          topic,
+          ...(keyboard ? { keyboard } : {}),
+          ...(mentions?.length ? { mentions } : {}),
+        }),
       () => ({ messageId: ++fakeMessageId, at: new Date().toISOString() }),
     );
   const sent = await post<{ message_id: number; date: number }>(env, "sendMessage", {
@@ -142,6 +170,16 @@ export async function sendMessage(
     ...(topic ? { message_thread_id: topic } : {}),
     ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
     ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+    ...(mentions?.length
+      ? {
+          entities: mentions.map((m) => ({
+            type: "text_mention",
+            offset: m.offset,
+            length: m.length,
+            user: { id: Number(m.userId) },
+          })),
+        }
+      : {}),
   });
   return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString() };
 }
@@ -220,6 +258,50 @@ export async function editKeyboard(
     const again =
       err instanceof TelegramError && (err.status === 0 || err.status === 429 || err.status >= 500);
     if (again && err.kind !== "not_set_up") throw err;
+  }
+}
+
+/**
+ * Rewrites one of the bot's own messages: its words and the buttons under them. Not reaching
+ * Telegram throws, so the caller tries again later. False when Telegram says no (the message
+ * was deleted, or the bot may no longer write there): nobody is looking at what was sent.
+ * A "no" only because the message already reads so counts as shown.
+ */
+export async function editMessage(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageId: number,
+  text: string,
+  keyboard: Keyboard,
+): Promise<boolean> {
+  if (isFake(env)) {
+    if (fakeNext.editDown > 0) {
+      fakeNext.editDown--;
+      throw new TelegramError(0, "unreachable");
+    }
+    if (fakeNext.editHold) {
+      const hold = fakeNext.editHold;
+      fakeNext.editHold = null;
+      await hold;
+    }
+    if (fakeNext.editRefused) return (fakeNext.editRefused = false);
+    fakeRewrites.push({ chatId, messageId, text, keyboard });
+    return true;
+  }
+  try {
+    await post(env, "editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      disable_web_page_preview: true,
+      reply_markup: { inline_keyboard: keyboard },
+    });
+    return true;
+  } catch (err) {
+    if (!(err instanceof TelegramError)) return true;
+    const again = err.status === 0 || err.status === 429 || err.status >= 500;
+    if (again && err.kind !== "not_set_up") throw err;
+    return err.kind === "not_set_up" || err.same;
   }
 }
 
