@@ -2194,7 +2194,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.noteLinker(userId, tgUserId);
     if (!this.owners().includes(userId)) return;
     const mine = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
+    if (mine[userId] === tgUserId) return;
+    // No await between these: the note and its line in the log are one step.
     setMeta(this.sql, "linker_tg", JSON.stringify({ ...mine, [userId]: tgUserId }));
+    audit(
+      this.sql,
+      { userId, source: "system" },
+      {
+        action: "telegram.linker_set",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Whether an account was noted before, and that one is now: never which.
+        before: { noted: userId in mine },
+        after: { noted: true },
+      },
+    );
   }
 
   /** A line from the bot that nothing depends on (kept, so it reads back like any message). */

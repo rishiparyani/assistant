@@ -257,6 +257,36 @@ describe("The bot answering when it is addressed", () => {
     await naming(chat, 27, "fake_test_bot", "plain?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toBe("Test answer to: Test Biju: @fake_test_bot plain?");
+    // So is which Telegram account may switch it: noted once when the code was sent, again
+    // only when another account sends a fresh code, and never which account.
+    const linkers = () =>
+      runInDurableObject(stubOf(chat), (_o, state) =>
+        state.storage.sql
+          .exec<{
+            actor_user_id: string;
+            before_json: string;
+            after_json: string;
+          }>(
+            `select actor_user_id, before_json, after_json from _audit where action = 'telegram.linker_set' order by at, change_id`,
+          )
+          .toArray(),
+      );
+    expect(await linkers()).toEqual([
+      { actor_user_id: me.id, before_json: '{"noted":false}', after_json: '{"noted":true}' },
+    ]);
+    const fresh = async (from: Who, id: number) => {
+      const { code } = await json<{ code: string }>(
+        await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+      );
+      await say(chat, id, `/link ${code}`, {}, from);
+    };
+    await fresh(ANU, 321);
+    expect(await linkers()).toHaveLength(1);
+    await fresh(BIJU, 322);
+    const noted = await linkers();
+    expect(noted).toHaveLength(2);
+    expect(noted[1]).toMatchObject({ before_json: '{"noted":true}' });
+    expect(JSON.stringify(noted)).not.toContain(String(BIJU.id));
   });
 
   it("is for the people who linked the group, and says nothing once turned off or unlinked", async () => {
