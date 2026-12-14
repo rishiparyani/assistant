@@ -497,6 +497,8 @@ test("two people with the same part on a list row are both still there after the
     {
       id: "a",
       title: "Test washing up",
+      sub: "Test first\nTest second",
+      note: "Test soak the pans\nTest dry by hand",
       people: [
         { role: "Helper", name: "Test Anu" },
         { role: "Helper", name: "Test Biju" },
@@ -528,10 +530,16 @@ test("two people with the same part on a list row are both still there after the
     { role: "Helper", name: "Test Biju" },
     { role: "Cook", name: "Test Cy" },
   ]);
+  // Lines in the note and in the line under the title are kept as they were.
+  expect(rows[0]!.note).toBe("Test soak the pans\nTest dry by hand");
+  expect(rows[0]!.sub).toBe("Test first\nTest second");
   // The second helper has a box of their own, and can be changed.
+  await expect(page.getByRole("button", { name: "Save" })).toBeHidden();
   await page.getByRole("button", { name: "Edit" }).first().click();
   await page.getByLabel("Helper", { exact: true }).nth(1).fill("Test Dev");
+  await page.locator("#f-note").fill("Test soak the pans\nTest dry them\nTest put away");
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => (rows[0]!.people as { name: string }[])[1]!.name).toBe("Test Dev");
+  expect(rows[0]!.note).toBe("Test soak the pans\nTest dry them\nTest put away");
   await expectNoSideways(page);
 });

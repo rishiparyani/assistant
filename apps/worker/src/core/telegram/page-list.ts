@@ -139,19 +139,24 @@ function PageList(h) {
     if (type !== "area") i.type = type || "text";
     else i.rows = Math.max(2, String(value).split("\n").length + 1);
     i.value = value || "";
+    // What a one-line box shows may not be what it was given (it drops line breaks): a box
+    // left as it was hands back what it was given (got), so saving changes only what was typed.
+    i.orig = value || "";
+    i.was = i.value;
     i.id = id;
     i.autocomplete = "off";
     l.appendChild(i);
     box.appendChild(l);
     return i;
   }
+  function got(i, max) { return i.value === i.was ? i.orig : i.value.trim().slice(0, max); }
   function form(b, s, r) {
     var fresh = !r;
     var box = el("li", null, "ed");
     var out = {};
     if (r && isPause(r) || s.editing === "pause") {
       var word = field(box, "Pause label", r ? r.divider : "Pause", "f-div");
-      out.read = function () { var v = word.value.trim().slice(0, 120); return v ? { id: r ? r.id : "r" + rid(10), divider: v } : null; };
+      out.read = function () { var v = got(word, 120); return v ? { id: r ? r.id : "r" + rid(10), divider: v } : null; };
     } else {
       r = r || { title: "" };
       var roles = [];
@@ -167,7 +172,7 @@ function PageList(h) {
         for (var j = 0; j < Math.max(1, cur.length); j++)
           who.push({ role: role, input: field(box, role, cur[j] ? cur[j].name : "", "f-role" + k + (j ? "-" + j : "")) });
       });
-      var note = field(box, "Note", r.note, "f-note");
+      var note = field(box, "Note", r.note, "f-note", "area");
       var link = field(box, "Link (https)", r.links && r.links[0] ? r.links[0].url : "", "f-link", "url");
       var parts = field(box, "Parts, one per line as Title | Tag (leave empty for a single row)", (r.parts || []).map(function (p) { return p.title + " | " + (p.tag || ""); }).join("\n"), "f-parts", "area");
       var chk = el("label", null, "chk");
@@ -178,16 +183,16 @@ function PageList(h) {
       chk.appendChild(el("span", "Spare (kept at the end)"));
       box.appendChild(chk);
       out.read = function () {
-        var t = title.value.trim().slice(0, 120);
+        var t = got(title, 120);
         if (!t) return null;
         var row = { id: fresh ? "r" + rid(10) : r.id, title: t };
-        var v = sub.value.trim().slice(0, 120); if (v) row.sub = v;
-        v = tag.value.trim().slice(0, 12); if (v) row.tag = v;
+        var v = got(sub, 120); if (v) row.sub = v;
+        v = got(tag, 12); if (v) row.tag = v;
         if (row.tag && row.tag === r.tag && r.tag_mark) row.tag_mark = r.tag_mark;
-        var people = who.map(function (w) { return { role: w.role, name: w.input.value.trim().slice(0, 60) }; }).filter(function (p) { return p.name; });
+        var people = who.map(function (w) { return { role: w.role, name: got(w.input, 60) }; }).filter(function (p) { return p.name; });
         (r.people || []).forEach(function (p) { if (roles.indexOf(p.role) < 0) people.push(p); });
         if (people.length) row.people = people.slice(0, 4);
-        v = note.value.trim().slice(0, 200); if (v) row.note = v;
+        v = got(note, 200); if (v) row.note = v;
         var links = (r.links || []).slice();
         v = link.value.trim();
         if (v.indexOf("https://") === 0 && v.length <= 500 && v.indexOf(" ") < 0) links[0] = { text: links[0] ? links[0].text : "Open", url: v };
