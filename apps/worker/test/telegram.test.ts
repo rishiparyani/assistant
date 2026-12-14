@@ -3,7 +3,7 @@
 // (TELEGRAM_FAKE); every name and message here is made up.
 import { describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
   fakeEdits,
@@ -1538,6 +1538,32 @@ describe("Telegram groups", () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(fakeEdits).toHaveLength(edits + 21);
     expect(new Set(fakeEdits.slice(edits).map((e) => e.messageId))).toEqual(new Set(tgs));
+  });
+
+  it("keeps the order of taps that arrived the other way round once the older-kept one is let go", async () => {
+    const me = await signUp("Test Tele Tap Old");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Dinner at home?", buttons: [{ text: "Home" }, { text: "Away" }] },
+      idempotencyKey: "tele-tap-old-1",
+    });
+    const tg = fakeLastMessageId();
+    // Home then Away, arriving as Away then Home: Away stands.
+    await tap(chat, tg, ANU, "c:1", "tap-old-away", 810_002);
+    await tap(chat, tg, ANU, "c:0", "tap-old-home", 810_001);
+    // More than a day passes for the one that arrived first only.
+    const stub = (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(
+        `update taps set at = ? where tap_id = 'tap-old-away'`,
+        new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+      );
+    });
+    // Anu now taps Home: it moves there (it isn't read as Home tapped twice).
+    await tap(chat, tg, ANU, "c:0", "tap-old-home-2", 810_050);
+    const now = await lastFrom(me.cookie, group.id, "Dinner at home?");
+    expect(now.choices?.map((c) => c.people)).toEqual([["Test Anu"], []]);
   });
 
   it("goes by the latest vote when votes arrive out of order, and keeps one that comes early", async () => {

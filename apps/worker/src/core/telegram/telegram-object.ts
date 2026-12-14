@@ -808,16 +808,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return { choice, noted };
   }
 
-  /** Taps older than a day are let go; what they came to becomes what stood before the rest. */
+  /**
+   * Taps older than a day are let go; what they came to becomes what stood before the rest.
+   * Only from the front of a person's taps in Telegram's order: an old tap that comes after
+   * a newer-kept one in that order stays until that one goes too, so the order still holds.
+   */
   private settleOldTaps() {
     const cut = new Date(Date.now() - TAP_MEMORY_MS).toISOString();
     for (const t of this.sql
       .exec<{
+        tap_id: string;
         tg_id: number;
         from_id: string;
         choice: number;
-      }>(`select tg_id, from_id, choice from taps where at < ? order by seq`, cut)
-      .toArray())
+      }>(
+        `select tap_id, tg_id, from_id, choice from taps as t where at < ?1 and not exists (
+           select 1 from taps as n
+           where n.tg_id = t.tg_id and n.from_id = t.from_id and n.seq < t.seq and n.at >= ?1
+         ) order by seq`,
+        cut,
+      )
+      .toArray()) {
       this.sql.exec(
         `update answers set base = case when base is ? then null else ? end where tg_id = ? and from_id = ?`,
         t.choice,
@@ -825,7 +836,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         t.tg_id,
         t.from_id,
       );
-    this.sql.exec(`delete from taps where at < ?`, cut);
+      this.sql.exec(`delete from taps where tap_id = ?`, t.tap_id);
+    }
   }
 
   /**
