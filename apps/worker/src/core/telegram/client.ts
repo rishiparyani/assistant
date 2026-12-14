@@ -431,7 +431,7 @@ export async function readInitData(
   env: TelegramClientEnv,
   raw: string,
   now = Date.now(),
-): Promise<{ userId: string; startParam: string | null } | null> {
+): Promise<{ userId: string; name: string; startParam: string | null } | null> {
   if (!raw || raw.length > 4096) return null;
   const fields = [...new URLSearchParams(raw).entries()];
   const get = (k: string) => fields.find(([key]) => key === k)?.[1] ?? null;
@@ -445,9 +445,16 @@ export async function readInitData(
   const age = now / 1000 - at;
   if (!Number.isFinite(at) || age > INIT_DATA_MAX_AGE_S || age < -300) return null;
   try {
-    const user = JSON.parse(get("user") ?? "null") as { id?: number } | null;
+    const user = JSON.parse(get("user") ?? "null") as {
+      id?: number;
+      first_name?: unknown;
+      last_name?: unknown;
+    } | null;
     if (!user || typeof user.id !== "number") return null;
-    return { userId: String(user.id), startParam: get("start_param") };
+    const name = [user.first_name, user.last_name]
+      .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+      .join(" ");
+    return { userId: String(user.id), name: name || "Someone", startParam: get("start_param") };
   } catch {
     return null;
   }

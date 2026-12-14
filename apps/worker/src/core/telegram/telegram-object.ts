@@ -61,6 +61,15 @@ import {
   type ReplyContext,
 } from "./replies.ts";
 import { systemAsk } from "../assistant/system-call.ts";
+import {
+  blockItems,
+  blockKey,
+  blocksView,
+  plainSections,
+  type BlockView,
+  type MarkRow,
+  type PageBody,
+} from "./pages.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -250,6 +259,23 @@ const MIGRATIONS: Migrations = [
   `
   alter table form_runs add column cal text not null default '';
   `,
+  // What people in the group marked on a page's blocks: a pick is a person's (`who` is them),
+  // a tick is the group's (`who` is ''; `by` is who last changed it). `seq` is the number the
+  // person's own phone gave the change, so one arriving late or again changes nothing.
+  `
+  create table page_marks (
+    page_id text not null,
+    block text not null,
+    item text not null,
+    who text not null,
+    name text not null,
+    "on" integer not null,
+    by text not null,
+    seq integer not null,
+    at text not null,
+    primary key (page_id, block, item, who)
+  ) without rowid;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -355,9 +381,15 @@ export function readPageParam(param: string | null): { key: string; pageId: stri
 export const pageLinkBase = (bot: string, key: string) =>
   `https://t.me/${bot}?startapp=${pageParam(key, "")}`;
 
-/** What a page says: a title and sections of plain lines. Words only, drawn by the page itself. */
-export interface PageBody {
-  sections: { heading?: string; items: string[] }[];
+export type { PageBody } from "./pages.ts";
+
+/** A page as it is shown: its words, and its blocks with what people marked on them. */
+export interface PageSeen {
+  title: string;
+  group: string;
+  sections: PageBody["sections"];
+  blocks: BlockView[];
+  updated_at: string;
 }
 
 export interface TelegramPageView {
@@ -808,6 +840,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from owners`);
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
+        this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
@@ -1908,7 +1941,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
             entityType: "telegram_page",
             entityId: p.pageId,
             // Never the words: only that a page went up, and its size.
-            after: { tg_id: sent.messageId, sections: input.body.sections.length, pinned: sent.pinned },
+            after: {
+              tg_id: sent.messageId,
+              sections: input.body.sections.length,
+              blocks: input.body.blocks?.length ?? 0,
+              pinned: sent.pinned,
+            },
           });
           const page = this.pageView(
             { id: p.pageId, title: input.title, topic: p.topicTg, updated_at: now },
@@ -1965,8 +2003,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
         action: "telegram.page_update",
         entityType: "telegram_page",
         entityId: input.pageId,
-        after: { sections: input.body.sections.length },
+        after: { sections: input.body.sections.length, blocks: input.body.blocks?.length ?? 0 },
       });
+      // Marks on what the page no longer has go with it.
+      const kept = new Map((input.body.blocks ?? []).map((b) => [blockKey(b), new Set(blockItems(b))]));
+      for (const m of this.pageMarks(input.pageId))
+        if (!kept.get(m.block)?.has(m.item))
+          this.sql.exec(
+            `delete from page_marks where page_id = ? and block = ? and item = ?`,
+            input.pageId,
+            m.block,
+            m.item,
+          );
       return {
         page: this.pageView(
           { id: input.pageId, title: input.title, topic: row.topic, updated_at: now },
@@ -1986,6 +2034,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         .toArray()[0];
       if (!row) throw new ObjectError("not_found", "No such page in this group");
       this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
+      this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
       audit(this.sql, actor, {
         action: "telegram.page_remove",
         entityType: "telegram_page",
@@ -2000,34 +2049,126 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * (architecture rule 3): the page must be up, the group still linked, and Telegram must say
    * this person is in the group right now. Anything else is null (the caller answers 404).
    */
-  async viewPage(
-    pageId: string,
-    viewerTgId: string,
-  ): Promise<{ title: string; group: string; sections: PageBody["sections"]; updated_at: string } | null> {
+  async viewPage(pageId: string, viewerTgId: string): Promise<PageSeen | null> {
     const home = this.home();
     if (home) return home.stub.viewPage(pageId, viewerTgId);
-    const read = () =>
-      this.owners().length
-        ? (this.sql
-            .exec<{
-              title: string;
-              body: string;
-              updated_at: string;
-            }>(`select title, body, updated_at from pages where id = ? and deleted_at is null`, pageId)
-            .toArray()[0] ?? null)
-        : null;
+    return (await this.pageFor(pageId, viewerTgId)) ? this.pageSeen(pageId, viewerTgId) : null;
+  }
+
+  private pageRow(pageId: string) {
+    return this.owners().length
+      ? (this.sql
+          .exec<{
+            title: string;
+            body: string;
+            updated_at: string;
+          }>(`select title, body, updated_at from pages where id = ? and deleted_at is null`, pageId)
+          .toArray()[0] ?? null)
+      : null;
+  }
+
+  /** Whether this person may have this page: it is up, the group linked, and they are in it now. */
+  private async pageFor(pageId: string, viewerTgId: string): Promise<boolean> {
     const chatId = getMeta(this.sql, "chat_id");
-    if (!read() || !chatId || getMeta(this.sql, "left_at") !== null) return null;
-    if (!(await isMember(this.env, chatId, viewerTgId))) return null;
-    // Read again after waiting on Telegram: it may have been taken down meanwhile.
-    const page = read();
+    if (!this.pageRow(pageId) || !chatId || getMeta(this.sql, "left_at") !== null) return false;
+    if (!(await isMember(this.env, chatId, viewerTgId))) return false;
+    // Looked at again after waiting on Telegram: it may have been taken down meanwhile.
+    return this.pageRow(pageId) !== null && getMeta(this.sql, "left_at") === null;
+  }
+
+  private pageMarks(pageId: string): MarkRow[] {
+    return this.sql
+      .exec<MarkRow>(
+        `select block, item, who, name, "on" from page_marks where page_id = ? order by at, who`,
+        pageId,
+      )
+      .toArray();
+  }
+
+  private pageSeen(pageId: string, viewer: string | null): PageSeen | null {
+    const page = this.pageRow(pageId);
     if (!page) return null;
+    const body = JSON.parse(page.body) as PageBody;
     return {
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
-      sections: (JSON.parse(page.body) as PageBody).sections,
+      sections: body.sections,
+      blocks: blocksView(body.blocks ?? [], this.pageMarks(pageId), viewer),
       updated_at: page.updated_at,
     };
+  }
+
+  /** A page with what people marked on it, for someone who has the group linked. */
+  async readPage(userId: string, pageId: string): Promise<{ page: PageSeen }> {
+    this.need(userId);
+    const page = this.pageSeen(pageId, null);
+    if (!page) throw new ObjectError("not_found", "No such page in this group");
+    return { page };
+  }
+
+  /**
+   * Someone in the group marks something on a page they opened inside Telegram: picks an
+   * option, or ticks a thing off. The same check as reading it (rule 3). `on` is how they want
+   * it to be (not a flip), and `seq` their phone's own number for the change: sent again, or
+   * arriving after a newer one of theirs, it changes nothing. Null is every kind of "no".
+   */
+  async markPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    mark: { block: string; item: string; on: boolean; seq: number },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.markPage(pageId, viewer, mark);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    const row = this.pageRow(pageId);
+    const block = ((JSON.parse(row!.body) as PageBody).blocks ?? []).find((b) => blockKey(b) === mark.block);
+    if (!block || !blockItems(block).includes(mark.item)) return null;
+    const now = nowIso();
+    const name = viewer.name.slice(0, 200);
+    const set = (item: string, who: string, on: boolean) => {
+      const had = this.sql
+        .exec<{ by: string; seq: number; on: number }>(
+          `select by, seq, "on" from page_marks where page_id = ? and block = ? and item = ? and who = ?`,
+          pageId,
+          mark.block,
+          item,
+          who,
+        )
+        .toArray()[0];
+      // Their own older (or same) change, arriving late or again.
+      if (had && had.by === viewer.tgId && had.seq >= mark.seq) return false;
+      if (!had && !on) return false;
+      this.sql.exec(
+        `insert into page_marks (page_id, block, item, who, name, "on", by, seq, at)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         on conflict (page_id, block, item, who) do update set
+           name = ?5, "on" = ?6, by = ?7, seq = ?8, at = ?9`,
+        pageId,
+        mark.block,
+        item,
+        who,
+        name,
+        on ? 1 : 0,
+        viewer.tgId,
+        mark.seq,
+        now,
+      );
+      return true;
+    };
+    this.ctx.storage.transactionSync(() => {
+      let changed: boolean;
+      if (block.type === "checklist") changed = set(mark.item, "", mark.on);
+      else {
+        changed = set(mark.item, viewer.tgId, mark.on);
+        // One pick each: picking this lets go of their other one.
+        if (changed && mark.on && block.type === "choices" && !block.multiple)
+          for (const other of block.options) if (other !== mark.item) set(other, viewer.tgId, false);
+      }
+      // Like a tap on a button under a message, a mark is not written to the audit log: the
+      // mark itself says who made it and when, and anyone in the group may make any number.
+      void changed;
+    });
+    return this.pageSeen(pageId, viewer.tgId);
   }
 
   /**
@@ -2297,9 +2438,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .reverse();
     const pages = this.sql
       .exec<{
+        id: string;
         title: string;
         body: string;
-      }>(`select title, body from pages where deleted_at is null order by updated_at desc limit 8`)
+      }>(`select id, title, body from pages where deleted_at is null order by updated_at desc limit 8`)
       .toArray();
     const entries = this.sql
       .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 12`)
@@ -2315,7 +2457,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
         year: "numeric",
       }).format(new Date()),
       persona: this.personaNow(),
-      pages: pages.map((r) => ({ title: r.title, sections: (JSON.parse(r.body) as PageBody).sections })),
+      pages: pages.map((r) => ({
+        title: r.title,
+        sections: plainSections(JSON.parse(r.body) as PageBody, this.pageMarks(r.id)),
+      })),
       entries: entries.map((r) => {
         const spec = JSON.parse(r.spec) as FormSpec;
         const answers = JSON.parse(r.answers) as (string | null)[];
@@ -3002,6 +3147,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (last) {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
+        this.sql.exec(`delete from page_marks`);
         this.sql.exec(REPLY_OFF);
         this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg')`);
         this.sql.exec(`delete from forms`);

@@ -9,6 +9,7 @@ import { getSetting } from "../settings.ts";
 import { hashToken } from "../tokens.ts";
 import { telegramGroupOf, type ButtonInput, type PageBody, type TelegramChat } from "./telegram-object.ts";
 import type { FormSpec } from "./forms.ts";
+import { blocksProblem } from "./pages.ts";
 
 const CODE_MINUTES = 10;
 /** No look-alikes (0/O, 1/I/L), so a code read off a screen types right. */
@@ -332,12 +333,29 @@ export async function telegramPages(ctx: UserCtx, i: { group_id: string }) {
   return { group: { id: link.id, title: link.title }, ...list };
 }
 
+/** A page's words as kept: checked here, so a list of blocks that can't be drawn is never kept. */
+function pageBody(i: { sections: PageBody["sections"]; blocks?: PageBody["blocks"] }): PageBody {
+  const blocks = i.blocks ?? [];
+  if (!i.sections.length && !blocks.length)
+    throw new AppError("validation_failed", "A page needs something on it: `blocks` (or `sections`)");
+  const problem = blocksProblem(blocks);
+  if (problem) throw new AppError("validation_failed", problem);
+  return blocks.length ? { sections: i.sections, blocks } : { sections: i.sections };
+}
+
+export async function readTelegramPage(ctx: UserCtx, i: { group_id: string; page_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).readPage(ctx.user.id, i.page_id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 export async function postTelegramPage(
   ctx: OpUserCtx,
   i: {
     group_id: string;
     title: string;
     sections: PageBody["sections"];
+    blocks?: PageBody["blocks"];
     text?: string | null;
     topic_id?: string | null;
     pin: boolean;
@@ -348,7 +366,7 @@ export async function postTelegramPage(
     { userId: ctx.user.id, source: ctx.source },
     {
       title: i.title,
-      body: { sections: i.sections },
+      body: pageBody(i),
       pin: i.pin,
       ...(i.text ? { text: i.text } : {}),
       ...(i.topic_id ? { topic: i.topic_id } : {}),
@@ -361,12 +379,18 @@ export async function postTelegramPage(
 
 export async function updateTelegramPage(
   ctx: OpUserCtx,
-  i: { group_id: string; page_id: string; title: string; sections: PageBody["sections"] },
+  i: {
+    group_id: string;
+    page_id: string;
+    title: string;
+    sections: PageBody["sections"];
+    blocks?: PageBody["blocks"];
+  },
 ) {
   const link = await myLink(ctx, i.group_id);
   const out = await telegramGroupOf(ctx.objects, link.chat_id).updatePage(
     { userId: ctx.user.id, source: ctx.source },
-    { pageId: i.page_id, title: i.title, body: { sections: i.sections } },
+    { pageId: i.page_id, title: i.title, body: pageBody(i) },
     ctx.idempotencyKey,
     link.chat_id,
   );
