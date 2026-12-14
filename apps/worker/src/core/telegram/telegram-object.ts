@@ -19,7 +19,7 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError } from "../objects/errors.ts";
-import { TelegramError, createTopic, sendMessage } from "./client.ts";
+import { TelegramError, createTopic, editKeyboard, sendMessage, sendPoll, type Keyboard } from "./client.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -73,11 +73,82 @@ const MIGRATIONS: Migrations = [
   alter table topics add column closed_seq integer not null default 0;
   create index topics_open_name_idx on topics (lower(name)) where closed = 0;
   `,
+  // Buttons under the bot's messages (links, and choices people tap) and Telegram's polls.
+  `
+  alter table messages add column buttons text;
+  create table answers (
+    tg_id integer not null,
+    from_id text not null,
+    from_name text not null,
+    -- Null: they took their choice back (the row stays, so the same tap delivered again is known).
+    choice integer,
+    tap_id text not null,
+    at text not null,
+    primary key (tg_id, from_id)
+  ) without rowid;
+  create table polls (
+    tg_id integer primary key,
+    poll_id text not null,
+    options text not null,
+    multiple integer not null
+  );
+  create unique index polls_poll_idx on polls (poll_id);
+  create table poll_votes (
+    poll_id text not null,
+    from_id text not null,
+    from_name text not null,
+    options text not null,
+    at text not null,
+    primary key (poll_id, from_id)
+  ) without rowid;
+  `,
+  // Taps and votes can arrive twice and out of order: every tap counted is remembered for a
+  // day, and a vote carries the number of the delivery it came in. And a new poll is noted as
+  // not yet findable by its votes until the small object that points here has been told.
+  `
+  create table taps (
+    tap_id text primary key,
+    -- What the tap came to: 1 noted, 0 taken back.
+    noted integer not null,
+    at text not null
+  ) without rowid;
+  create index taps_at_idx on taps (at);
+  alter table poll_votes add column seq integer not null default 0;
+  alter table polls add column pointed integer not null default 1;
+  create index polls_unpointed_idx on polls (tg_id) where pointed = 0;
+  `,
+  // Two taps by one person can also arrive the wrong way round: each tap is kept (for a day)
+  // with the number of its delivery, and the person's choice is those taps played in that
+  // order on top of what stood before them (`base`). And a message whose buttons need
+  // drawing again says so, until Telegram has taken the drawing.
+  `
+  drop table taps;
+  create table taps (
+    tap_id text primary key,
+    tg_id integer not null,
+    from_id text not null,
+    choice integer not null,
+    seq integer not null,
+    at text not null
+  ) without rowid;
+  create index taps_at_idx on taps (at);
+  create index taps_person_idx on taps (tg_id, from_id, seq);
+  alter table answers add column base integer;
+  alter table messages add column redraw integer not null default 0;
+  create index messages_redraw_idx on messages (tg_id) where redraw > 0;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
 export const KEEP_MESSAGES = 5000;
 const TEXT_MAX = 4096;
+/** How long a counted tap is remembered, so the same one delivered again changes nothing. */
+const TAP_MEMORY_MS = 24 * 60 * 60 * 1000;
+/** How many times a failed drawing of a message's buttons is tried again before it is left. */
+const REDRAW_TRIES = 8;
+/** Votes held for a poll whose group isn't known yet: at most this many people. */
+const HELD_VOTES = 500;
+type HeldVote = { name: string; options: number[]; seq: number };
 const SEND_TTL_MS = 24 * 3600_000;
 
 export interface TelegramChat {
@@ -89,6 +160,25 @@ export interface TelegramChat {
 }
 
 const TOPIC_NAME_MAX = 128;
+
+/** A button under a message: with a `url` it opens that link; without, it is a choice to tap. */
+export type ButtonInput = { text: string; url?: string };
+
+/**
+ * The buttons as Telegram draws them: each link on its own row, the choices side by side
+ * (up to three; more go one per row), each choice with how many people picked it.
+ */
+export function keyboardOf(buttons: ButtonInput[], counts: Map<number, number>): Keyboard {
+  const links: Keyboard = [];
+  const choices: Keyboard[number] = [];
+  buttons.forEach((b, i) => {
+    if (b.url) return void links.push([{ text: b.text, url: b.url }]);
+    const n = counts.get(i) ?? 0;
+    choices.push({ text: n ? `${b.text} · ${n}` : b.text, callback_data: `c:${i}` });
+  });
+  const rows = choices.length <= 3 ? (choices.length ? [choices] : []) : choices.map((c) => [c]);
+  return [...rows, ...links];
+}
 
 /** A message as Telegram delivered it, already reduced to what is kept. */
 export interface IncomingMessage {
@@ -129,6 +219,12 @@ export interface TelegramMessageView {
   edited: boolean;
   /** The topic it is in (an id from the topics list); null outside topics. */
   topic_id: string | null;
+  /** Link buttons under it. */
+  links?: { text: string; url: string }[];
+  /** Choice buttons under it, each with the people who picked it (one choice per person). */
+  choices?: { text: string; people: string[] }[];
+  /** A poll posted through here: its options, each with the people who voted for it. */
+  poll?: { question: string; multiple: boolean; options: { text: string; people: string[] }[] };
 }
 
 export interface TelegramTopicView {
@@ -161,6 +257,7 @@ type Row = {
   edited_at: string | null;
   by_user_id: string | null;
   topic: number | null;
+  buttons: string | null;
 };
 
 type SendReceipt = {
@@ -445,8 +542,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // even if everyone here has since taken the group off.
       if (was === to.id && getMeta(this.sql, "moved_from") !== null) return true;
       if (!this.owners().length) return false;
-      this.sql.exec(`delete from messages`);
-      this.sql.exec(`delete from topics`);
+      this.forgetMessages();
       if (was) setMeta(this.sql, "moved_from", was);
       this.setChat(to);
       return true;
@@ -466,8 +562,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const owners = this.owners().map((userId) => ({ userId, untold: waiting.includes(userId) }));
       if (owners.length) {
         this.sql.exec(`delete from owners`);
-        this.sql.exec(`delete from messages`);
-        this.sql.exec(`delete from topics`);
+        this.forgetMessages();
         this.bumpLinkSeq();
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         setMeta(this.sql, "handover", JSON.stringify(owners));
@@ -526,12 +621,26 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /** Everything kept of what was said and done in the group (not who linked it). */
+  private forgetMessages() {
+    for (const table of ["messages", "topics", "answers", "taps", "polls", "poll_votes"])
+      this.sql.exec(`delete from ${table}`);
+  }
+
   private prune() {
+    const cut = this.sql
+      .exec<{ tg_id: number }>(
+        `select tg_id from messages order by tg_id desc limit 1 offset ?`,
+        KEEP_MESSAGES,
+      )
+      .toArray()[0];
+    if (!cut) return;
     this.sql.exec(
-      `delete from messages where tg_id <= coalesce(
-         (select tg_id from messages order by tg_id desc limit 1 offset ?), -1)`,
-      KEEP_MESSAGES,
+      `delete from poll_votes where poll_id in (select poll_id from polls where tg_id <= ?)`,
+      cut.tg_id,
     );
+    for (const table of ["messages", "answers", "taps", "polls"])
+      this.sql.exec(`delete from ${table} where tg_id <= ?`, cut.tg_id);
   }
 
   async summary(userId: string): Promise<TelegramGroupSummary> {
@@ -571,7 +680,350 @@ export class TelegramGroupObject extends DurableObject<Env> {
       reply_to: r.reply_to === null ? null : (ids.get(r.reply_to) ?? null),
       edited: r.edited_at !== null,
       topic_id: r.topic === null ? null : (topics.get(r.topic) ?? null),
+      ...(r.buttons ? this.buttonsView(r.tg_id, JSON.parse(r.buttons) as ButtonInput[]) : {}),
+      ...(r.kind === "poll" ? this.pollView(r.tg_id, r.text) : {}),
     }));
+  }
+
+  /** Who picked what under a message: choice index → names, in the order they tapped. */
+  private answersOf(tgId: number): Map<number, string[]> {
+    const picked = new Map<number, string[]>();
+    for (const a of this.sql
+      .exec<{
+        choice: number;
+        from_name: string;
+      }>(
+        `select choice, from_name from answers where tg_id = ? and choice is not null order by at, from_id`,
+        tgId,
+      )
+      .toArray())
+      picked.set(a.choice, [...(picked.get(a.choice) ?? []), a.from_name]);
+    return picked;
+  }
+
+  private buttonsView(tgId: number, buttons: ButtonInput[]): Pick<TelegramMessageView, "links" | "choices"> {
+    const picked = this.answersOf(tgId);
+    const links = buttons.flatMap((b) => (b.url ? [{ text: b.text, url: b.url }] : []));
+    const choices = buttons.flatMap((b, i) => (b.url ? [] : [{ text: b.text, people: picked.get(i) ?? [] }]));
+    return { ...(links.length ? { links } : {}), ...(choices.length ? { choices } : {}) };
+  }
+
+  private pollView(tgId: number, question: string): Pick<TelegramMessageView, "poll"> {
+    const poll = this.sql
+      .exec<{
+        poll_id: string;
+        options: string;
+        multiple: number;
+      }>(`select poll_id, options, multiple from polls where tg_id = ?`, tgId)
+      .toArray()[0];
+    // A poll someone else posted in the group: only that it was one (its question is the text).
+    if (!poll) return {};
+    const people = (JSON.parse(poll.options) as string[]).map(() => [] as string[]);
+    for (const v of this.sql
+      .exec<{
+        from_name: string;
+        options: string;
+      }>(`select from_name, options from poll_votes where poll_id = ? order by at, from_id`, poll.poll_id)
+      .toArray())
+      for (const i of JSON.parse(v.options) as number[]) people[i]?.push(v.from_name);
+    return {
+      poll: {
+        question,
+        multiple: poll.multiple === 1,
+        options: (JSON.parse(poll.options) as string[]).map((text, i) => ({ text, people: people[i]! })),
+      },
+    };
+  }
+
+  /** The buttons under a message as they should be drawn now; null when it has none. */
+  private keyboardNow(tgId: number): { chatId: string; keyboard: Keyboard } | null {
+    const row = this.sql
+      .exec<{ buttons: string | null }>(`select buttons from messages where tg_id = ?`, tgId)
+      .toArray()[0];
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!row?.buttons || !chatId) return null;
+    const counts = new Map([...this.answersOf(tgId)].map(([i, names]) => [i, names.length]));
+    return { chatId, keyboard: keyboardOf(JSON.parse(row.buttons) as ButtonInput[], counts) };
+  }
+
+  /**
+   * Draws the buttons under a message again if they are waiting for it (a tap changed the
+   * counts). Two people tapping at once each draw; the look at the counts after a drawing
+   * decides whether it was the last word, so a slower one never leaves an older count
+   * showing. A drawing that didn't reach Telegram stays waiting, and the alarm tries again.
+   */
+  async redraw(tgId: number): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.redraw(tgId);
+    // One drawing of a message at a time: the next waits, then draws what stands then.
+    const mine = (this.drawing.get(tgId) ?? Promise.resolve()).then(() => this.redrawNow(tgId));
+    this.drawing.set(tgId, mine);
+    try {
+      await mine;
+    } finally {
+      if (this.drawing.get(tgId) === mine) this.drawing.delete(tgId);
+    }
+  }
+
+  private drawing = new Map<number, Promise<void>>();
+
+  private async redrawNow(tgId: number): Promise<void> {
+    const waiting = () =>
+      this.sql.exec<{ redraw: number }>(`select redraw from messages where tg_id = ?`, tgId).toArray()[0]
+        ?.redraw ?? 0;
+    try {
+      for (let i = 0; i < 3 && waiting() > 0; i++) {
+        const now = this.keyboardNow(tgId);
+        if (!now) return void this.sql.exec(`update messages set redraw = 0 where tg_id = ?`, tgId);
+        const drawn = JSON.stringify(now.keyboard);
+        await editKeyboard(this.env, now.chatId, tgId, now.keyboard);
+        const after = this.keyboardNow(tgId);
+        if (!after || JSON.stringify(after.keyboard) === drawn)
+          return void this.sql.exec(`update messages set redraw = 0 where tg_id = ?`, tgId);
+      }
+    } catch {
+      // Left after a number of tries: the next tap draws it anyway.
+      this.sql.exec(
+        `update messages set redraw = case when redraw >= ? then 0 else redraw + 1 end where tg_id = ?`,
+        REDRAW_TRIES,
+        tgId,
+      );
+    }
+    if (waiting() > 0) await this.ctx.storage.setAlarm(Date.now() + 30_000);
+  }
+
+  /** A person's choice under a message: their kept taps, played in Telegram's order. */
+  private played(tgId: number, fromId: string, base: number | null) {
+    let choice = base;
+    const noted = new Map<string, boolean>();
+    for (const t of this.sql
+      .exec<{
+        tap_id: string;
+        choice: number;
+      }>(`select tap_id, choice from taps where tg_id = ? and from_id = ? order by seq`, tgId, fromId)
+      .toArray()) {
+      choice = choice === t.choice ? null : t.choice;
+      noted.set(t.tap_id, choice !== null);
+    }
+    return { choice, noted };
+  }
+
+  /**
+   * Taps older than a day are let go; what they came to becomes what stood before the rest.
+   * Only from the front of a person's taps in Telegram's order: an old tap that comes after
+   * a newer-kept one in that order stays until that one goes too, so the order still holds.
+   */
+  private settleOldTaps() {
+    const cut = new Date(Date.now() - TAP_MEMORY_MS).toISOString();
+    for (const t of this.sql
+      .exec<{
+        tap_id: string;
+        tg_id: number;
+        from_id: string;
+        choice: number;
+      }>(
+        `select tap_id, tg_id, from_id, choice from taps as t where at < ?1 and not exists (
+           select 1 from taps as n
+           where n.tg_id = t.tg_id and n.from_id = t.from_id and n.seq < t.seq and n.at >= ?1
+         ) order by seq`,
+        cut,
+      )
+      .toArray()) {
+      this.sql.exec(
+        `update answers set base = case when base is ? then null else ? end where tg_id = ? and from_id = ?`,
+        t.choice,
+        t.choice,
+        t.tg_id,
+        t.from_id,
+      );
+      this.sql.exec(`delete from taps where tap_id = ?`, t.tap_id);
+    }
+  }
+
+  /**
+   * Someone in the group tapped a choice under one of the bot's messages. One choice per
+   * person per message: another tap moves it, the same one again takes it back. Returns the
+   * few words they see. Telegram can deliver a tap twice, and two taps the wrong way round:
+   * each is counted once (by Telegram's id for it), in Telegram's order (`seq`, the number
+   * of the delivery), whenever it arrives.
+   */
+  async tap(
+    chat: TelegramChat,
+    tgId: number,
+    from: { id: string; name: string },
+    data: string,
+    tapId: string,
+    seq: number,
+  ): Promise<{ toast: string; changed: boolean }> {
+    const home = this.home();
+    if (home) return home.stub.tap(chat, tgId, from, data, tapId, seq);
+    const gone = { toast: "These buttons are no longer in use.", changed: false };
+    if (!this.owners().length || getMeta(this.sql, "moved_from") === chat.id) return gone;
+    const done = this.ctx.storage.transactionSync(() => {
+      const row = this.sql
+        .exec<{ buttons: string | null }>(`select buttons from messages where tg_id = ?`, tgId)
+        .toArray()[0];
+      const index = /^c:(\d{1,2})$/.exec(data)?.[1];
+      const buttons = row?.buttons ? (JSON.parse(row.buttons) as ButtonInput[]) : [];
+      const button = index === undefined ? undefined : buttons[Number(index)];
+      if (!button || button.url) return gone;
+      const words = (noted: boolean) =>
+        (noted ? `Noted: ${button.text}` : `Taken back: ${button.text}`).slice(0, 190);
+      this.settleOldTaps();
+      const had = this.sql
+        .exec<{
+          choice: number | null;
+          base: number | null;
+        }>(`select choice, base from answers where tg_id = ? and from_id = ?`, tgId, from.id)
+        .toArray()[0];
+      const base = had?.base ?? null;
+      // The same tap delivered again, however many taps came since: already counted.
+      const before = this.played(tgId, from.id, base);
+      if (before.noted.has(tapId)) return { toast: words(before.noted.get(tapId)!), changed: false };
+      const at = nowIso();
+      this.sql.exec(
+        `insert into taps (tap_id, tg_id, from_id, choice, seq, at) values (?, ?, ?, ?, ?, ?)
+         on conflict (tap_id) do nothing`,
+        tapId,
+        tgId,
+        from.id,
+        Number(index),
+        seq,
+        at,
+      );
+      const now = this.played(tgId, from.id, base);
+      this.sql.exec(
+        `insert into answers (tg_id, from_id, from_name, choice, tap_id, at) values (?, ?, ?, ?, ?, ?)
+         on conflict (tg_id, from_id) do update set
+           choice = excluded.choice, from_name = excluded.from_name, tap_id = excluded.tap_id, at = excluded.at`,
+        tgId,
+        from.id,
+        from.name.slice(0, 200),
+        now.choice,
+        tapId,
+        at,
+      );
+      const changed = now.choice !== (had?.choice ?? null);
+      if (changed) this.sql.exec(`update messages set redraw = max(redraw, 1) where tg_id = ?`, tgId);
+      return { toast: words(now.noted.get(tapId) ?? false), changed };
+    });
+    // Should the drawing that follows never be asked for, the alarm does it.
+    if (done.changed && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 20_000);
+    return done;
+  }
+
+  /**
+   * Someone voted in a poll posted through here (or took their vote back: no options).
+   * Telegram sends the whole vote each time, with a number that grows with each delivery:
+   * the vote with the highest number stands, whatever order they arrive in. A vote taken
+   * back keeps its row (with nothing picked), so an older one arriving late stays out.
+   */
+  async vote(
+    pollId: string,
+    from: { id: string; name: string },
+    options: number[],
+    seq: number,
+  ): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.vote(pollId, from, options, seq);
+    if (!this.owners().length) return;
+    this.ctx.storage.transactionSync(() => {
+      const poll = this.sql
+        .exec<{ options: string }>(`select options from polls where poll_id = ?`, pollId)
+        .toArray()[0];
+      if (!poll) return;
+      const count = (JSON.parse(poll.options) as string[]).length;
+      const picked = [...new Set(options)].filter((i) => Number.isInteger(i) && i >= 0 && i < count);
+      this.sql.exec(
+        `insert into poll_votes (poll_id, from_id, from_name, options, at, seq) values (?, ?, ?, ?, ?, ?)
+         on conflict (poll_id, from_id) do update set
+           options = excluded.options, from_name = excluded.from_name, seq = excluded.seq
+         where excluded.seq > poll_votes.seq`,
+        pollId,
+        from.id,
+        from.name.slice(0, 200),
+        JSON.stringify(picked),
+        nowIso(),
+        seq,
+      );
+    });
+  }
+
+  /**
+   * A small object named for a poll ("poll:<Telegram's poll id>") only remembers which group
+   * the poll is in: Telegram's word of a vote names the poll, never the group. Votes that
+   * arrived before it knew are kept here, and handed to the group now.
+   */
+  async pointPoll(key: string, pollId: string): Promise<void> {
+    if (getMeta(this.sql, "poll_of") !== key) setMeta(this.sql, "poll_of", key);
+    const held = JSON.parse(getMeta(this.sql, "held") ?? "{}") as Record<string, HeldVote>;
+    const group = this.env.TELEGRAM.getByName(`tg:${key}`);
+    // Handing one over twice is harmless (the group goes by each vote's number), so they are
+    // let go only once all are there.
+    for (const [id, v] of Object.entries(held))
+      await group.vote(pollId, { id, name: v.name }, v.options, v.seq);
+    this.ctx.storage.transactionSync(() => {
+      const now = JSON.parse(getMeta(this.sql, "held") ?? "{}") as Record<string, HeldVote>;
+      for (const [id, v] of Object.entries(held)) if (now[id]?.seq === v.seq) delete now[id];
+      if (Object.keys(now).length) setMeta(this.sql, "held", JSON.stringify(now));
+      else this.sql.exec(`delete from _meta where key = 'held'`);
+    });
+  }
+
+  /**
+   * Asked of the small object for a poll when a vote arrives: the group to give it to, or,
+   * while that isn't known yet, the vote is kept here (the latest per person) and null comes
+   * back.
+   */
+  async pollHomeOrHold(
+    from: { id: string; name: string },
+    options: number[],
+    seq: number,
+  ): Promise<string | null> {
+    const key = getMeta(this.sql, "poll_of");
+    if (key) return key;
+    const held = JSON.parse(getMeta(this.sql, "held") ?? "{}") as Record<string, HeldVote>;
+    const had = held[from.id];
+    if (had ? had.seq >= seq : Object.keys(held).length >= HELD_VOTES) return null;
+    held[from.id] = { name: from.name.slice(0, 200), options: options.slice(0, 12), seq };
+    setMeta(this.sql, "held", JSON.stringify(held));
+    return null;
+  }
+
+  /**
+   * Tells the small object of each poll not yet findable where the poll is. Called right
+   * after a poll is posted, and again by the alarm until it has worked.
+   */
+  private async pointPolls(): Promise<void> {
+    const key = getMeta(this.sql, "chat_id");
+    if (!key) return;
+    try {
+      for (;;) {
+        const rows = this.sql
+          .exec<{ poll_id: string }>(`select poll_id from polls where pointed = 0 order by tg_id limit 20`)
+          .toArray();
+        if (!rows.length) return;
+        for (const { poll_id } of rows) {
+          await this.env.TELEGRAM.getByName(`poll:${poll_id}`).pointPoll(key, poll_id);
+          this.sql.exec(`update polls set pointed = 1 where poll_id = ?`, poll_id);
+        }
+      }
+    } catch {
+      await this.ctx.storage.setAlarm(Date.now() + 30_000);
+    }
+  }
+
+  override async alarm(): Promise<void> {
+    await this.pointPolls();
+    for (const { tg_id } of this.sql
+      .exec<{ tg_id: number }>(`select tg_id from messages where redraw > 0 order by tg_id limit 20`)
+      .toArray())
+      await this.redraw(tg_id);
+    // More than one lot was waiting (or one came in meanwhile): the next lot soon.
+    const more = this.sql.exec(`select 1 from messages where redraw > 0 limit 1`).toArray().length > 0;
+    if (more && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
   }
 
   /** The topic with this id; 404 when there is none. */
@@ -631,7 +1083,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!row) throw new ObjectError("not_found", "No such message in this group (it may be too old)");
       return row.tg_id;
     };
-    const cols = `id, tg_id, at, from_name, kind, text, reply_to, edited_at, by_user_id, topic`;
+    const cols = `id, tg_id, at, from_name, kind, text, reply_to, edited_at, by_user_id, topic, buttons`;
     let rows: Row[];
     if (o.after) {
       rows = this.sql
@@ -775,7 +1227,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   /** Posts in the group as the bot, in one of its topics when given. */
   async send(
     actor: Actor,
-    input: { text: string; replyTo?: string; topic?: string },
+    input: { text: string; replyTo?: string; topic?: string; buttons?: ButtonInput[] },
     key: string | null,
   ): Promise<TelegramMessageView> {
     const userId = actor.userId ?? "";
@@ -787,6 +1239,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           text: input.text,
           replyTo: input.replyTo ?? null,
           ...(input.topic ? { topic: input.topic } : {}),
+          ...(input.buttons?.length ? { buttons: input.buttons } : {}),
         }),
         thing: "message",
         done: "posted",
@@ -806,24 +1259,30 @@ export class TelegramGroupObject extends DurableObject<Env> {
             topicTg = row.topic;
           }
           if (input.topic) {
-            const topic = this.topicOf(input.topic);
-            if (input.replyTo && topic.tg_id !== topicTg)
+            const topic = this.openTopic(input.topic);
+            if (input.replyTo && topic !== topicTg)
               throw new ObjectError("conflict", "The message replied to is not in that topic");
-            if (topic.closed)
-              throw new ObjectError("conflict", "This topic is closed. Open it again in Telegram to post.");
-            topicTg = topic.tg_id;
+            topicTg = topic;
           }
           return { replyTg, topicTg };
         },
-        call: (chatId, p) => sendMessage(this.env, chatId, input.text, p.replyTg, p.topicTg),
+        call: (chatId, p) =>
+          sendMessage(
+            this.env,
+            chatId,
+            input.text,
+            p.replyTg,
+            p.topicTg,
+            input.buttons?.length ? keyboardOf(input.buttons, new Map()) : null,
+          ),
         keep: (sent, p, sameChat) => {
           const id = ulid();
           // The group got a new id while Telegram was answering: this was posted under the old
           // numbers, which are no longer kept (the request is still answered and remembered).
           if (sameChat) {
             this.sql.exec(
-              `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic)
-               values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?)
+              `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic, buttons)
+               values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?, ?)
                on conflict (tg_id) do nothing`,
               id,
               sent.messageId,
@@ -832,6 +1291,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
               p.replyTg,
               userId,
               p.topicTg,
+              input.buttons?.length ? JSON.stringify(input.buttons) : null,
             );
             this.prune();
           }
@@ -840,7 +1300,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
             entityType: "telegram_message",
             entityId: id,
             // Never the words: the audit says that a message was posted, not what it said.
-            after: { tg_id: sent.messageId, chars: input.text.length },
+            after: {
+              tg_id: sent.messageId,
+              chars: input.text.length,
+              ...(input.buttons?.length ? { buttons: input.buttons.length } : {}),
+            },
           });
           const view: TelegramMessageView = {
             id,
@@ -857,6 +1321,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
                 : (this.sql
                     .exec<{ id: string }>(`select id from topics where tg_id = ?`, p.topicTg)
                     .toArray()[0]?.id ?? null),
+            ...(input.buttons?.length ? this.buttonsView(sent.messageId, input.buttons) : {}),
           };
           return view;
         },
@@ -864,6 +1329,107 @@ export class TelegramGroupObject extends DurableObject<Env> {
     } catch (err) {
       if (err instanceof TelegramError)
         throw new ObjectError("internal", "Telegram didn't take the message. Nothing was posted.");
+      throw err;
+    }
+  }
+
+  /** The topic a new post is for: Telegram's number, or null; refuses a closed or unknown one. */
+  private openTopic(id: string | undefined): number | null {
+    if (!id) return null;
+    const topic = this.topicOf(id);
+    if (topic.closed)
+      throw new ObjectError("conflict", "This topic is closed. Open it again in Telegram to post.");
+    return topic.tg_id;
+  }
+
+  /**
+   * Posts one of Telegram's own polls in the group, never anonymous (so the votes can be read
+   * back here). Also returns Telegram's id for the poll, which the caller uses to find this
+   * group when a vote arrives.
+   */
+  async poll(
+    actor: Actor,
+    input: { question: string; options: string[]; multiple: boolean; topic?: string },
+    key: string | null,
+  ): Promise<{ message: TelegramMessageView; poll_id: string }> {
+    const userId = actor.userId ?? "";
+    try {
+      // Set before anything is posted: should this stop right after the poll is kept, the
+      // alarm still makes it findable by its votes.
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 20_000);
+      const made = await this.outward({
+        userId,
+        key,
+        hash: await hashOf({
+          poll: input.question,
+          options: input.options,
+          multiple: input.multiple,
+          topic: input.topic ?? null,
+        }),
+        thing: "poll",
+        done: "posted",
+        prepare: () => this.openTopic(input.topic),
+        call: (chatId, topicTg) => sendPoll(this.env, chatId, input, topicTg),
+        keep: (sent, topicTg, sameChat) => {
+          const id = ulid();
+          if (sameChat) {
+            this.sql.exec(
+              `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic)
+               values (?, ?, ?, null, 'Bot', 'poll', ?, ?, ?)
+               on conflict (tg_id) do nothing`,
+              id,
+              sent.messageId,
+              sent.at,
+              input.question,
+              userId,
+              topicTg,
+            );
+            this.sql.exec(
+              `insert into polls (tg_id, poll_id, options, multiple, pointed) values (?, ?, ?, ?, 0)
+               on conflict (tg_id) do nothing`,
+              sent.messageId,
+              sent.pollId,
+              JSON.stringify(input.options),
+              input.multiple ? 1 : 0,
+            );
+            this.prune();
+          }
+          audit(this.sql, actor, {
+            action: "telegram.poll",
+            entityType: "telegram_message",
+            entityId: id,
+            // Never the words: only that a poll was posted, and its size.
+            after: { tg_id: sent.messageId, options: input.options.length },
+          });
+          const message: TelegramMessageView = {
+            id,
+            at: sent.at,
+            from: "Bot",
+            from_bot: true,
+            kind: "poll",
+            text: input.question,
+            reply_to: null,
+            edited: false,
+            topic_id:
+              topicTg === null
+                ? null
+                : (this.sql
+                    .exec<{ id: string }>(`select id from topics where tg_id = ?`, topicTg)
+                    .toArray()[0]?.id ?? null),
+            poll: {
+              question: input.question,
+              multiple: input.multiple,
+              options: input.options.map((text) => ({ text, people: [] })),
+            },
+          };
+          return { message, poll_id: sent.pollId };
+        },
+      });
+      await this.pointPolls();
+      return made;
+    } catch (err) {
+      if (err instanceof TelegramError)
+        throw new ObjectError("internal", "Telegram didn't take the poll. Nothing was posted.");
       throw err;
     }
   }
@@ -948,8 +1514,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.bumpLinkSeq();
       const last = this.owners().length === 0;
       if (last) {
-        this.sql.exec(`delete from messages`);
-        this.sql.exec(`delete from topics`);
+        this.forgetMessages();
         this.sql.exec(`delete from sends`);
         // A send still waiting on Telegram finds this changed and keeps nothing.
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));

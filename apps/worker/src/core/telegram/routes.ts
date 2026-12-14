@@ -7,8 +7,15 @@ import { Hono } from "hono";
 import type { AppEnv } from "../context.ts";
 import { getSetting, setSetting } from "../settings.ts";
 import { resetting } from "../reset/service.ts";
-import { botUsername, sendMessage, setWebhook, telegramConfigured, webhookSecret } from "./client.ts";
-import { groupMoved, redeemCode } from "./service.ts";
+import {
+  answerTap,
+  botUsername,
+  sendMessage,
+  setWebhook,
+  telegramConfigured,
+  webhookSecret,
+} from "./client.ts";
+import { groupMoved, pollVoted, redeemCode } from "./service.ts";
 import {
   telegramGroupOf,
   type Incoming,
@@ -30,6 +37,7 @@ type TgMessage = {
   text?: string;
   caption?: string;
   reply_to_message?: { message_id: number; forum_topic_created?: { name?: string } };
+  poll?: { question?: string };
   /** The topic a message is in (only meaningful with `is_topic_message`). */
   message_thread_id?: number;
   is_topic_message?: boolean;
@@ -46,6 +54,15 @@ export type TgUpdate = {
   message?: TgMessage;
   edited_message?: TgMessage;
   my_chat_member?: { chat: TgChat; new_chat_member?: { status?: string } };
+  /** Someone tapped a choice under one of the bot's messages. */
+  callback_query?: {
+    id: string;
+    from: TgUser;
+    message?: { message_id: number; chat: TgChat };
+    data?: string;
+  };
+  /** Someone voted in one of the bot's polls (no options: they took the vote back). */
+  poll_answer?: { poll_id: string; user?: TgUser; option_ids: number[] };
 };
 
 /** What a message without words was, so "a photo" doesn't read as an empty line. */
@@ -63,11 +80,9 @@ const KINDS = [
   "video_note",
 ];
 
-const nameOf = (m: TgMessage) =>
-  [m.from?.first_name, m.from?.last_name].filter(Boolean).join(" ").trim() ||
-  m.from?.username ||
-  m.sender_chat?.title ||
-  "Someone";
+const personName = (u: TgUser | undefined) =>
+  [u?.first_name, u?.last_name].filter(Boolean).join(" ").trim() || u?.username || "";
+const nameOf = (m: TgMessage) => personName(m.from) || m.sender_chat?.title || "Someone";
 
 /** A delivered message reduced to what is kept; null for one with nothing to keep. */
 export function toIncoming(m: TgMessage): IncomingMessage | null {
@@ -83,7 +98,7 @@ export function toIncoming(m: TgMessage): IncomingMessage | null {
     fromId: m.from ? String(m.from.id) : null,
     fromName: nameOf(m),
     kind,
-    text: m.text ?? m.caption ?? "",
+    text: m.text ?? m.caption ?? (kind === "poll" ? (m.poll?.question ?? "") : ""),
     replyTo: reply !== null && reply === topic ? null : reply,
     editedAt: m.edit_date ? new Date(m.edit_date * 1000).toISOString() : null,
     topic,
@@ -166,7 +181,42 @@ async function tellGroup(env: Env, chat: TelegramChat): Promise<"told" | "nothin
   return "told";
 }
 
+/**
+ * A tap on a choice: counted in the group's object, the person told, and the buttons drawn
+ * again with the new counts (the object does the drawing, and keeps at it if Telegram can't
+ * be reached). `seq` is the number of Telegram's delivery: taps count in that order.
+ */
+async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, seq: number): Promise<void> {
+  const m = tap.message;
+  if (!m || !isGroup(m.chat) || typeof tap.data !== "string") return answerTap(env, tap.id, "");
+  const group = telegramGroupOf(env, String(m.chat.id));
+  const done = await group.tap(
+    chatOf(m.chat),
+    m.message_id,
+    { id: String(tap.from.id), name: personName(tap.from) || "Someone" },
+    tap.data,
+    tap.id,
+    seq,
+  );
+  await answerTap(env, tap.id, done.toast);
+  if (done.changed) await group.redraw(m.message_id);
+}
+
 async function handle(env: Env, update: TgUpdate): Promise<void> {
+  if (update.callback_query) return tapped(env, update.callback_query, update.update_id);
+  if (update.poll_answer) {
+    const a = update.poll_answer;
+    // A vote cast as a channel has no person to name.
+    if (a.user)
+      await pollVoted(
+        env,
+        a.poll_id,
+        { id: String(a.user.id), name: personName(a.user) || "Someone" },
+        Array.isArray(a.option_ids) ? a.option_ids : [],
+        update.update_id,
+      );
+    return;
+  }
   const membership = update.my_chat_member;
   if (membership) {
     if (!isGroup(membership.chat)) return;
@@ -252,7 +302,7 @@ export const telegramRoutes = new Hono<AppEnv>().post(TELEGRAM_WEBHOOK_PATH, asy
 });
 
 /** Bump when what the webhook is registered with changes (its address, the updates asked for). */
-const WEBHOOK_VERSION = "1";
+const WEBHOOK_VERSION = "2";
 
 /**
  * Points the bot at this Worker if it isn't yet (the Worker's timer runs this; it does

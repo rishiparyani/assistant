@@ -64,16 +64,38 @@ async function post<T>(env: TelegramClientEnv, method: string, body: unknown): P
  * its answer never arrives. `refused`: Telegram says no and nothing is posted. `hold`: the send waits on this before it
  * finishes.
  */
-export const fakeNext: { lost: boolean; refused: boolean; hold: Promise<void> | null } = {
+export const fakeNext: {
+  lost: boolean;
+  refused: boolean;
+  hold: Promise<void> | null;
+  /** This many of the next redraws of a message's buttons don't reach Telegram at all. */
+  editDown: number;
+  /** The next redraw of a message's buttons waits on this before Telegram takes it. */
+  editHold: Promise<void> | null;
+} = {
+  editDown: 0,
+  editHold: null,
   lost: false,
   refused: false,
   hold: null,
 };
 
 let fakeMessageId = 900_000;
+/** TESTS ONLY: Telegram's number for the last message the stand-in "sent". */
+export const fakeLastMessageId = () => fakeMessageId;
 let fakeTopicId = 700;
 /** What the fake "sent", newest last, so tests can look (words made up by the tests). */
-export const fakeSent: { chatId: string; text: string; replyTo: number | null; topic: number | null }[] = [];
+export const fakeSent: {
+  chatId: string;
+  text: string;
+  replyTo: number | null;
+  topic: number | null;
+  keyboard?: Keyboard;
+  poll?: { options: string[]; multiple: boolean };
+}[] = [];
+/** What the fake was asked to change or answer after a tap on a button, newest last. */
+export const fakeEdits: { chatId: string; messageId: number; keyboard: Keyboard }[] = [];
+export const fakeToasts: { id: string; text: string }[] = [];
 /** The topics the fake "made", newest last. */
 export const fakeTopics: { chatId: string; name: string; topic: number }[] = [];
 
@@ -96,6 +118,9 @@ async function fakeCall<T>(record: () => void, answer: () => T): Promise<T> {
   return answer();
 }
 
+/** The buttons under a message, row by row: a link, or a choice (its `data` comes back on a tap). */
+export type Keyboard = ({ text: string; url: string } | { text: string; callback_data: string })[][];
+
 /** Posts a message in a chat (in one of its topics, when given); returns Telegram's id and time. */
 export async function sendMessage(
   env: TelegramClientEnv,
@@ -103,10 +128,11 @@ export async function sendMessage(
   text: string,
   replyTo: number | null = null,
   topic: number | null = null,
+  keyboard: Keyboard | null = null,
 ): Promise<{ messageId: number; at: string }> {
   if (isFake(env))
     return fakeCall(
-      () => fakeSent.push({ chatId, text, replyTo, topic }),
+      () => fakeSent.push({ chatId, text, replyTo, topic, ...(keyboard ? { keyboard } : {}) }),
       () => ({ messageId: ++fakeMessageId, at: new Date().toISOString() }),
     );
   const sent = await post<{ message_id: number; date: number }>(env, "sendMessage", {
@@ -115,8 +141,86 @@ export async function sendMessage(
     disable_web_page_preview: true,
     ...(topic ? { message_thread_id: topic } : {}),
     ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
+    ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
   });
   return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString() };
+}
+
+/**
+ * Posts a poll (Telegram's own: people vote in the group). Never anonymous, so the votes can
+ * be read back. Returns Telegram's ids for the message and for the poll.
+ */
+export async function sendPoll(
+  env: TelegramClientEnv,
+  chatId: string,
+  poll: { question: string; options: string[]; multiple: boolean },
+  topic: number | null = null,
+): Promise<{ messageId: number; at: string; pollId: string }> {
+  if (isFake(env)) {
+    const messageId = ++fakeMessageId;
+    return fakeCall(
+      () =>
+        fakeSent.push({
+          chatId,
+          text: poll.question,
+          replyTo: null,
+          topic,
+          poll: { options: poll.options, multiple: poll.multiple },
+        }),
+      () => ({ messageId, at: new Date().toISOString(), pollId: `fake-poll-${messageId}` }),
+    );
+  }
+  const sent = await post<{ message_id: number; date: number; poll: { id: string } }>(env, "sendPoll", {
+    chat_id: chatId,
+    question: poll.question,
+    options: poll.options.map((text) => ({ text })),
+    is_anonymous: false,
+    allows_multiple_answers: poll.multiple,
+    ...(topic ? { message_thread_id: topic } : {}),
+  });
+  return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString(), pollId: sent.poll.id };
+}
+
+/** Answers a tap on a button (the small notice the person who tapped sees). Never throws. */
+export async function answerTap(env: TelegramClientEnv, id: string, text: string): Promise<void> {
+  if (isFake(env)) return void fakeToasts.push({ id, text });
+  await post(env, "answerCallbackQuery", { callback_query_id: id, text }).catch(() => undefined);
+}
+
+/**
+ * Redraws the buttons under a message (their counts). Telegram saying no is the end of it
+ * (the buttons already read so, or the message is gone); not reaching Telegram, or Telegram
+ * being busy or broken, throws, so the caller tries again later.
+ */
+export async function editKeyboard(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageId: number,
+  keyboard: Keyboard,
+): Promise<void> {
+  if (isFake(env)) {
+    if (fakeNext.editDown > 0) {
+      fakeNext.editDown--;
+      throw new TelegramError(0, "unreachable");
+    }
+    if (fakeNext.editHold) {
+      const hold = fakeNext.editHold;
+      fakeNext.editHold = null;
+      await hold;
+    }
+    return void fakeEdits.push({ chatId, messageId, keyboard });
+  }
+  try {
+    await post(env, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: keyboard },
+    });
+  } catch (err) {
+    const again =
+      err instanceof TelegramError && (err.status === 0 || err.status === 429 || err.status >= 500);
+    if (again && err.kind !== "not_set_up") throw err;
+  }
 }
 
 /**
@@ -151,7 +255,7 @@ export async function setWebhook(env: TelegramClientEnv, url: string): Promise<v
   await post(env, "setWebhook", {
     url,
     secret_token: await webhookSecret(env),
-    allowed_updates: ["message", "edited_message", "my_chat_member"],
+    allowed_updates: ["message", "edited_message", "my_chat_member", "callback_query", "poll_answer"],
     max_connections: 4,
   });
 }

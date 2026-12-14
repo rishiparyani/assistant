@@ -7,7 +7,7 @@ import type { UserCtx } from "../context.ts";
 import { AppError } from "../errors.ts";
 import { getSetting } from "../settings.ts";
 import { hashToken } from "../tokens.ts";
-import { telegramGroupOf, type TelegramChat } from "./telegram-object.ts";
+import { telegramGroupOf, type ButtonInput, type TelegramChat } from "./telegram-object.ts";
 
 const CODE_MINUTES = 10;
 /** No look-alikes (0/O, 1/I/L), so a code read off a screen types right. */
@@ -253,7 +253,13 @@ export async function readTelegramGroup(
 
 export async function sendToTelegramGroup(
   ctx: OpUserCtx,
-  i: { group_id: string; text: string; reply_to?: string | null; topic_id?: string | null },
+  i: {
+    group_id: string;
+    text: string;
+    reply_to?: string | null;
+    topic_id?: string | null;
+    buttons?: { text: string; url?: string | null }[] | null;
+  },
 ) {
   const link = await myLink(ctx, i.group_id);
   const message = await telegramGroupOf(ctx.objects, link.chat_id).send(
@@ -262,10 +268,56 @@ export async function sendToTelegramGroup(
       text: i.text,
       ...(i.reply_to ? { replyTo: i.reply_to } : {}),
       ...(i.topic_id ? { topic: i.topic_id } : {}),
+      ...(i.buttons?.length
+        ? {
+            buttons: i.buttons.map((b): ButtonInput =>
+              b.url ? { text: b.text, url: b.url } : { text: b.text },
+            ),
+          }
+        : {}),
     },
     ctx.idempotencyKey,
   );
   return { group: { id: link.id, title: link.title }, message };
+}
+
+/** Posts one of Telegram's polls; votes come back in `telegram_read`. */
+export async function pollTelegramGroup(
+  ctx: OpUserCtx,
+  i: { group_id: string; question: string; options: string[]; multiple: boolean; topic_id?: string | null },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const { message } = await telegramGroupOf(ctx.objects, link.chat_id).poll(
+    { userId: ctx.user.id, source: ctx.source },
+    {
+      question: i.question,
+      options: i.options,
+      multiple: i.multiple,
+      ...(i.topic_id ? { topic: i.topic_id } : {}),
+    },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, message };
+}
+
+const pollPointer = (objects: Pick<Env, "TELEGRAM">, pollId: string) =>
+  objects.TELEGRAM.getByName(`poll:${pollId}`);
+
+/**
+ * A vote arrived (from the webhook); `seq` is the number of the delivery. Telegram's word of
+ * a vote names only the poll, so a small object named for the poll says which group it is in
+ * (the group's object tells it, and keeps trying until it has). A vote that comes before
+ * that is kept by the small object and handed over then.
+ */
+export async function pollVoted(
+  env: Pick<Env, "TELEGRAM">,
+  pollId: string,
+  from: { id: string; name: string },
+  options: number[],
+  seq: number,
+): Promise<void> {
+  const key = await pollPointer(env, pollId).pollHomeOrHold(from, options, seq);
+  if (key) await telegramGroupOf(env, key).vote(pollId, from, options, seq);
 }
 
 /** The topics of a group that has them turned on. */
