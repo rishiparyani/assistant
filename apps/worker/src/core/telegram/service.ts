@@ -95,42 +95,39 @@ export async function redeemCode(
     .bind(row.user_id)
     .first<{ name: string }>();
   if (!person) return null;
+  const linked = await telegramGroupOf(env, chat.id).link(row.user_id, chat);
+  // A group that got a new id from Telegram is still listed under the one it was linked with.
+  const key = linked.key ?? chat.id;
   const listed = await env.DB.prepare(
     `select 1 as x from telegram_links where chat_id = ? and user_id = ? and deleted_at is null`,
   )
-    .bind(chat.id, row.user_id)
+    .bind(key, row.user_id)
     .first();
-  const linked = await telegramGroupOf(env, chat.id).link(row.user_id, chat);
   await env.DB.prepare(
     `insert into telegram_links (id, chat_id, user_id, title) values (?, ?, ?, ?)
      on conflict (chat_id, user_id) do update set title = excluded.title,
        linked_at = case when telegram_links.deleted_at is null then telegram_links.linked_at else excluded.linked_at end,
        deleted_at = null`,
   )
-    .bind(ulid(), chat.id, row.user_id, chat.title)
+    .bind(ulid(), key, row.user_id, chat.title)
     .run();
   await env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
   // "Already" only when it was whole before: a link finished by a re-delivery is new to them.
   return { name: person.name, already: linked.already && !!listed };
 }
 
-/** The group got a new chat id from Telegram (it became a supergroup): the links follow it. */
+/**
+ * The group got a new chat id from Telegram (it became a supergroup). It stays in the object
+ * it was linked in, which now posts to the new id; the object under the new id passes on what
+ * arrives there. Both steps can be repeated, so Telegram's re-delivery finishes a half-done move.
+ */
 export async function groupMoved(
   env: Pick<Env, "DB" | "TELEGRAM">,
   fromChatId: string,
   to: TelegramChat,
 ): Promise<void> {
-  const from = telegramGroupOf(env, fromChatId);
-  // Each step can be repeated; the old group lets go of its people only after the new one
-  // has them and the index points there, so a failure anywhere is finished by the re-delivery.
-  const owners = await from.moving();
-  const next = telegramGroupOf(env, to.id);
-  for (const userId of owners) await next.link(userId, to);
-  // Someone already linked to the new id keeps theirs (the old row then just stays behind).
-  await env.DB.prepare(`update or ignore telegram_links set chat_id = ? where chat_id = ?`)
-    .bind(to.id, fromChatId)
-    .run();
-  await from.moved();
+  if (!(await telegramGroupOf(env, fromChatId).movedTo(to))) return;
+  await telegramGroupOf(env, to.id).aliasTo(fromChatId);
 }
 
 type LinkRow = { id: string; chat_id: string; title: string; linked_at: string };

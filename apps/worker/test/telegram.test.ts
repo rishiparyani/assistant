@@ -382,7 +382,7 @@ describe("Telegram groups", () => {
         if (name === `tg:${next.id}` && !failed) {
           failed = true;
           return {
-            link: async () => {
+            aliasTo: async () => {
               throw new Error("the object was reset");
             },
           };
@@ -461,6 +461,48 @@ describe("Telegram groups", () => {
     });
     expect(sent.status).toBe(201);
     expect(fakeSent.slice(before)[0]?.chatId).toBe(String(next.id));
+  });
+
+  it("posts once for a key sent again after the group got a new id", async () => {
+    const me = await signUp("Test Tele Move Key");
+    const { chat, group } = await link(me, { ...newChat("Test Move Key"), type: "group" });
+    const post = () =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "Bins go out tonight" },
+        idempotencyKey: "tele-move-key-1",
+      });
+    const before = fakeSent.length;
+    expect((await post()).status).toBe(201);
+    const next = { id: String(chat.id - 9_000_000), title: chat.title, type: "supergroup" };
+    await groupMoved({ DB: db(), TELEGRAM: (env as unknown as Env).TELEGRAM }, String(chat.id), next);
+    expect((await post()).status).toBe(201);
+    expect(fakeSent.slice(before).filter((m) => m.text === "Bins go out tonight")).toHaveLength(1);
+  });
+
+  it("keeps nothing at the new id once the group was taken off, and links again in the same place", async () => {
+    const me = await signUp("Test Tele Move Off");
+    const { chat, group } = await link(me, { ...newChat("Test Move Off"), type: "group" });
+    const next = { ...chat, id: chat.id - 11_000_000, type: "supergroup" };
+    await hook({ message: { message_id: 9, date: 1_800_000_009, chat, migrate_to_chat_id: next.id } });
+    const gone = await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie });
+    expect(gone.status).toBe(200);
+    await hook(said(next, 1, "Said after it was taken off"));
+    const list = async () =>
+      (
+        await json<{ groups: { id: string; messages_kept: number }[] }>(
+          await call("/api/telegram/groups", { cookie: me.cookie }),
+        )
+      ).groups;
+    expect((await list()).map((g) => g.id)).not.toContain(group.id);
+    // Linked again from the group as it is now: the same entry, with nothing from in between.
+    const again = await link(me, next);
+    expect(again.group.id).toBe(group.id);
+    expect(again.group.messages_kept).toBe(0);
+    // A late word from the old id changes nothing.
+    await hook(said(chat, 50, "From the old id"));
+    const page = await json<{ messages: { text: string }[] }>(await read(me.cookie, group.id));
+    expect(page.messages).toEqual([]);
   });
 
   it("reads commands and messages as what they are", () => {

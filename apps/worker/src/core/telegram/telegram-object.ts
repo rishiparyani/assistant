@@ -152,7 +152,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /** Links the group to a person's account (they sent a link code in the group). */
-  async link(userId: string, chat: TelegramChat): Promise<{ title: string; already: boolean }> {
+  async link(
+    userId: string,
+    chat: TelegramChat,
+  ): Promise<{ title: string; already: boolean; key: string | null }> {
+    const home = this.home();
+    if (home) return { ...(await home.stub.link(userId, chat)), key: home.key };
     return this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
       // The bot is plainly in the group again if a code was read there.
@@ -171,8 +176,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
           },
         );
       }
-      return { title: getMeta(this.sql, "title") ?? "", already };
+      return { title: getMeta(this.sql, "title") ?? "", already, key: null };
     });
+  }
+
+  /**
+   * Telegram gives a group a new chat id when it becomes a "supergroup". The group stays in
+   * the object it was linked in (its people, its posting keys and its audit stay in one place,
+   * so nothing has to be copied and no late request can undo another); the object under the
+   * new id only points here and passes on what Telegram sends it.
+   */
+  private home(): { key: string; stub: DurableObjectStub<TelegramGroupObject> } | null {
+    const key = getMeta(this.sql, "alias_of");
+    return key ? { key, stub: this.env.TELEGRAM.getByName(`tg:${key}`) } : null;
   }
 
   /**
@@ -181,7 +197,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * copy never replaces a newer edit).
    */
   async receive(chat: TelegramChat, ev: Incoming): Promise<"kept" | "ignored"> {
+    const home = this.home();
+    if (home) return home.stub.receive(chat, ev);
     if (!this.owners().length) return "ignored";
+    // A late word from the id the group had before it moved changes nothing.
+    if (getMeta(this.sql, "moved_from") === chat.id) return "ignored";
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
       if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
@@ -211,21 +231,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * Telegram turned the group into a "supergroup", which gives it a new chat id and starts its
-   * message numbers again. In two steps, so a failure in between is finished by Telegram's
-   * re-delivery: `moving` only names who linked it; once they are linked to the new group's
-   * object and the index points there, `moved` ends this one (its earlier messages stay
-   * here, unread, until a reset).
+   * The group has a new chat id (and its message numbers start again there, so what was kept
+   * under the old numbers is let go). A repeat changes nothing. False when nobody linked it.
    */
-  async moving(): Promise<string[]> {
-    return this.owners();
+  async movedTo(to: TelegramChat): Promise<boolean> {
+    return this.ctx.storage.transactionSync(() => {
+      if (!this.owners().length) return false;
+      const was = getMeta(this.sql, "chat_id");
+      if (was === to.id) return true;
+      this.sql.exec(`delete from messages`);
+      if (was) setMeta(this.sql, "moved_from", was);
+      this.setChat(to);
+      return true;
+    });
   }
 
-  async moved(): Promise<void> {
-    this.ctx.storage.transactionSync(() => {
-      if (!this.owners().length) return;
-      this.sql.exec(`delete from owners`);
-      setMeta(this.sql, "left_at", nowIso());
+  /** This id is only another name for a group kept elsewhere. Not if someone linked this one. */
+  async aliasTo(key: string): Promise<boolean> {
+    return this.ctx.storage.transactionSync(() => {
+      if (this.owners().length) return false;
+      setMeta(this.sql, "alias_of", key);
+      return true;
     });
   }
 
