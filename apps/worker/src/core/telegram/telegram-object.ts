@@ -404,6 +404,8 @@ export interface PageSeen {
   sections: PageBody["sections"];
   blocks: BlockView[];
   updated_at: string;
+  /** For the person looking: the newest number any of their changes here carried. */
+  seq?: number;
 }
 
 export interface TelegramPageView {
@@ -2154,6 +2156,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
       sections: body.sections,
       blocks: blocksView(body.blocks ?? [], this.pageMarks(pageId), viewer),
       updated_at: page.updated_at,
+      ...(viewer === null
+        ? {}
+        : {
+            seq:
+              this.sql
+                .exec<{
+                  seq: number | null;
+                }>(`select max(seq) as seq from page_mark_seen where page_id = ? and who = ?`, pageId, viewer)
+                .one().seq ?? 0,
+          }),
     };
   }
 

@@ -210,12 +210,14 @@ const SCRIPT = `
   // Each change carries a number that only grows, so the app can tell an old one from a new
   // one. While changes are still on their way the page stays as the person left it: an answer
   // may not hold the others yet. Once the last one is back, its answer is drawn if nothing
-  // else was asked meanwhile; otherwise the page is fetched afresh. A change that didn't save
-  // is taken back at once: the page goes back to what the app last answered ("sure"), so a
-  // tap after that asks for the change again rather than undoing one that never happened.
-  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "", sure = "";
+  // else was asked meanwhile; otherwise the page is fetched afresh. When a change didn't
+  // save, or its answer never came (it may have saved all the same), nothing is guessed: the
+  // page is read again in the open, and says so (with "Try again") if that fails too.
+  // The numbers start above the newest the app holds for this person ("seq" in its answers),
+  // so a phone whose clock is behind another of theirs is still heard.
+  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "";
   function answered(page) {
-    sure = JSON.stringify(page);
+    if (page.seq > seq) seq = page.seq;
     draw(page);
   }
   function mark(block, item, on) {
@@ -232,16 +234,13 @@ const SCRIPT = `
       if (waiting) return;
       var bad = failed, again = mixed || mine !== turn;
       failed = "";
+      mixed = false;
       if (bad === "gone") return note("This page isn't available. It may have been taken down, or it is for people in another group.");
       if (bad) {
         oops(bad);
-        // Several were on their way and not all saved: what did is only known by asking, so
-        // the page is fetched in the open, and says so (with "Try again") if that fails too.
-        if (mixed || !sure) { mixed = false; return load(false); }
-        draw(JSON.parse(sure));
+        return load(false);
       }
-      mixed = false;
-      if (bad || again) return load(true);
+      if (again) return load(true);
       answered(r.body.page);
     }
     ask("/mark", { block: block, item: item, on: on, seq: seq }, 15000).then(

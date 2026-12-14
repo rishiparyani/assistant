@@ -1807,6 +1807,7 @@ describe("Telegram groups", () => {
   ];
   type Seen = {
     page: {
+      seq?: number;
       blocks: {
         type: string;
         key?: string;
@@ -2032,6 +2033,15 @@ describe("Telegram groups", () => {
     expect(picks(late)).toEqual({ Fri: [], Sat: ["Test Biju"], Sun: ["Test Anu"] });
     const more = await json<Seen>(await mark(await as(ANU, "Test Anu"), "Fri", true, 207));
     expect(picks(more)).toEqual({ Fri: ["Test Anu"], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+
+    // Each person is told the newest number of theirs the page holds, so another phone of
+    // theirs with a slower clock starts above it. The person who put the page up gets none.
+    expect(more.page.seq).toBe(207);
+    expect((await json<Seen>(await open(await as(BIJU, "Test Biju")))).page.seq).toBe(202);
+    const mine = await json<Seen>(
+      await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie }),
+    );
+    expect(mine.page.seq).toBeUndefined();
   });
 
   it("refuses a page with nothing on it, two blocks of one name, or a link that isn't https", async () => {
