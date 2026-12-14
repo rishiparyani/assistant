@@ -1883,6 +1883,30 @@ describe("Telegram groups", () => {
     const undone = await json<Seen>(await mark(await biju(), "To bring", "Plates", false));
     expect(undone.page.blocks[3]!.items!.map((i) => i.done)).toEqual([false, true]);
 
+    // Two changes reaching the server the wrong way round, with nothing marked there yet: the
+    // newer one stands, whichever it was.
+    const later = seq + 1000;
+    seq = later + 10;
+    const cem = () => initData(803, param, { name: "Test Cem" });
+    fakeMembers.add(`${chat.id}:803`);
+    await mark(await cem(), "Coming?", "Can't make it", true, later + 2);
+    await mark(await cem(), "Coming?", "Coming", true, later + 1);
+    expect(picks(await json<Seen>(await open(await cem())), "Coming?")).toEqual({
+      Coming: ["Test Biju"],
+      "Can't make it": ["Test Anu", "Test Cem"],
+    });
+    await mark(await cem(), "days", "Sat", false, later + 4);
+    await mark(await cem(), "days", "Sat", true, later + 3);
+    expect(picks(await json<Seen>(await open(await cem())), "days").Sat).toEqual([]);
+    // In a block of several, each thing has its own order: an older change to another one still lands.
+    await mark(await cem(), "days", "Fri", true, later + 2);
+    expect(picks(await json<Seen>(await open(await cem())), "days").Fri).toEqual(["Test Cem"]);
+    // Someone's old tick sent again, after another person took it back, changes nothing.
+    await mark(await cem(), "To bring", "Plates", true, later + 5);
+    await mark(await biju(), "To bring", "Plates", false);
+    const replayed = await json<Seen>(await mark(await cem(), "To bring", "Plates", true, later + 5));
+    expect(replayed.page.blocks[3]!.items![0]).toMatchObject({ text: "Plates", done: false });
+
     // Nothing that isn't on the page, nobody outside the group, nothing unsigned.
     expect((await mark(await anu(), "Coming?", "Maybe", true)).status).toBe(404);
     expect((await mark(await anu(), "Nope", "Coming", true)).status).toBe(404);
@@ -1904,7 +1928,7 @@ describe("Telegram groups", () => {
     expect(read.status).toBe(200);
     expect(picks(await json<Seen>(read), "Coming?")).toEqual({
       Coming: ["Test Biju"],
-      "Can't make it": ["Test Anu"],
+      "Can't make it": ["Test Anu", "Test Cem"],
     });
     const other = await signUp("Test Tele Blocks Other");
     expect(

@@ -276,6 +276,20 @@ const MIGRATIONS: Migrations = [
     primary key (page_id, block, item, who)
   ) without rowid;
   `,
+  // The newest change each person's phone has made to a thing on a page (`item` is '' for a
+  // block where a person has one pick: their picks there are one thing). Kept apart from the
+  // marks, so a change arriving late or again is known as such even when no mark is there
+  // yet, or someone else changed it since.
+  `
+  create table page_mark_seen (
+    page_id text not null,
+    block text not null,
+    item text not null,
+    who text not null,
+    seq integer not null,
+    primary key (page_id, block, item, who)
+  ) without rowid;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -841,6 +855,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
+        this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
@@ -2015,6 +2030,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
             m.block,
             m.item,
           );
+      for (const m of this.sql
+        .exec<{
+          block: string;
+          item: string;
+        }>(`select distinct block, item from page_mark_seen where page_id = ?`, input.pageId)
+        .toArray())
+        if (!kept.has(m.block) || (m.item !== "" && !kept.get(m.block)!.has(m.item)))
+          this.sql.exec(
+            `delete from page_mark_seen where page_id = ? and block = ? and item = ?`,
+            input.pageId,
+            m.block,
+            m.item,
+          );
       return {
         page: this.pageView(
           { id: input.pageId, title: input.title, topic: row.topic, updated_at: now },
@@ -2035,6 +2063,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!row) throw new ObjectError("not_found", "No such page in this group");
       this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_mark_seen where page_id = ?`, pageId);
       audit(this.sql, actor, {
         action: "telegram.page_remove",
         entityType: "telegram_page",
@@ -2125,48 +2154,71 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!block || !blockItems(block).includes(mark.item)) return null;
     const now = nowIso();
     const name = viewer.name.slice(0, 200);
-    const set = (item: string, who: string, on: boolean) => {
-      const had = this.sql
-        .exec<{ by: string; seq: number; on: number }>(
-          `select by, seq, "on" from page_marks where page_id = ? and block = ? and item = ? and who = ?`,
+    const set = (item: string, who: string, on: boolean) =>
+      on
+        ? this.sql.exec(
+            `insert into page_marks (page_id, block, item, who, name, "on", by, seq, at)
+             values (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8)
+             on conflict (page_id, block, item, who) do update set
+               name = ?5, "on" = 1, by = ?6, seq = ?7, at = ?8`,
+            pageId,
+            mark.block,
+            item,
+            who,
+            name,
+            viewer.tgId,
+            mark.seq,
+            now,
+          )
+        : this.sql.exec(
+            `update page_marks set name = ?5, "on" = 0, by = ?6, seq = ?7, at = ?8
+             where page_id = ?1 and block = ?2 and item = ?3 and who = ?4`,
+            pageId,
+            mark.block,
+            item,
+            who,
+            name,
+            viewer.tgId,
+            mark.seq,
+            now,
+          );
+    // One pick each: the person's picks in such a block are one thing, changed in one order.
+    const single = block.type === "choices" && !block.multiple;
+    const slot = single ? "" : mark.item;
+    this.ctx.storage.transactionSync(() => {
+      // The newest change this person's phone has made here. Kept apart from the mark, so it
+      // holds when the mark is not there yet (an "off" arriving before its "on") or was
+      // changed since by someone else: an older or repeated change of theirs changes nothing.
+      const seen = this.sql
+        .exec<{
+          seq: number;
+        }>(
+          `select seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
           pageId,
           mark.block,
-          item,
-          who,
+          slot,
+          viewer.tgId,
         )
         .toArray()[0];
-      // Their own older (or same) change, arriving late or again.
-      if (had && had.by === viewer.tgId && had.seq >= mark.seq) return false;
-      if (!had && !on) return false;
+      if (seen && seen.seq >= mark.seq) return;
       this.sql.exec(
-        `insert into page_marks (page_id, block, item, who, name, "on", by, seq, at)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         on conflict (page_id, block, item, who) do update set
-           name = ?5, "on" = ?6, by = ?7, seq = ?8, at = ?9`,
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?3, ?4, ?5)
+         on conflict (page_id, block, item, who) do update set seq = ?5`,
         pageId,
         mark.block,
-        item,
-        who,
-        name,
-        on ? 1 : 0,
+        slot,
         viewer.tgId,
         mark.seq,
-        now,
       );
-      return true;
-    };
-    this.ctx.storage.transactionSync(() => {
-      let changed: boolean;
-      if (block.type === "checklist") changed = set(mark.item, "", mark.on);
+      if (block.type === "checklist") set(mark.item, "", mark.on);
       else {
-        changed = set(mark.item, viewer.tgId, mark.on);
-        // One pick each: picking this lets go of their other one.
-        if (changed && mark.on && block.type === "choices" && !block.multiple)
+        set(mark.item, viewer.tgId, mark.on);
+        // Picking this lets go of their other one.
+        if (mark.on && single)
           for (const other of block.options) if (other !== mark.item) set(other, viewer.tgId, false);
       }
       // Like a tap on a button under a message, a mark is not written to the audit log: the
       // mark itself says who made it and when, and anyone in the group may make any number.
-      void changed;
     });
     return this.pageSeen(pageId, viewer.tgId);
   }
@@ -3148,6 +3200,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
+        this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(REPLY_OFF);
         this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg')`);
         this.sql.exec(`delete from forms`);
