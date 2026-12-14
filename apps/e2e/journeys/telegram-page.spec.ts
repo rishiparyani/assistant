@@ -358,7 +358,14 @@ test("a list shows only one person's rows when their name is picked, and keeps w
     }),
   );
   let rows = [
-    { id: "a", title: "Test soup", people: [{ role: "Cook", name: "Test Ada" }] },
+    {
+      id: "a",
+      title: "Test soup",
+      people: [
+        { role: "Cook", name: "Test Ada" },
+        { role: "Host", name: "Test Cy" },
+      ],
+    },
     { id: "b", title: "Test salad", people: [{ role: "Cook", name: "Test Ben" }] },
     { id: "c", title: "Test bread", people: [{ role: "Cook", name: "Test Ben" }] },
   ];
@@ -374,7 +381,7 @@ test("a list shows only one person's rows when their name is picked, and keeps w
           heading: "Menu",
           rows,
           can_edit: true,
-          people: [{ name: "Test Ada" }, { name: "Test Ben" }],
+          people: [{ name: "Test Ada" }, { name: "Test Ben" }, { name: "Test Cy", every: true }],
           undo: null,
         },
       ],
@@ -397,6 +404,11 @@ test("a list shows only one person's rows when their name is picked, and keeps w
   await expect(page.getByText("Test soup")).toBeVisible();
   await page.getByRole("button", { name: "Test Ben", exact: true }).click();
   await expect(page.getByText("Test soup")).toBeHidden();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  // Someone marked as on every row sees every row, though one row also names them.
+  await page.getByRole("button", { name: "Test Cy", exact: true }).click();
+  await expect(page.getByText("on every row")).toBeVisible();
+  await expect(page.getByText("Test soup")).toBeVisible();
   await expect(page.getByText("Test salad")).toBeVisible();
   await page.getByRole("button", { name: "All", exact: true }).click();
   await expect(page.getByText("Test soup")).toBeVisible();

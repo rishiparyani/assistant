@@ -93,6 +93,7 @@ function PageList(h) {
   function names(r) { return (r.people || []).map(function (p) { return p.name; }); }
   function shows(b, r, who) {
     if (who === "all" || isPause(r)) return true;
+    if ((b.people || []).some(function (p) { return p.name === who && p.every; })) return true;
     var named = b.rows.some(function (x) { return names(x).indexOf(who) >= 0; });
     return named ? names(r).indexOf(who) >= 0 : true;
   }
@@ -310,7 +311,7 @@ function PageList(h) {
       if (s.filter !== "all") {
         var mine = real.filter(function (r) { return names(r).indexOf(s.filter) >= 0; }).length;
         var me = people.filter(function (p) { return p.name === s.filter; })[0];
-        box.appendChild(el("p", s.filter + (me.role ? " (" + me.role + ")" : "") + ": " + (mine ? "named on " + mine + ". Showing those." : "on every row. Showing all."), "hint"));
+        box.appendChild(el("p", s.filter + (me.role ? " (" + me.role + ")" : "") + ": " + (mine && !me.every ? "named on " + mine + ". Showing those." : "on every row. Showing all."), "hint"));
       }
     }
     if (!s.big) {
