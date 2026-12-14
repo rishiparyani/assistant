@@ -222,6 +222,7 @@ export async function myTelegramGroups(ctx: UserCtx) {
         title: s.title || r.title,
         linked_at: r.linked_at,
         bot_in_group: !s.left,
+        topics: s.topics,
         messages_kept: s.messages,
         last_message_at: s.last_message_at,
       };
@@ -232,28 +233,56 @@ export async function myTelegramGroups(ctx: UserCtx) {
 
 export async function readTelegramGroup(
   ctx: UserCtx,
-  i: { group_id: string; limit: number; before?: string | null; after?: string | null },
+  i: {
+    group_id: string;
+    limit: number;
+    before?: string | null;
+    after?: string | null;
+    topic_id?: string | null;
+  },
 ) {
   const link = await myLink(ctx, i.group_id);
   const page = await telegramGroupOf(ctx.objects, link.chat_id).read(ctx.user.id, {
     limit: i.limit,
     ...(i.before ? { before: i.before } : {}),
     ...(i.after ? { after: i.after } : {}),
+    ...(i.topic_id ? { topic: i.topic_id } : {}),
   });
   return { group: { id: link.id, title: link.title }, ...page };
 }
 
 export async function sendToTelegramGroup(
   ctx: OpUserCtx,
-  i: { group_id: string; text: string; reply_to?: string | null },
+  i: { group_id: string; text: string; reply_to?: string | null; topic_id?: string | null },
 ) {
   const link = await myLink(ctx, i.group_id);
   const message = await telegramGroupOf(ctx.objects, link.chat_id).send(
     { userId: ctx.user.id, source: ctx.source },
-    { text: i.text, ...(i.reply_to ? { replyTo: i.reply_to } : {}) },
+    {
+      text: i.text,
+      ...(i.reply_to ? { replyTo: i.reply_to } : {}),
+      ...(i.topic_id ? { topic: i.topic_id } : {}),
+    },
     ctx.idempotencyKey,
   );
   return { group: { id: link.id, title: link.title }, message };
+}
+
+/** The topics of a group that has them turned on. */
+export async function telegramTopics(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const list = await telegramGroupOf(ctx.objects, link.chat_id).topics(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...list };
+}
+
+export async function createTelegramTopic(ctx: OpUserCtx, i: { group_id: string; name: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const topic = await telegramGroupOf(ctx.objects, link.chat_id).createTopic(
+    { userId: ctx.user.id, source: ctx.source },
+    { name: i.name },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, topic };
 }
 
 export async function unlinkTelegramGroup(ctx: OpUserCtx, i: { group_id: string }) {

@@ -4,9 +4,9 @@
 import { describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { call, json, signUp } from "./http.ts";
-import { fakeNext, fakeSent, webhookSecret } from "../src/core/telegram/client.ts";
+import { fakeNext, fakeSent, fakeTopics, webhookSecret } from "../src/core/telegram/client.ts";
 import { groupMoved, redeemCode, unlinkTelegramGroup } from "../src/core/telegram/service.ts";
-import { ensureTelegramWebhook, linkCommand, toIncoming } from "../src/core/telegram/routes.ts";
+import { ensureTelegramWebhook, linkCommand, toIncoming, toTopicEvent } from "../src/core/telegram/routes.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
 import { toolList } from "../src/core/mcp/server.ts";
 
@@ -190,7 +190,7 @@ describe("Telegram groups", () => {
     );
     // Sent to Telegram once, to this chat, as a reply to that message.
     expect(fakeSent.slice(before)).toEqual([
-      { chatId: String(chat.id), text: "It is with the watchman.", replyTo: 2 },
+      { chatId: String(chat.id), text: "It is with the watchman.", replyTo: 2, topic: null },
     ]);
     // The same key with other words is refused, not posted.
     const c = await call(`/api/telegram/groups/${group.id}/messages`, {
@@ -922,6 +922,237 @@ describe("Telegram groups", () => {
     expect((await read()).status).toBe(200);
   });
 
+  // Topics: a group with topics turned on. `inTopic` is a message as Telegram sends it there.
+  const forum = (title: string) => ({ ...newChat(title), is_forum: true });
+  const inTopic = (
+    chat: Chat,
+    id: number,
+    topic: number,
+    text: string,
+    extra: Record<string, unknown> = {},
+  ) => said(chat, id, text, { message_thread_id: topic, is_topic_message: true, ...extra });
+  const topicNotice = (chat: Chat, id: number, topic: number, what: Record<string, unknown>) => ({
+    message: { message_id: id, date: 1_800_000_000 + id, chat, message_thread_id: topic, ...what },
+  });
+  type Topic = { id: string; name: string; closed: boolean; messages: number };
+  const topicsOf = async (cookie: string, groupId: string) =>
+    (await json<{ topics: Topic[] }>(await call(`/api/telegram/groups/${groupId}/topics`, { cookie })))
+      .topics;
+  type Msg = { id: string; text: string; topic_id: string | null; reply_to: string | null };
+  const messagesOf = async (cookie: string, groupId: string, query = "") =>
+    (await json<{ messages: Msg[] }>(await read(cookie, groupId, query))).messages;
+
+  it("keeps each message with its topic, and reads one topic or the rest", async () => {
+    const me = await signUp("Test Tele Topics");
+    const { chat, group } = await link(me, forum("Test Building Topics"));
+    await hook(topicNotice(chat, 10, 10, { forum_topic_created: { name: "Water tank" } }));
+    await hook(inTopic(chat, 11, 10, "Cleaning is on Sunday", { reply_to_message: { message_id: 10 } }));
+    await hook(said(chat, 12, "Lift is working again"));
+    // A topic made before the bot could see it is known from the first thing said in it,
+    // by the name that message carries.
+    await hook(
+      inTopic(chat, 21, 20, "Guard changes at nine", {
+        reply_to_message: { message_id: 20, forum_topic_created: { name: "Gate" } },
+      }),
+    );
+    await hook(inTopic(chat, 22, 10, "Noted", { reply_to_message: { message_id: 11 } }));
+
+    const topics = await topicsOf(me.cookie, group.id);
+    expect(topics.map((t) => [t.name, t.messages, t.closed])).toEqual([
+      ["Water tank", 2, false],
+      ["Gate", 1, false],
+    ]);
+    const tank = topics[0]!;
+    const all = await messagesOf(me.cookie, group.id);
+    expect(all.map((m) => [m.text, m.topic_id])).toEqual([
+      ["Cleaning is on Sunday", tank.id],
+      ["Lift is working again", null],
+      ["Guard changes at nine", topics[1]!.id],
+      ["Noted", tank.id],
+    ]);
+    // "Replying" to the notice that made the topic is only where the message is.
+    expect(all[0]!.reply_to).toBeNull();
+    expect(all[3]!.reply_to).toBe(all[0]!.id);
+    expect((await messagesOf(me.cookie, group.id, `?topic_id=${tank.id}`)).map((m) => m.text)).toEqual([
+      "Cleaning is on Sunday",
+      "Noted",
+    ]);
+    expect((await messagesOf(me.cookie, group.id, "?topic_id=general")).map((m) => m.text)).toEqual([
+      "Lift is working again",
+    ]);
+    // Paging stays inside the topic.
+    const newer = await messagesOf(me.cookie, group.id, `?topic_id=${tank.id}&after=${all[0]!.id}`);
+    expect(newer.map((m) => m.text)).toEqual(["Noted"]);
+    expect((await read(me.cookie, group.id, "?topic_id=01JNOSUCHTOPIC0000000000000")).status).toBe(404);
+    const { groups } = await json<{ groups: { id: string; topics: boolean }[] }>(
+      await call("/api/telegram/groups", { cookie: me.cookie }),
+    );
+    expect(groups.find((g) => g.id === group.id)?.topics).toBe(true);
+  });
+
+  it("follows a topic renamed, closed and opened again, in any order and twice", async () => {
+    const me = await signUp("Test Tele Topic News");
+    const { chat, group } = await link(me, forum("Test Topic News"));
+    // The rename arrives before the notice that the topic was made (and that one twice).
+    await hook(topicNotice(chat, 31, 30, { forum_topic_edited: { name: "Parking, new" } }));
+    await hook(topicNotice(chat, 30, 30, { forum_topic_created: { name: "Parking" } }));
+    await hook(topicNotice(chat, 30, 30, { forum_topic_created: { name: "Parking" } }));
+    let topics = await topicsOf(me.cookie, group.id);
+    expect(topics).toHaveLength(1);
+    // The made-with name is news too, so the later of the two deliveries stands; a message's
+    // own copy of that name never replaces one already known.
+    await hook(topicNotice(chat, 32, 30, { forum_topic_edited: { name: "Parking, new" } }));
+    await hook(
+      inTopic(chat, 33, 30, "Slot 12 is free", {
+        reply_to_message: { message_id: 30, forum_topic_created: { name: "Parking" } },
+      }),
+    );
+    topics = await topicsOf(me.cookie, group.id);
+    expect(topics[0]!.name).toBe("Parking, new");
+    await hook(topicNotice(chat, 34, 30, { forum_topic_closed: {} }));
+    const post = (key: string) =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "Slot 14 too", topic_id: topics[0]!.id },
+        idempotencyKey: key,
+      });
+    const before = fakeSent.length;
+    expect((await post("tele-topic-closed-1")).status).toBe(409);
+    expect(fakeSent).toHaveLength(before);
+    await hook(topicNotice(chat, 35, 30, { forum_topic_reopened: {} }));
+    expect((await post("tele-topic-closed-2")).status).toBe(201);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: 30, text: "Slot 14 too" });
+  });
+
+  it("makes a topic once per key, and posts and replies inside it", async () => {
+    const me = await signUp("Test Tele Topic Make");
+    const { chat, group } = await link(me, forum("Test Topic Make"));
+    const make = (name: string, key: string) =>
+      call(`/api/telegram/groups/${group.id}/topics`, {
+        cookie: me.cookie,
+        body: { name },
+        idempotencyKey: key,
+      });
+    const before = fakeTopics.length;
+    const made = await make("Garden day", "tele-topic-make-1");
+    expect(made.status).toBe(201);
+    const { topic } = await json<{ topic: Topic }>(made);
+    expect(topic).toMatchObject({ name: "Garden day", closed: false, messages: 0 });
+    // The same request again is answered, not made again.
+    expect((await json<{ topic: Topic }>(await make("Garden day", "tele-topic-make-1"))).topic.id).toBe(
+      topic.id,
+    );
+    expect(fakeTopics.slice(before)).toHaveLength(1);
+    const tg = fakeTopics.at(-1)!.topic;
+    // Telegram's own notice of it, arriving after (and twice), is the same topic.
+    await hook(topicNotice(chat, tg, tg, { forum_topic_created: { name: "Garden day" } }));
+    await hook(topicNotice(chat, tg, tg, { forum_topic_created: { name: "Garden day" } }));
+    expect((await topicsOf(me.cookie, group.id)).map((t) => t.id)).toEqual([topic.id]);
+    // The same name again, as a new request: refused, with the topic that has it.
+    const again = await make("garden day", "tele-topic-make-2");
+    expect(again.status).toBe(409);
+    expect(await json(again)).toMatchObject({
+      error: { details: { reason: "name_taken", topic_id: topic.id } },
+    });
+    expect(fakeTopics.slice(before)).toHaveLength(1);
+
+    const posted = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Bring gloves", topic_id: topic.id },
+      idempotencyKey: "tele-topic-post-1",
+    });
+    expect(posted.status).toBe(201);
+    const { message } = await json<{ message: Msg }>(posted);
+    expect(message.topic_id).toBe(topic.id);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: tg, text: "Bring gloves" });
+    // A reply goes where the message replied to is, with no topic named.
+    await hook(inTopic(chat, 41, tg, "What time?", { reply_to_message: { message_id: tg } }));
+    const asked = (await messagesOf(me.cookie, group.id, `?topic_id=${topic.id}`)).find(
+      (m) => m.text === "What time?",
+    )!;
+    const reply = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Ten o'clock", reply_to: asked.id },
+      idempotencyKey: "tele-topic-post-2",
+    });
+    expect((await json<{ message: Msg }>(reply)).message.topic_id).toBe(topic.id);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: tg, replyTo: 41 });
+    // A reply named for another topic is refused, and nothing is posted.
+    await hook(said(chat, 42, "Outside every topic"));
+    const outside = (await messagesOf(me.cookie, group.id, "?topic_id=general")).find(
+      (m) => m.text === "Outside every topic",
+    )!;
+    const sentBefore = fakeSent.length;
+    const wrong = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Lost", reply_to: outside.id, topic_id: topic.id },
+      idempotencyKey: "tele-topic-post-3",
+    });
+    expect(wrong.status).toBe(409);
+    expect(fakeSent).toHaveLength(sentBefore);
+  });
+
+  it("says why a topic could not be made, and never makes one twice for a lost answer", async () => {
+    const me = await signUp("Test Tele Topic Fail");
+    const { group } = await link(me, newChat("Test Topic Fail"));
+    const make = (key: string) =>
+      call(`/api/telegram/groups/${group.id}/topics`, {
+        cookie: me.cookie,
+        body: { name: "Stairs" },
+        idempotencyKey: key,
+      });
+    // Telegram says no (topics are off, or the bot may not manage them): said plainly, and
+    // the same request can be tried again once that is put right.
+    fakeNext.refused = true;
+    const refused = await make("tele-topic-fail-1");
+    expect(refused.status).toBe(409);
+    expect(await json(refused)).toMatchObject({ error: { details: { reason: "topics_unavailable" } } });
+    expect((await make("tele-topic-fail-1")).status).toBe(201);
+    // Telegram's answer never arrives: it may have been made, so the key is never used again.
+    const other = await signUp("Test Tele Topic Lost");
+    const theirs = await link(other, newChat("Test Topic Lost"));
+    const lost = () =>
+      call(`/api/telegram/groups/${theirs.group.id}/topics`, {
+        cookie: other.cookie,
+        body: { name: "Roof" },
+        idempotencyKey: "tele-topic-lost-1",
+      });
+    const before = fakeTopics.length;
+    fakeNext.lost = true;
+    expect(await json(await lost())).toMatchObject({
+      error: { details: { reason: "send_outcome_unknown" } },
+    });
+    expect(await json(await lost())).toMatchObject({
+      error: { details: { reason: "send_outcome_unknown" } },
+    });
+    expect(fakeTopics.slice(before)).toHaveLength(1);
+  });
+
+  it("keeps topics to the people who linked the group, and lets them go with it", async () => {
+    const me = await signUp("Test Tele Topic Mine");
+    const them = await signUp("Test Tele Topic Theirs");
+    const { chat, group } = await link(me, forum("Test Topic Mine"));
+    await hook(topicNotice(chat, 50, 50, { forum_topic_created: { name: "Post room" } }));
+    expect((await call(`/api/telegram/groups/${group.id}/topics`, { cookie: them.cookie })).status).toBe(404);
+    const before = fakeTopics.length;
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/topics`, {
+          cookie: them.cookie,
+          body: { name: "Mine now" },
+          idempotencyKey: "tele-topic-mine-1",
+        })
+      ).status,
+    ).toBe(404);
+    expect(fakeTopics).toHaveLength(before);
+    // Taken off and linked again: the topics kept for them went with the messages.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const again = await link(me, chat);
+    expect(await topicsOf(me.cookie, again.group.id)).toEqual([]);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
@@ -932,6 +1163,12 @@ describe("Telegram groups", () => {
     // A join notice or another service message has nothing to keep.
     expect(toIncoming({ message_id: 9, date: 1, chat, new_chat_members: [{}] })).toBeNull();
     expect(toIncoming({ message_id: 9, date: 1, chat, sticker: {} })?.kind).toBe("sticker");
+    // Outside a group with topics, Telegram's thread number on a reply is not a topic.
+    expect(toIncoming({ message_id: 9, date: 1, chat, text: "hi", message_thread_id: 4 })?.topic).toBeNull();
+    expect(toTopicEvent({ message_id: 9, date: 1, chat, text: "hi", message_thread_id: 4 })).toBeNull();
+    expect(
+      toTopicEvent({ message_id: 9, date: 1, chat, message_thread_id: 4, forum_topic_closed: {} }),
+    ).toEqual({ type: "topic", topic: 4, closed: true });
   });
 
   it("offers its tools to outside assistants, and asks before taking a group off", () => {
@@ -941,6 +1178,8 @@ describe("Telegram groups", () => {
       "telegram_groups",
       "telegram_read",
       "telegram_send",
+      "telegram_topics",
+      "telegram_topic_create",
       "telegram_unlink",
     ]);
     expect(tools.find((t) => t.name === "telegram_unlink")?.description).toContain("needs confirmation");

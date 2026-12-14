@@ -71,40 +71,72 @@ export const fakeNext: { lost: boolean; refused: boolean; hold: Promise<void> | 
 };
 
 let fakeMessageId = 900_000;
+let fakeTopicId = 700;
 /** What the fake "sent", newest last, so tests can look (words made up by the tests). */
-export const fakeSent: { chatId: string; text: string; replyTo: number | null }[] = [];
+export const fakeSent: { chatId: string; text: string; replyTo: number | null; topic: number | null }[] = [];
+/** The topics the fake "made", newest last. */
+export const fakeTopics: { chatId: string; name: string; topic: number }[] = [];
 
-/** Posts a message in a chat; returns Telegram's id for it and when it was sent. */
+/** TESTS ONLY: the stand-in's turn, with whatever the test asked to go wrong. */
+async function fakeCall<T>(record: () => void, answer: () => T): Promise<T> {
+  if (fakeNext.refused) {
+    fakeNext.refused = false;
+    throw new TelegramError(400, "refused");
+  }
+  record();
+  if (fakeNext.hold) {
+    const hold = fakeNext.hold;
+    fakeNext.hold = null;
+    await hold;
+  }
+  if (fakeNext.lost) {
+    fakeNext.lost = false;
+    throw new TelegramError(0, "unreachable");
+  }
+  return answer();
+}
+
+/** Posts a message in a chat (in one of its topics, when given); returns Telegram's id and time. */
 export async function sendMessage(
   env: TelegramClientEnv,
   chatId: string,
   text: string,
   replyTo: number | null = null,
+  topic: number | null = null,
 ): Promise<{ messageId: number; at: string }> {
-  if (isFake(env)) {
-    if (fakeNext.refused) {
-      fakeNext.refused = false;
-      throw new TelegramError(400, "refused");
-    }
-    fakeSent.push({ chatId, text, replyTo });
-    if (fakeNext.hold) {
-      const hold = fakeNext.hold;
-      fakeNext.hold = null;
-      await hold;
-    }
-    if (fakeNext.lost) {
-      fakeNext.lost = false;
-      throw new TelegramError(0, "unreachable");
-    }
-    return { messageId: ++fakeMessageId, at: new Date().toISOString() };
-  }
+  if (isFake(env))
+    return fakeCall(
+      () => fakeSent.push({ chatId, text, replyTo, topic }),
+      () => ({ messageId: ++fakeMessageId, at: new Date().toISOString() }),
+    );
   const sent = await post<{ message_id: number; date: number }>(env, "sendMessage", {
     chat_id: chatId,
     text,
     disable_web_page_preview: true,
+    ...(topic ? { message_thread_id: topic } : {}),
     ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
   });
   return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString() };
+}
+
+/**
+ * Makes a topic in a group that has topics turned on (the bot must be an admin there who may
+ * manage topics); returns Telegram's number for it.
+ */
+export async function createTopic(
+  env: TelegramClientEnv,
+  chatId: string,
+  name: string,
+): Promise<{ topic: number }> {
+  if (isFake(env)) {
+    const topic = ++fakeTopicId;
+    return fakeCall(
+      () => fakeTopics.push({ chatId, name, topic }),
+      () => ({ topic }),
+    );
+  }
+  const made = await post<{ message_thread_id: number }>(env, "createForumTopic", { chat_id: chatId, name });
+  return { topic: made.message_thread_id };
 }
 
 /** The bot's @name (for the "add the bot" instructions). */
