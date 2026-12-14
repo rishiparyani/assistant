@@ -2239,6 +2239,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       )
       .toArray()[0];
     if (!r || r.tg_id === null || this.runIsStale(r)) return null;
+    // The question as it now stands isn't on their screen yet: a line written meanwhile isn't its answer.
+    if (r.draw > 0) return null;
     // Only what was written after the question, where it was asked, and never the same line twice.
     if (m.tgId <= r.tg_id || m.tgId <= r.last_msg || (m.topic ?? null) !== r.topic) return null;
     const value = m.text.trim().slice(0, ANSWER_MAX);

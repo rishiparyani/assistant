@@ -504,6 +504,37 @@ describe("Guided forms in a Telegram group", () => {
     expect(shown(m).text).toContain("▸ Meal?");
   });
 
+  it("takes no typed line for a question that hasn't been shown yet", async () => {
+    const me = await signUp("Test Form Unseen");
+    const chat = newChat("Test Form Unseen");
+    const group = await link(me, chat);
+    const two = {
+      title: "Shopping",
+      steps: [
+        { label: "What", kind: "text" },
+        { label: "Where", kind: "text" },
+      ],
+    };
+    expect((await setForm(me.cookie, group.id, two)).status).toBe(200);
+    await say(chat, 11, ANU, "/dinner");
+    const m = fakeLastMessageId();
+    // Telegram is slow to show "Where?"; the person adds a line to what they just wrote.
+    let release = () => {};
+    fakeNext.editHold = new Promise<void>((r) => (release = r));
+    const first = say(chat, m + 101, ANU, "Rice");
+    for (let i = 0; i < 50 && fakeNext.editHold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.editHold).toBeNull();
+    await say(chat, m + 102, ANU, "and lentils");
+    release();
+    await first;
+    expect(shown(m).text).toContain("▸ Where?");
+    expect(shown(m).text).not.toContain("and lentils");
+    // Once it is shown, the next line answers it.
+    await say(chat, m + 103, ANU, "Test Market");
+    expect(shown(m).text).toContain("Is this right?");
+    expect(shown(m).text).toContain("Test Market");
+  });
+
   it("makes at most thirty a day in a group, however many runs have come and gone since", async () => {
     const me = await signUp("Test Form Many");
     const chat = newChat("Test Form Many");
