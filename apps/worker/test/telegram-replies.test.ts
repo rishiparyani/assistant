@@ -105,6 +105,25 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.at(-1)!.text).toBe(
       "Test answer to: Test Biju: @fake_test_bot when is the tank cleaning please? / Test Biju: and who is doing it?",
     );
+    // Posting it is kept in the log of what was done: by whom, how long, where; never a word of it.
+    const said = await runInDurableObject(stubOf(chat), (_o, state) =>
+      state.storage.sql
+        .exec<{
+          actor_user_id: string;
+          source: string;
+          after_json: string;
+        }>(`select actor_user_id, source, after_json from _audit where action = 'telegram.say'`)
+        .toArray(),
+    );
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({ actor_user_id: me.id, source: "system" });
+    expect(JSON.parse(said[0]!.after_json)).toEqual({
+      tg_id: fakeLastMessageId(),
+      chars: fakeSent.at(-1)!.text.length,
+      reply_to: 12,
+      topic: null,
+    });
+    expect(said[0]!.after_json).not.toContain("tank");
     // The answer reads back like any message, and nothing is left waiting.
     const page = await json<{ messages: { text: string; from_bot?: boolean }[] }>(
       await call(`/api/telegram/groups/${group.id}/messages`, { cookie: me.cookie }),

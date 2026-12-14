@@ -2206,16 +2206,30 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const sent = await sendMessage(this.env, chatId, text, replyTo, topic);
     if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || getMeta(this.sql, "chat_id") !== chatId)
       return;
+    const id = ulid();
+    const account = getMeta(this.sql, "reply_user") ?? user;
     this.sql.exec(
       `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic)
        values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
-      ulid(),
+      id,
       sent.messageId,
       sent.at,
       text.slice(0, TEXT_MAX),
       replyTo,
-      getMeta(this.sql, "reply_user") ?? user,
+      account,
       topic,
+    );
+    audit(
+      this.sql,
+      // The app posted it by itself, for the account answering is turned on by.
+      { userId: account, source: "system" },
+      {
+        action: "telegram.say",
+        entityType: "telegram_message",
+        entityId: id,
+        // Never the words: that a message was posted, how long, and where.
+        after: { tg_id: sent.messageId, chars: text.length, reply_to: replyTo, topic },
+      },
     );
   }
 
