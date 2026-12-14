@@ -274,9 +274,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   async movedTo(to: TelegramChat): Promise<boolean> {
     return this.ctx.storage.transactionSync(() => {
-      if (!this.owners().length) return false;
       const was = getMeta(this.sql, "chat_id");
-      if (was === to.id) return true;
+      // Already moved: a repeat goes on (someone may still be waiting to be brought over),
+      // even if everyone here has since taken the group off.
+      if (was === to.id && getMeta(this.sql, "moved_from") !== null) return true;
+      if (!this.owners().length) return false;
       this.sql.exec(`delete from messages`);
       if (was) setMeta(this.sql, "moved_from", was);
       this.setChat(to);

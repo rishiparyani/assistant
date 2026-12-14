@@ -723,6 +723,48 @@ describe("Telegram groups", () => {
     expect(await theirs()).toEqual([]);
   });
 
+  it("still brings someone over when the move is retried after the first person took the group off", async () => {
+    const first = await signUp("Test Tele Strand First");
+    const second = await signUp("Test Tele Strand Second");
+    const { chat, group } = await link(first, { ...newChat("Test Strand Move"), type: "group" });
+    const next = { ...chat, id: chat.id - 23_000_000, type: "supergroup" };
+    await link(second, next);
+    const real = (env as unknown as Env).TELEGRAM;
+    let failed = false;
+    // The group's own object can't be reached when the second person is being brought over.
+    const flaky = {
+      getByName: (name: string) => {
+        const stub = real.getByName(name);
+        if (name !== `tg:${chat.id}`) return stub;
+        return {
+          movedTo: (to: never) => stub.movedTo(to),
+          link: async (...args: [string, never, string?]) => {
+            if (!failed) {
+              failed = true;
+              throw new Error("the object was reset");
+            }
+            return stub.link(...args);
+          },
+        };
+      },
+    } as unknown as Env["TELEGRAM"];
+    const flakyEnv = { DB: db(), TELEGRAM: flaky };
+    const to = { id: String(next.id), title: chat.title, type: "supergroup" };
+    await expect(groupMoved(flakyEnv, String(chat.id), to)).rejects.toThrow();
+    const gone = await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: first.cookie });
+    expect(gone.status).toBe(200);
+    await groupMoved(flakyEnv, String(chat.id), to);
+    await hook(said(next, 1, "Still linked for the second person"));
+    const theirs = (
+      await json<{ groups: { id: string; title: string }[] }>(
+        await call("/api/telegram/groups", { cookie: second.cookie }),
+      )
+    ).groups.filter((g) => g.title === "Test Strand Move");
+    expect(theirs).toHaveLength(1);
+    const page = await json<{ messages: { text: string }[] }>(await read(second.cookie, theirs[0]!.id));
+    expect(page.messages.map((m) => m.text)).toEqual(["Still linked for the second person"]);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
