@@ -2304,8 +2304,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
           from_id: string;
           from_name: string;
         }>(
-          `select from_id, max(from_name) as from_name from messages
-           where from_id is not null and by_user_id is null group by from_id order by max(tg_id) desc limit 200`,
+          // The name on each person's newest message (SQLite takes the other columns from the
+          // row max() picked), not the name that sorts last: people change what they are called.
+          `select from_id, from_name, max(tg_id) as last from messages
+           where from_id is not null and by_user_id is null group by from_id order by last desc limit 200`,
         )
         .toArray())
         known.set(w.from_id, w.from_name);
@@ -3377,8 +3379,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         from_id: string;
         from_name: string;
       }>(
-        `select from_id, max(from_name) as from_name from messages where from_id is not null and by_user_id is null
-          group by from_id order by max(tg_id) desc limit ?`,
+        `select from_id, from_name, max(tg_id) as last from messages where from_id is not null and by_user_id is null
+          group by from_id order by last desc limit ?`,
         MENTIONS_MAX,
       )
       .toArray()

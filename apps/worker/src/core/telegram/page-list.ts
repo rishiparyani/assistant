@@ -160,9 +160,12 @@ function PageList(h) {
       var sub = field(box, "Line under it", r.sub, "f-sub");
       var tag = field(box, "Tag (the box at the right)", r.tag, "f-tag");
       tag.maxLength = 12;
-      var who = roles.map(function (role, k) {
-        var cur = (r.people || []).filter(function (p) { return p.role === role; })[0];
-        return { role: role, input: field(box, role, cur ? cur.name : "", "f-role" + k) };
+      // One box for each person in a role (two people may share one), so saving drops nobody.
+      var who = [];
+      roles.forEach(function (role, k) {
+        var cur = (r.people || []).filter(function (p) { return p.role === role; });
+        for (var j = 0; j < Math.max(1, cur.length); j++)
+          who.push({ role: role, input: field(box, role, cur[j] ? cur[j].name : "", "f-role" + k + (j ? "-" + j : "")) });
       });
       var note = field(box, "Note", r.note, "f-note");
       var link = field(box, "Link (https)", r.links && r.links[0] ? r.links[0].url : "", "f-link", "url");

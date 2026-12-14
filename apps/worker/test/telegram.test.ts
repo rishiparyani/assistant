@@ -2057,6 +2057,23 @@ describe("Telegram groups", () => {
     };
   };
 
+  it("knows a person in the group by the name on their newest message", async () => {
+    const me = await signUp("Test Tele Renamed");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 940, "Hello", { from: { id: 611, first_name: "Test Zoe" } }));
+    await hook(said(chat, 941, "Hello again", { from: { id: 611, first_name: "Test Amy" } }));
+    const guests = (people: string[], key: string) =>
+      call(`/api/telegram/groups/${group.id}/guests`, {
+        method: "PUT",
+        cookie: me.cookie,
+        body: { people },
+        idempotencyKey: key,
+      });
+    // The name they go by now is the one that works; the one they dropped fits nobody.
+    expect((await guests(["Test Zoe"], "tele-renamed-0")).status).toBe(400);
+    expect(await json(await guests(["Test Amy"], "tele-renamed-1"))).toMatchObject({ guests: ["Test Amy"] });
+  });
+
   it("lets everyone in the group but its guests change a page's list, keeps who changed what, and undoes", async () => {
     const me = await signUp("Test Tele List");
     const { chat, group } = await link(me);

@@ -474,3 +474,55 @@ test("a part of a list row keeps its note and link when it is given another name
   ]);
   await expectNoSideways(page);
 });
+
+test("two people with the same part on a list row are both still there after the row is saved", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows: Record<string, unknown>[] = [
+    {
+      id: "a",
+      title: "Test washing up",
+      people: [
+        { role: "Helper", name: "Test Anu" },
+        { role: "Helper", name: "Test Biju" },
+        { role: "Cook", name: "Test Cy" },
+      ],
+    },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "jobs", heading: "Jobs", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  await page.route("**/api/telegram/app/edit", (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { row: Record<string, unknown> } };
+    rows = [edit.row];
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => (rows[0]!.people as unknown[]).length).toBe(3);
+  expect(rows[0]!.people).toEqual([
+    { role: "Helper", name: "Test Anu" },
+    { role: "Helper", name: "Test Biju" },
+    { role: "Cook", name: "Test Cy" },
+  ]);
+  // The second helper has a box of their own, and can be changed.
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByLabel("Helper", { exact: true }).nth(1).fill("Test Dev");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => (rows[0]!.people as { name: string }[])[1]!.name).toBe("Test Dev");
+  await expectNoSideways(page);
+});
