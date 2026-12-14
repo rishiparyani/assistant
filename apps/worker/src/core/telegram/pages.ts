@@ -55,10 +55,17 @@ export const ListRowSchema = z.union([
         .optional(),
       parts: z
         .array(
+          // A part's title is one line and its tag has no bar: the page's form shows the parts
+          // as lines of "Title | Tag", and what it shows has to come back as it was.
           z.object({
-            title: Short.min(1),
+            title: Short.min(1).regex(/^[^\r\n]*$/, "one line"),
             sub: Short.optional(),
-            tag: z.string().trim().max(12).optional(),
+            tag: z
+              .string()
+              .trim()
+              .max(12)
+              .regex(/^[^|\r\n]*$/, "no bar or new line")
+              .optional(),
             note: z.string().trim().max(200).optional(),
             url: Https.optional(),
           }),

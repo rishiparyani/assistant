@@ -20,6 +20,7 @@ import {
 } from "../src/core/telegram/client.ts";
 import { groupMoved, redeemCode, unlinkTelegramGroup } from "../src/core/telegram/service.ts";
 import { ensureTelegramWebhook, linkCommand, toIncoming, toTopicEvent } from "../src/core/telegram/routes.ts";
+import { ListRowSchema } from "../src/core/telegram/pages.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
 import { toolList } from "../src/core/mcp/server.ts";
 
@@ -2056,6 +2057,14 @@ describe("Telegram groups", () => {
       blocks: { key: string; rows: { id: string; tag?: string }[]; can_edit: boolean; undo: unknown }[];
     };
   };
+
+  it("takes a list part's title on one line and its tag without a bar", () => {
+    const row = (part: Record<string, unknown>) =>
+      ListRowSchema.safeParse({ id: "a", title: "Test snacks", parts: [part] }).success;
+    expect(row({ title: "Test bread | butter", tag: "5m" })).toBe(true);
+    expect(row({ title: "Test bread\nTest butter" })).toBe(false);
+    expect(row({ title: "Test bread", tag: "5|m" })).toBe(false);
+  });
 
   it("knows a person in the group by the name on their newest message", async () => {
     const me = await signUp("Test Tele Renamed");
