@@ -3,6 +3,7 @@
 // (TELEGRAM_FAKE); every name and message here is made up.
 import { describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
+import { runDurableObjectAlarm } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
   fakeEdits,
@@ -1210,8 +1211,10 @@ describe("Telegram groups", () => {
     who: { id: number; first_name: string },
     data: string,
     id?: string,
+    update_id?: number,
   ) =>
     hook({
+      ...(update_id ? { update_id } : {}),
       callback_query: {
         id: id ?? `tap-${++tapSeq}`,
         from: who,
@@ -1442,6 +1445,57 @@ describe("Telegram groups", () => {
     await tap(chat, tg, ANU, "c:1", "tap-order-b");
     now = await lastFrom(me.cookie, group.id, "Picnic on Sunday?");
     expect(now.choices?.map((c) => c.people)).toEqual([[], []]);
+  });
+
+  it("counts two taps in Telegram's order when they arrive the other way round", async () => {
+    const me = await signUp("Test Tele Tap Swap");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Lunch at home?", buttons: [{ text: "Home" }, { text: "Away" }] },
+      idempotencyKey: "tele-tap-swap-1",
+    });
+    const tg = fakeLastMessageId();
+    // Anu tapped Home, then Away; Away reaches the app first.
+    await tap(chat, tg, ANU, "c:1", "tap-swap-away", 800_002);
+    await tap(chat, tg, ANU, "c:0", "tap-swap-home", 800_001);
+    let now = await lastFrom(me.cookie, group.id, "Lunch at home?");
+    expect(now.choices?.map((c) => c.people)).toEqual([[], ["Test Anu"]]);
+    // Biju tapped Home twice (picked, then taken back); the second reaches the app first.
+    await tap(chat, tg, BIJU, "c:0", "tap-swap-b2", 800_011);
+    await tap(chat, tg, BIJU, "c:0", "tap-swap-b1", 800_010);
+    now = await lastFrom(me.cookie, group.id, "Lunch at home?");
+    expect(now.choices?.map((c) => c.people)).toEqual([[], ["Test Anu"]]);
+    expect(fakeEdits.at(-1)?.keyboard[0]).toEqual([
+      { text: "Home", callback_data: "c:0" },
+      { text: "Away · 1", callback_data: "c:1" },
+    ]);
+  });
+
+  it("draws the counts again later when the drawing didn't reach Telegram", async () => {
+    const me = await signUp("Test Tele Redraw");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Water tank cleaning on Friday. OK?", buttons: [{ text: "OK" }] },
+      idempotencyKey: "tele-redraw-1",
+    });
+    const tg = fakeLastMessageId();
+    const edits = fakeEdits.length;
+    fakeNext.editDown = true;
+    expect((await tap(chat, tg, ANU, "c:0", "tap-redraw-1")).status).toBe(200);
+    expect(fakeNext.editDown).toBe(false);
+    expect(fakeEdits).toHaveLength(edits);
+    // The same tap delivered again doesn't draw; the object's own later look does.
+    await tap(chat, tg, ANU, "c:0", "tap-redraw-1");
+    expect(fakeEdits).toHaveLength(edits);
+    const stub = (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(fakeEdits).toHaveLength(edits + 1);
+    expect(fakeEdits.at(-1)).toMatchObject({ messageId: tg, keyboard: [[{ text: "OK · 1" }]] });
+    // Nothing is left waiting: a later look draws nothing more.
+    await runDurableObjectAlarm(stub);
+    expect(fakeEdits).toHaveLength(edits + 1);
   });
 
   it("goes by the latest vote when votes arrive out of order, and keeps one that comes early", async () => {

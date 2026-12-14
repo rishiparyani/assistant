@@ -64,7 +64,14 @@ async function post<T>(env: TelegramClientEnv, method: string, body: unknown): P
  * its answer never arrives. `refused`: Telegram says no and nothing is posted. `hold`: the send waits on this before it
  * finishes.
  */
-export const fakeNext: { lost: boolean; refused: boolean; hold: Promise<void> | null } = {
+export const fakeNext: {
+  lost: boolean;
+  refused: boolean;
+  hold: Promise<void> | null;
+  /** The next redraw of a message's buttons doesn't reach Telegram at all. */
+  editDown: boolean;
+} = {
+  editDown: false,
   lost: false,
   refused: false,
   hold: null,
@@ -177,19 +184,35 @@ export async function answerTap(env: TelegramClientEnv, id: string, text: string
   await post(env, "answerCallbackQuery", { callback_query_id: id, text }).catch(() => undefined);
 }
 
-/** Redraws the buttons under a message (their counts). Never throws: an unchanged one is refused. */
+/**
+ * Redraws the buttons under a message (their counts). Telegram saying no is the end of it
+ * (the buttons already read so, or the message is gone); not reaching Telegram, or Telegram
+ * being busy or broken, throws, so the caller tries again later.
+ */
 export async function editKeyboard(
   env: TelegramClientEnv,
   chatId: string,
   messageId: number,
   keyboard: Keyboard,
 ): Promise<void> {
-  if (isFake(env)) return void fakeEdits.push({ chatId, messageId, keyboard });
-  await post(env, "editMessageReplyMarkup", {
-    chat_id: chatId,
-    message_id: messageId,
-    reply_markup: { inline_keyboard: keyboard },
-  }).catch(() => undefined);
+  if (isFake(env)) {
+    if (fakeNext.editDown) {
+      fakeNext.editDown = false;
+      throw new TelegramError(0, "unreachable");
+    }
+    return void fakeEdits.push({ chatId, messageId, keyboard });
+  }
+  try {
+    await post(env, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: keyboard },
+    });
+  } catch (err) {
+    const again =
+      err instanceof TelegramError && (err.status === 0 || err.status === 429 || err.status >= 500);
+    if (again && err.kind !== "not_set_up") throw err;
+  }
 }
 
 /**

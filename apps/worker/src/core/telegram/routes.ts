@@ -10,7 +10,6 @@ import { resetting } from "../reset/service.ts";
 import {
   answerTap,
   botUsername,
-  editKeyboard,
   sendMessage,
   setWebhook,
   telegramConfigured,
@@ -183,11 +182,11 @@ async function tellGroup(env: Env, chat: TelegramChat): Promise<"told" | "nothin
 }
 
 /**
- * A tap on a choice: counted in the group's object, the person told, and the buttons redrawn
- * with the new counts. Two people tapping at once each redraw; the last look at the object
- * decides what is drawn, so a slower redraw never leaves an older count showing.
+ * A tap on a choice: counted in the group's object, the person told, and the buttons drawn
+ * again with the new counts (the object does the drawing, and keeps at it if Telegram can't
+ * be reached). `seq` is the number of Telegram's delivery: taps count in that order.
  */
-async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>): Promise<void> {
+async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, seq: number): Promise<void> {
   const m = tap.message;
   if (!m || !isGroup(m.chat) || typeof tap.data !== "string") return answerTap(env, tap.id, "");
   const group = telegramGroupOf(env, String(m.chat.id));
@@ -197,20 +196,14 @@ async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>): P
     { id: String(tap.from.id), name: personName(tap.from) || "Someone" },
     tap.data,
     tap.id,
+    seq,
   );
   await answerTap(env, tap.id, done.toast);
-  if (!done.changed) return;
-  let drawn = "";
-  for (let i = 0; i < 3; i++) {
-    const now = await group.keyboard(m.message_id);
-    if (!now || JSON.stringify(now.keyboard) === drawn) return;
-    await editKeyboard(env, now.chatId, m.message_id, now.keyboard);
-    drawn = JSON.stringify(now.keyboard);
-  }
+  if (done.changed) await group.redraw(m.message_id);
 }
 
 async function handle(env: Env, update: TgUpdate): Promise<void> {
-  if (update.callback_query) return tapped(env, update.callback_query);
+  if (update.callback_query) return tapped(env, update.callback_query, update.update_id);
   if (update.poll_answer) {
     const a = update.poll_answer;
     // A vote cast as a channel has no person to name.

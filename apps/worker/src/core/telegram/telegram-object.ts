@@ -19,7 +19,7 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError } from "../objects/errors.ts";
-import { TelegramError, createTopic, sendMessage, sendPoll, type Keyboard } from "./client.ts";
+import { TelegramError, createTopic, editKeyboard, sendMessage, sendPoll, type Keyboard } from "./client.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -117,6 +117,26 @@ const MIGRATIONS: Migrations = [
   alter table polls add column pointed integer not null default 1;
   create index polls_unpointed_idx on polls (tg_id) where pointed = 0;
   `,
+  // Two taps by one person can also arrive the wrong way round: each tap is kept (for a day)
+  // with the number of its delivery, and the person's choice is those taps played in that
+  // order on top of what stood before them (`base`). And a message whose buttons need
+  // drawing again says so, until Telegram has taken the drawing.
+  `
+  drop table taps;
+  create table taps (
+    tap_id text primary key,
+    tg_id integer not null,
+    from_id text not null,
+    choice integer not null,
+    seq integer not null,
+    at text not null
+  ) without rowid;
+  create index taps_at_idx on taps (at);
+  create index taps_person_idx on taps (tg_id, from_id, seq);
+  alter table answers add column base integer;
+  alter table messages add column redraw integer not null default 0;
+  create index messages_redraw_idx on messages (tg_id) where redraw > 0;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -124,6 +144,8 @@ export const KEEP_MESSAGES = 5000;
 const TEXT_MAX = 4096;
 /** How long a counted tap is remembered, so the same one delivered again changes nothing. */
 const TAP_MEMORY_MS = 24 * 60 * 60 * 1000;
+/** How many times a failed drawing of a message's buttons is tried again before it is left. */
+const REDRAW_TRIES = 8;
 /** Votes held for a poll whose group isn't known yet: at most this many people. */
 const HELD_VOTES = 500;
 type HeldVote = { name: string; options: number[]; seq: number };
@@ -617,7 +639,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       `delete from poll_votes where poll_id in (select poll_id from polls where tg_id <= ?)`,
       cut.tg_id,
     );
-    for (const table of ["messages", "answers", "polls"])
+    for (const table of ["messages", "answers", "taps", "polls"])
       this.sql.exec(`delete from ${table} where tg_id <= ?`, cut.tg_id);
   }
 
@@ -714,9 +736,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /** The buttons under a message as they should be drawn now; null when it has none. */
-  async keyboard(tgId: number): Promise<{ chatId: string; keyboard: Keyboard } | null> {
-    const home = this.home();
-    if (home) return home.stub.keyboard(tgId);
+  private keyboardNow(tgId: number): { chatId: string; keyboard: Keyboard } | null {
     const row = this.sql
       .exec<{ buttons: string | null }>(`select buttons from messages where tg_id = ?`, tgId)
       .toArray()[0];
@@ -727,10 +747,80 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * Draws the buttons under a message again if they are waiting for it (a tap changed the
+   * counts). Two people tapping at once each draw; the look at the counts after a drawing
+   * decides whether it was the last word, so a slower one never leaves an older count
+   * showing. A drawing that didn't reach Telegram stays waiting, and the alarm tries again.
+   */
+  async redraw(tgId: number): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.redraw(tgId);
+    const waiting = () =>
+      this.sql.exec<{ redraw: number }>(`select redraw from messages where tg_id = ?`, tgId).toArray()[0]
+        ?.redraw ?? 0;
+    try {
+      for (let i = 0; i < 3 && waiting() > 0; i++) {
+        const now = this.keyboardNow(tgId);
+        if (!now) return void this.sql.exec(`update messages set redraw = 0 where tg_id = ?`, tgId);
+        const drawn = JSON.stringify(now.keyboard);
+        await editKeyboard(this.env, now.chatId, tgId, now.keyboard);
+        const after = this.keyboardNow(tgId);
+        if (!after || JSON.stringify(after.keyboard) === drawn)
+          return void this.sql.exec(`update messages set redraw = 0 where tg_id = ?`, tgId);
+      }
+    } catch {
+      // Left after a number of tries: the next tap draws it anyway.
+      this.sql.exec(
+        `update messages set redraw = case when redraw >= ? then 0 else redraw + 1 end where tg_id = ?`,
+        REDRAW_TRIES,
+        tgId,
+      );
+    }
+    if (waiting() > 0) await this.ctx.storage.setAlarm(Date.now() + 30_000);
+  }
+
+  /** A person's choice under a message: their kept taps, played in Telegram's order. */
+  private played(tgId: number, fromId: string, base: number | null) {
+    let choice = base;
+    const noted = new Map<string, boolean>();
+    for (const t of this.sql
+      .exec<{
+        tap_id: string;
+        choice: number;
+      }>(`select tap_id, choice from taps where tg_id = ? and from_id = ? order by seq`, tgId, fromId)
+      .toArray()) {
+      choice = choice === t.choice ? null : t.choice;
+      noted.set(t.tap_id, choice !== null);
+    }
+    return { choice, noted };
+  }
+
+  /** Taps older than a day are let go; what they came to becomes what stood before the rest. */
+  private settleOldTaps() {
+    const cut = new Date(Date.now() - TAP_MEMORY_MS).toISOString();
+    for (const t of this.sql
+      .exec<{
+        tg_id: number;
+        from_id: string;
+        choice: number;
+      }>(`select tg_id, from_id, choice from taps where at < ? order by seq`, cut)
+      .toArray())
+      this.sql.exec(
+        `update answers set base = case when base is ? then null else ? end where tg_id = ? and from_id = ?`,
+        t.choice,
+        t.choice,
+        t.tg_id,
+        t.from_id,
+      );
+    this.sql.exec(`delete from taps where at < ?`, cut);
+  }
+
+  /**
    * Someone in the group tapped a choice under one of the bot's messages. One choice per
    * person per message: another tap moves it, the same one again takes it back. Returns the
-   * few words they see. A repeat of the same delivery is told apart by Telegram's id for the
-   * tap, so it never undoes itself.
+   * few words they see. Telegram can deliver a tap twice, and two taps the wrong way round:
+   * each is counted once (by Telegram's id for it), in Telegram's order (`seq`, the number
+   * of the delivery), whenever it arrives.
    */
   async tap(
     chat: TelegramChat,
@@ -738,12 +828,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     from: { id: string; name: string },
     data: string,
     tapId: string,
+    seq: number,
   ): Promise<{ toast: string; changed: boolean }> {
     const home = this.home();
-    if (home) return home.stub.tap(chat, tgId, from, data, tapId);
+    if (home) return home.stub.tap(chat, tgId, from, data, tapId, seq);
     const gone = { toast: "These buttons are no longer in use.", changed: false };
     if (!this.owners().length || getMeta(this.sql, "moved_from") === chat.id) return gone;
-    return this.ctx.storage.transactionSync(() => {
+    const done = this.ctx.storage.transactionSync(() => {
       const row = this.sql
         .exec<{ buttons: string | null }>(`select buttons from messages where tg_id = ?`, tgId)
         .toArray()[0];
@@ -751,23 +842,31 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const buttons = row?.buttons ? (JSON.parse(row.buttons) as ButtonInput[]) : [];
       const button = index === undefined ? undefined : buttons[Number(index)];
       if (!button || button.url) return gone;
-      const choice = Number(index);
       const words = (noted: boolean) =>
         (noted ? `Noted: ${button.text}` : `Taken back: ${button.text}`).slice(0, 190);
-      // The same tap delivered again, however many taps came since: already counted.
-      const seen = this.sql
-        .exec<{ noted: number }>(`select noted from taps where tap_id = ?`, tapId)
-        .toArray()[0];
-      if (seen) return { toast: words(seen.noted === 1), changed: false };
+      this.settleOldTaps();
       const had = this.sql
         .exec<{
           choice: number | null;
-        }>(`select choice from answers where tg_id = ? and from_id = ?`, tgId, from.id)
+          base: number | null;
+        }>(`select choice, base from answers where tg_id = ? and from_id = ?`, tgId, from.id)
         .toArray()[0];
-      const now = had?.choice === choice ? null : choice;
+      const base = had?.base ?? null;
+      // The same tap delivered again, however many taps came since: already counted.
+      const before = this.played(tgId, from.id, base);
+      if (before.noted.has(tapId)) return { toast: words(before.noted.get(tapId)!), changed: false };
       const at = nowIso();
-      this.sql.exec(`delete from taps where at < ?`, new Date(Date.now() - TAP_MEMORY_MS).toISOString());
-      this.sql.exec(`insert into taps (tap_id, noted, at) values (?, ?, ?)`, tapId, now === null ? 0 : 1, at);
+      this.sql.exec(
+        `insert into taps (tap_id, tg_id, from_id, choice, seq, at) values (?, ?, ?, ?, ?, ?)
+         on conflict (tap_id) do nothing`,
+        tapId,
+        tgId,
+        from.id,
+        Number(index),
+        seq,
+        at,
+      );
+      const now = this.played(tgId, from.id, base);
       this.sql.exec(
         `insert into answers (tg_id, from_id, from_name, choice, tap_id, at) values (?, ?, ?, ?, ?, ?)
          on conflict (tg_id, from_id) do update set
@@ -775,12 +874,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
         tgId,
         from.id,
         from.name.slice(0, 200),
-        now,
+        now.choice,
         tapId,
         at,
       );
-      return { toast: words(now !== null), changed: true };
+      const changed = now.choice !== (had?.choice ?? null);
+      if (changed) this.sql.exec(`update messages set redraw = max(redraw, 1) where tg_id = ?`, tgId);
+      return { toast: words(now.noted.get(tapId) ?? false), changed };
     });
+    // Should the drawing that follows never be asked for, the alarm does it.
+    if (done.changed && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 20_000);
+    return done;
   }
 
   /**
@@ -886,6 +991,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     await this.pointPolls();
+    for (const { tg_id } of this.sql
+      .exec<{ tg_id: number }>(`select tg_id from messages where redraw > 0 order by tg_id limit 20`)
+      .toArray())
+      await this.redraw(tg_id);
   }
 
   /** The topic with this id; 404 when there is none. */
