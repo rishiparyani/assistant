@@ -1,5 +1,6 @@
 // A page opened inside Telegram: two things ticked quickly stay ticked, even when the answers
 // come back the wrong way round and the first to arrive does not hold the other tick yet.
+// And a tick made without a connection is taken back, so the next tap asks for it again.
 // Telegram's own script and the page's answers are stood in for here, with made-up data.
 import { expect, test } from "@playwright/test";
 import { expectNoSideways } from "./helpers";
@@ -77,4 +78,43 @@ test("two quick ticks stay ticked when their answers come back the wrong way rou
   await expect(bread).toHaveAttribute("aria-pressed", "false");
   await expectNoSideways(page);
   expect(errors).toEqual([]);
+});
+
+test("a tick that didn't save is taken back, and the next tap asks for it again", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let down = false;
+  let done = false;
+  const answer = () => pageOf([{ text: "Test bread", done, by: done ? "Test Ada" : null }]);
+  await page.route("**/api/telegram/app/page", (route) =>
+    down ? route.abort("internetdisconnected") : route.fulfill({ json: answer() }),
+  );
+  const asked: boolean[] = [];
+  await page.route("**/api/telegram/app/mark", (route) => {
+    if (down) return route.abort("internetdisconnected");
+    done = (route.request().postDataJSON() as { on: boolean }).on;
+    asked.push(done);
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  const bread = page.getByRole("button", { name: /Test bread/ });
+  await expect(bread).toHaveAttribute("aria-pressed", "false");
+  down = true;
+  await bread.click();
+  await expect(page.getByRole("status")).toContainText("didn't save");
+  await expect(bread).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("1 of 1 to go")).toBeVisible();
+
+  // Back on a connection: the same tap ticks it, rather than sending an untick.
+  down = false;
+  await bread.click();
+  await expect(page.getByText("All done")).toBeVisible();
+  await expect(bread).toHaveAttribute("aria-pressed", "true");
+  expect(asked).toEqual([true]);
+  await expectNoSideways(page);
 });

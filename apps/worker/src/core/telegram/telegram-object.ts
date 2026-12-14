@@ -2043,6 +2043,36 @@ export class TelegramGroupObject extends DurableObject<Env> {
             m.block,
             m.item,
           );
+      // A block that now takes one pick each: of several picks a person had there, their
+      // newest stays. Their changes there count as one thing from now on, so the newest
+      // number their phone gave any of them is the one a late change is held against.
+      for (const b of input.body.blocks ?? []) {
+        if (b.type !== "choices" || b.multiple) continue;
+        const block = blockKey(b);
+        this.sql.exec(
+          `update page_marks set "on" = 0
+           where page_id = ?1 and block = ?2 and "on" = 1 and exists (
+             select 1 from page_marks n
+             where n.page_id = ?1 and n.block = ?2 and n.who = page_marks.who and n."on" = 1
+               and (n.seq > page_marks.seq or (n.seq = page_marks.seq and n.item > page_marks.item)))`,
+          input.pageId,
+          block,
+        );
+        this.sql.exec(
+          `insert into page_mark_seen (page_id, block, item, who, seq)
+           select page_id, block, '', who, max(seq) from page_mark_seen
+           where page_id = ?1 and block = ?2 and item <> '' group by who
+           on conflict (page_id, block, item, who) do update set
+             seq = max(seq, excluded.seq)`,
+          input.pageId,
+          block,
+        );
+        this.sql.exec(
+          `delete from page_mark_seen where page_id = ? and block = ? and item <> ''`,
+          input.pageId,
+          block,
+        );
+      }
       return {
         page: this.pageView(
           { id: input.pageId, title: input.title, topic: row.topic, updated_at: now },

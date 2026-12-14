@@ -1969,6 +1969,53 @@ describe("Telegram groups", () => {
     expect(kept).toBe(0);
   });
 
+  it("keeps a person's newest pick when a block on a page starts taking one pick each", async () => {
+    const me = await signUp("Test Tele Blocks One");
+    const { chat, group } = await link(me);
+    const days = (multiple: boolean) => ({
+      type: "choices",
+      id: "days",
+      heading: "Which days suit?",
+      options: ["Fri", "Sat", "Sun"],
+      multiple,
+    });
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-one-1", { sections: undefined, blocks: [days(true)] }),
+    );
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const as = (who: { id: number }, name: string) => initData(who.id, param, { name });
+    const mark = async (init: string, item: string, on: boolean, seq: number) =>
+      call(`${APP}/mark`, { body: { init_data: init, block: "days", item, on, seq } });
+    const picks = (seen: Seen) =>
+      Object.fromEntries(seen.page.blocks[0]!.options!.map((o) => [o.text, o.people]));
+    await mark(await as(ANU, "Test Anu"), "Sat", true, 201);
+    await mark(await as(ANU, "Test Anu"), "Fri", true, 205);
+    await mark(await as(ANU, "Test Anu"), "Sun", true, 203);
+    await mark(await as(BIJU, "Test Biju"), "Sat", true, 202);
+
+    const changed = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { title: page.title, blocks: [days(false)] },
+      idempotencyKey: "tele-one-2",
+    });
+    expect(changed.status).toBe(200);
+    const after = await json<Seen>(await open(await as(ANU, "Test Anu")));
+    expect(picks(after)).toEqual({ Fri: ["Test Anu"], Sat: ["Test Biju"], Sun: [] });
+    expect(after.page.blocks[0]!.options!.map((o) => o.mine)).toEqual([true, false, false]);
+    // An older change of theirs arriving late changes nothing; a newer one moves the pick.
+    await mark(await as(ANU, "Test Anu"), "Sun", true, 204);
+    expect(picks(await json<Seen>(await open(await as(ANU, "Test Anu"))))).toEqual({
+      Fri: ["Test Anu"],
+      Sat: ["Test Biju"],
+      Sun: [],
+    });
+    const moved = await json<Seen>(await mark(await as(ANU, "Test Anu"), "Sun", true, 206));
+    expect(picks(moved)).toEqual({ Fri: [], Sat: ["Test Biju"], Sun: ["Test Anu"] });
+  });
+
   it("refuses a page with nothing on it, two blocks of one name, or a link that isn't https", async () => {
     const me = await signUp("Test Tele Blocks Bad");
     const { group } = await link(me);

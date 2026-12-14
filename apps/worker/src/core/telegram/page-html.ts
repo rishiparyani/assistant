@@ -210,8 +210,14 @@ const SCRIPT = `
   // Each change carries a number that only grows, so the app can tell an old one from a new
   // one. While changes are still on their way the page stays as the person left it: an answer
   // may not hold the others yet. Once the last one is back, its answer is drawn if nothing
-  // else was asked meanwhile; otherwise the page is fetched afresh, as it is after a failure.
-  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "";
+  // else was asked meanwhile; otherwise the page is fetched afresh. A change that didn't save
+  // is taken back at once: the page goes back to what the app last answered ("sure"), so a
+  // tap after that asks for the change again rather than undoing one that never happened.
+  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "", sure = "";
+  function answered(page) {
+    sure = JSON.stringify(page);
+    draw(page);
+  }
   function mark(block, item, on) {
     var mine = ++turn;
     seq = Math.max(seq + 1, Date.now());
@@ -228,9 +234,12 @@ const SCRIPT = `
       failed = "";
       mixed = false;
       if (bad === "gone") return note("This page isn't available. It may have been taken down, or it is for people in another group.");
-      if (bad) oops(bad);
+      if (bad) {
+        oops(bad);
+        if (sure) draw(JSON.parse(sure));
+      }
       if (bad || again) return load(true);
-      draw(r.body.page);
+      answered(r.body.page);
     }
     ask("/mark", { block: block, item: item, on: on, seq: seq }, 15000).then(
       function (r) { settle(r, ""); },
@@ -244,7 +253,7 @@ const SCRIPT = `
     ask("/page", {}, 15000).then(
       function (r) {
         if (mine !== turn || waiting) return;
-        if (r.status === 200 && r.body && r.body.page) return draw(r.body.page);
+        if (r.status === 200 && r.body && r.body.page) return answered(r.body.page);
         if (r.status === 404) return note("This page isn't available. It may have been taken down, or it is for people in another group.");
         if (!quiet || !shown) note("Couldn't load the page.", true);
       },
@@ -253,6 +262,8 @@ const SCRIPT = `
   }
   // Brought back after a while: what others marked meanwhile is fetched, and the countdown moves.
   document.addEventListener("visibilitychange", function () { if (!document.hidden && shown) load(true); });
+  // Back on a connection: the same.
+  window.addEventListener("online", function () { if (shown && !waiting) load(true); });
   clock = setInterval(function () {
     document.querySelectorAll("[data-at]").forEach(function (f) {
       var left = until(new Date(f.getAttribute("data-at")));
