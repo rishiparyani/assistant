@@ -546,3 +546,45 @@ test("two people with the same part on a list row are both still there after the
   expect(rows[0]!.note).toBe("Test soak the pans\nTest dry them\nTest put away");
   await expectNoSideways(page);
 });
+
+test("a list row's tag opened and left as it was changes nothing, and a new one is saved", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows: Record<string, unknown>[] = [
+    { id: "a", title: "Test washing up", tag: "A\nB", tag_mark: "Test late" },
+  ];
+  const sent: Record<string, unknown>[] = [];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "jobs", heading: "Jobs", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  await page.route("**/api/telegram/app/edit", (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { row: Record<string, unknown> } };
+    sent.push(edit.row);
+    rows = [edit.row];
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  // Opened and left: its lines and the word beside it are what they were, and nothing is sent.
+  await page.locator("button.tag").click();
+  await page.getByLabel("Tag", { exact: true }).press("Enter");
+  await expect(page.locator("button.tag")).toBeVisible();
+  await page.locator("button.tag").click();
+  await page.getByLabel("Tag", { exact: true }).fill("9m");
+  await page.getByLabel("Tag", { exact: true }).press("Enter");
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toEqual({ id: "a", title: "Test washing up", tag: "9m" });
+  await expectNoSideways(page);
+});

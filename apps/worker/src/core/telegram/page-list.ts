@@ -426,6 +426,8 @@ function PageList(h) {
           inp.type = "text";
           inp.maxLength = 12;
           inp.value = r.tag || "";
+          // What the box shows of the tag (a one-line box drops line breaks): left at that, nothing changed.
+          var shown = inp.value;
           inp.setAttribute("aria-label", "Tag");
           var done = false;
           var save = function (keep) {
@@ -433,7 +435,7 @@ function PageList(h) {
             done = true;
             var v = inp.value.trim();
             s.tag = null;
-            if (!keep || v === (r.tag || "")) return h.redraw();
+            if (!keep || inp.value === shown || v === (r.tag || "")) return h.redraw();
             var row = JSON.parse(JSON.stringify(r));
             if (v) row.tag = v; else delete row.tag;
             delete row.tag_mark;
