@@ -2387,11 +2387,23 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`update form_runs set draw = 0 where id = ? and rev = ?`, id, r.rev);
       }
     } catch {
-      this.sql.exec(
-        `update form_runs set draw = case when draw >= ? then 0 else draw + 1 end where id = ?`,
-        REDRAW_TRIES,
-        id,
-      );
+      const r = this.runRow(id);
+      if (r && r.draw >= REDRAW_TRIES && r.state === "open") {
+        // Given up on showing a question: the run ends there (and its message is tried a
+        // while longer, to say so). Left open, a line typed next would be kept as the answer
+        // to a question nobody saw.
+        const run = this.runOf(r);
+        this.moveRun(id, {
+          state: "failed",
+          awaiting: 0,
+          note: `Telegram couldn't be reached, so this stopped. Send /${run.command} again.`,
+        });
+      } else
+        this.sql.exec(
+          `update form_runs set draw = case when draw >= ? then 0 else draw + 1 end where id = ?`,
+          REDRAW_TRIES,
+          id,
+        );
     }
     if ((this.runRow(id)?.draw ?? 0) > 0) await this.ctx.storage.setAlarm(Date.now() + 30_000);
   }

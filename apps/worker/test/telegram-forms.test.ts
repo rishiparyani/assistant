@@ -535,6 +535,40 @@ describe("Guided forms in a Telegram group", () => {
     expect(shown(m).text).toContain("Test Market");
   });
 
+  it("stops a run whose next question could never be shown, rather than take answers to it", async () => {
+    const me = await signUp("Test Form Unreached");
+    const chat = newChat("Test Form Unreached");
+    const group = await link(me, chat);
+    const two = {
+      title: "Shopping",
+      steps: [
+        { label: "What", kind: "text" },
+        { label: "Where", kind: "text" },
+      ],
+    };
+    expect((await setForm(me.cookie, group.id, two)).status).toBe(200);
+    await say(chat, 11, ANU, "/dinner");
+    const m = fakeLastMessageId();
+    const stub = stubOf(chat);
+    // Telegram takes no drawing, for as long as the object keeps trying to show "Where?".
+    fakeNext.editDown = 8;
+    await say(chat, m + 101, ANU, "Rice");
+    for (let i = 0; i < 7; i++) await runDurableObjectAlarm(stub);
+    expect(fakeNext.editDown).toBe(0);
+    expect(shown(m).text).toContain("▸ What?");
+    // "What?" is still what they see: a line typed now is not the answer to "Where?".
+    await say(chat, m + 102, ANU, "and lentils");
+    const [entry] = await entriesOf(me.cookie, group.id);
+    expect(entry).toMatchObject({ status: "failed" });
+    expect(JSON.stringify(entry)).not.toContain("and lentils");
+    // Telegram is back: the message says it stopped, and no longer asks anything.
+    await runDurableObjectAlarm(stub);
+    expect(shown(m).text).toContain("Send /dinner again");
+    expect(shown(m).text).not.toContain("and lentils");
+    expect(shown(m).keyboard).toEqual([]);
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+  });
+
   it("makes at most thirty a day in a group, however many runs have come and gone since", async () => {
     const me = await signUp("Test Form Many");
     const chat = newChat("Test Form Many");
