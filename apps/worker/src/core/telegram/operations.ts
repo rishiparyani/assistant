@@ -8,6 +8,10 @@ import {
   telegramTopics,
   linkCode,
   pollTelegramGroup,
+  postTelegramPage,
+  removeTelegramPage,
+  telegramPages,
+  updateTelegramPage,
   myTelegramGroups,
   readTelegramGroup,
   sendToTelegramGroup,
@@ -16,6 +20,18 @@ import {
 
 const Id = z.string().trim().min(1).max(40);
 const GroupRef = z.object({ group_id: Id });
+
+/** What a page says: sections of plain lines (no formatting; the page draws them). */
+const Sections = z
+  .array(
+    z.object({
+      heading: z.string().trim().max(80).nullish(),
+      items: z.array(z.string().trim().min(1).max(300)).min(1).max(60),
+    }),
+  )
+  .min(1)
+  .max(20);
+const PageTitle = z.string().trim().min(1).max(100);
 
 /** A button under a message: a link when it has a `url`, otherwise a choice people tap. */
 const Button = z.object({
@@ -29,6 +45,9 @@ const Button = z.object({
     })
     .nullish(),
 });
+
+const cleanSections = (sections: z.infer<typeof Sections>) =>
+  sections.map((s) => (s.heading ? { heading: s.heading, items: s.items } : { items: s.items }));
 
 export const telegramOperations = [
   defineOperation({
@@ -101,6 +120,53 @@ export const telegramOperations = [
       topic_id: Id.nullish(),
     }),
     handler: (ctx, i) => pollTelegramGroup(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_page_post",
+    tool: "telegram_page_post",
+    description:
+      'Put up a page for a linked Telegram group and post it there: a message from the bot with an Open button that shows the page inside Telegram. The page is a title and sections, each a heading and plain lines (for example "Starts: 7 pm"). Everyone in the group can open and read it, and nobody outside the group can, so put in it only what the person asked to show the group. `text` is the message\'s words (the title if left out); `topic_id` posts it in that topic; `pin` asks Telegram to pin the post (the bot must be an admin who may pin; `pinned` says whether it did). Change what it says later with telegram_page_update: the same post and link then show the new words.',
+    kind: "write",
+    http: { method: "POST", path: "/telegram/groups/:group_id/pages", status: 201 },
+    input: GroupRef.extend({
+      title: PageTitle,
+      sections: Sections,
+      text: z.string().trim().min(1).max(1000).nullish(),
+      topic_id: Id.nullish(),
+      pin: z.boolean().default(false),
+    }),
+    handler: (ctx, i) => postTelegramPage(ctx, { ...i, sections: cleanSections(i.sections) }),
+  }),
+  defineOperation({
+    id: "core.telegram_page_update",
+    tool: "telegram_page_update",
+    description:
+      "Replace what a page in a linked Telegram group says (its whole title and sections). Its link and its post in the group stay; people who open it see the new words. Everyone in the group can read it.",
+    kind: "write",
+    http: { method: "PUT", path: "/telegram/groups/:group_id/pages/:page_id" },
+    input: GroupRef.extend({ page_id: Id, title: PageTitle, sections: Sections }),
+    handler: (ctx, i) => updateTelegramPage(ctx, { ...i, sections: cleanSections(i.sections) }),
+  }),
+  defineOperation({
+    id: "core.telegram_pages",
+    tool: "telegram_pages",
+    description:
+      "The pages put up for a linked Telegram group that are still there: each one's id, title, link and when it last changed.",
+    kind: "read",
+    http: { method: "GET", path: "/telegram/groups/:group_id/pages" },
+    input: GroupRef,
+    handler: (ctx, i) => telegramPages(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_page_remove",
+    tool: "telegram_page_remove",
+    description:
+      "Take a page in a linked Telegram group down: its link then says the page is no longer there. The bot's post in the group stays (people can delete it in Telegram).",
+    kind: "write",
+    confirm: true,
+    http: { method: "DELETE", path: "/telegram/groups/:group_id/pages/:page_id" },
+    input: GroupRef.extend({ page_id: Id }),
+    handler: (ctx, i) => removeTelegramPage(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_topics",

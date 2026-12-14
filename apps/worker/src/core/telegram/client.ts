@@ -243,10 +243,132 @@ export async function createTopic(
   return { topic: made.message_thread_id };
 }
 
+/** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
+export const fakeBot = { miniApp: true, admin: true };
+export const fakeMembers = new Set<string>();
+export const fakePins: { chatId: string; messageId: number }[] = [];
+
+/** The bot's @name, and whether its page inside Telegram (its "Mini App") is turned on in BotFather. */
+export async function botInfo(env: TelegramClientEnv): Promise<{ username: string; miniApp: boolean }> {
+  if (isFake(env)) return { username: "fake_test_bot", miniApp: fakeBot.miniApp };
+  const me = await post<{ username: string; has_main_web_app?: boolean }>(env, "getMe", {});
+  return { username: me.username, miniApp: me.has_main_web_app === true };
+}
+
+/**
+ * Whether the bot is an admin in the chat. Telegram only promises to say who is in a group
+ * to a bot that is an admin there, so pages (shown to the group's people only) need it.
+ */
+export async function botIsAdmin(env: TelegramClientEnv, chatId: string): Promise<boolean> {
+  if (isFake(env)) return fakeBot.admin;
+  const me = await post<{ id: number }>(env, "getMe", {});
+  try {
+    const m = await post<{ status: string }>(env, "getChatMember", { chat_id: chatId, user_id: me.id });
+    return m.status === "administrator" || m.status === "creator";
+  } catch (err) {
+    if (err instanceof TelegramError && (err.kind === "refused" || err.kind === "gone")) return false;
+    throw err;
+  }
+}
+
 /** The bot's @name (for the "add the bot" instructions). */
 export async function botUsername(env: TelegramClientEnv): Promise<string> {
-  if (isFake(env)) return "fake_test_bot";
-  return (await post<{ username: string }>(env, "getMe", {})).username;
+  return (await botInfo(env)).username;
+}
+
+/** Pins a message in its chat, quietly (the bot must be an admin who may pin). False when it couldn't. */
+export async function pinMessage(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageId: number,
+): Promise<boolean> {
+  if (isFake(env)) {
+    if (fakeNext.refused) return (fakeNext.refused = false);
+    fakePins.push({ chatId, messageId });
+    return true;
+  }
+  return post(env, "pinChatMessage", { chat_id: chatId, message_id: messageId, disable_notification: true })
+    .then(() => true)
+    .catch(() => false);
+}
+
+/**
+ * Whether this Telegram person is in the chat right now, by Telegram's word. A refusal (they
+ * were never there, or the bot can't see) is a no; no answer at all is an error, so a page is
+ * never shown or hidden on a guess.
+ */
+export async function isMember(env: TelegramClientEnv, chatId: string, userId: string): Promise<boolean> {
+  if (isFake(env)) return fakeMembers.has(`${chatId}:${userId}`);
+  try {
+    const m = await post<{ status: string; is_member?: boolean }>(env, "getChatMember", {
+      chat_id: chatId,
+      user_id: Number(userId),
+    });
+    return (
+      m.status === "creator" ||
+      m.status === "administrator" ||
+      m.status === "member" ||
+      (m.status === "restricted" && m.is_member === true)
+    );
+  } catch (err) {
+    if (err instanceof TelegramError && (err.kind === "refused" || err.kind === "gone")) return false;
+    throw err;
+  }
+}
+
+const hex = (buf: ArrayBuffer) =>
+  [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function hmac(key: ArrayBuffer | Uint8Array, text: string): Promise<ArrayBuffer> {
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return crypto.subtle.sign("HMAC", k, new TextEncoder().encode(text));
+}
+
+/** How Telegram signs what it hands a page it opens (its "init data"): the hash over the other fields. */
+export async function initDataHash(
+  env: TelegramClientEnv,
+  fields: [string, string][],
+): Promise<string | null> {
+  const token = tokenOf(env);
+  if (!token) return null;
+  const check = fields
+    .filter(([k]) => k !== "hash")
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  return hex(await hmac(await hmac(new TextEncoder().encode("WebAppData"), token), check));
+}
+
+/** A day: how long after Telegram signed it a page's init data is still taken. */
+const INIT_DATA_MAX_AGE_S = 24 * 3600;
+
+/**
+ * Who opened a page inside Telegram, and with what link, from the init data Telegram signed
+ * for them. Null for anything not signed by Telegram for this bot, or too old.
+ */
+export async function readInitData(
+  env: TelegramClientEnv,
+  raw: string,
+  now = Date.now(),
+): Promise<{ userId: string; startParam: string | null } | null> {
+  if (!raw || raw.length > 4096) return null;
+  const fields = [...new URLSearchParams(raw).entries()];
+  const get = (k: string) => fields.find(([key]) => key === k)?.[1] ?? null;
+  const given = get("hash");
+  const expected = await initDataHash(env, fields);
+  if (!given || !expected || given.length !== expected.length) return null;
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  if (diff !== 0) return null;
+  const at = Number(get("auth_date"));
+  const age = now / 1000 - at;
+  if (!Number.isFinite(at) || age > INIT_DATA_MAX_AGE_S || age < -300) return null;
+  try {
+    const user = JSON.parse(get("user") ?? "null") as { id?: number } | null;
+    if (!user || typeof user.id !== "number") return null;
+    return { userId: String(user.id), startParam: get("start_param") };
+  } catch {
+    return null;
+  }
 }
 
 /** Points the bot's updates at this Worker. Only what the connector uses is asked for. */

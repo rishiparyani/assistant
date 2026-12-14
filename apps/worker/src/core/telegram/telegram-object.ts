@@ -19,7 +19,18 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError } from "../objects/errors.ts";
-import { TelegramError, createTopic, editKeyboard, sendMessage, sendPoll, type Keyboard } from "./client.ts";
+import {
+  TelegramError,
+  botInfo,
+  botIsAdmin,
+  createTopic,
+  editKeyboard,
+  isMember,
+  pinMessage,
+  sendMessage,
+  sendPoll,
+  type Keyboard,
+} from "./client.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -137,6 +148,21 @@ const MIGRATIONS: Migrations = [
   alter table messages add column redraw integer not null default 0;
   create index messages_redraw_idx on messages (tg_id) where redraw > 0;
   `,
+  // Pages: something to read, opened inside Telegram by the people in the group.
+  `
+  create table pages (
+    id text primary key,
+    title text not null,
+    body text not null,
+    tg_id integer,
+    topic integer,
+    by_user_id text not null,
+    created_at text not null,
+    updated_at text not null,
+    deleted_at text
+  ) without rowid;
+  create index pages_live_idx on pages (id) where deleted_at is null;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -160,6 +186,39 @@ export interface TelegramChat {
 }
 
 const TOPIC_NAME_MAX = 128;
+
+/** Where the page that Telegram opens lives in this app (the address to give BotFather). */
+export const TELEGRAM_APP_PATH = "/api/telegram/app";
+
+/**
+ * What a page's link carries after "startapp=": the group's key and the page's id (Telegram
+ * allows letters, digits, "_" and "-"; a chat id's minus sign is written "n"). Neither is a
+ * secret: the page is shown only to people Telegram says are in the group.
+ */
+export const pageParam = (key: string, pageId: string) => `${key.replace("-", "n")}_${pageId}`;
+export function readPageParam(param: string | null): { key: string; pageId: string } | null {
+  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})$/.exec(param ?? "");
+  return m ? { key: `${m[1] ? "-" : ""}${m[2]}`, pageId: m[3]! } : null;
+}
+
+/** The start of every page link for a group; a page's id is added to it. */
+export const pageLinkBase = (bot: string, key: string) =>
+  `https://t.me/${bot}?startapp=${pageParam(key, "")}`;
+
+/** What a page says: a title and sections of plain lines. Words only, drawn by the page itself. */
+export interface PageBody {
+  sections: { heading?: string; items: string[] }[];
+}
+
+export interface TelegramPageView {
+  id: string;
+  title: string;
+  /** The link that opens it inside Telegram (for people in the group). */
+  link: string;
+  /** The topic its post is in; null outside topics. */
+  topic_id: string | null;
+  updated_at: string;
+}
 
 /** A button under a message: with a `url` it opens that link; without, it is a choice to tap. */
 export type ButtonInput = { text: string; url?: string };
@@ -563,6 +622,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (owners.length) {
         this.sql.exec(`delete from owners`);
         this.forgetMessages();
+        this.sql.exec(`delete from pages`);
         this.bumpLinkSeq();
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         setMeta(this.sql, "handover", JSON.stringify(owners));
@@ -1183,6 +1243,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     try {
       result = await o.call(chatId, prepared);
     } catch (err) {
+      // Refused before Telegram was asked to do anything: nothing was done, the key is free.
+      if (err instanceof ObjectError) {
+        if (key) this.sql.exec(`delete from sends where key = ? and state = 'sending'`, key);
+        throw err;
+      }
       const kind = err instanceof TelegramError ? err.kind : "unreachable";
       // No answer (a timeout, a dropped connection): Telegram may have done it. The key
       // stays taken, so the same request is never sent a second time.
@@ -1499,6 +1564,267 @@ export class TelegramGroupObject extends DurableObject<Env> {
     }
   }
 
+  private pageView(
+    r: { id: string; title: string; topic: number | null; updated_at: string },
+    linkBase: string,
+  ): TelegramPageView {
+    return {
+      id: r.id,
+      title: r.title,
+      link: `${linkBase}${r.id}`,
+      topic_id:
+        r.topic === null
+          ? null
+          : (this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, r.topic).toArray()[0]
+              ?.id ?? null),
+      updated_at: r.updated_at,
+    };
+  }
+
+  /** The start of this group's page links (the bot's name is noted when a page is posted). */
+  private linkBase(groupKey: string): string {
+    return pageLinkBase(getMeta(this.sql, "bot") ?? "", groupKey);
+  }
+
+  /** The pages posted in this group that are still up. */
+  async pages(userId: string, groupKey: string): Promise<{ pages: TelegramPageView[] }> {
+    this.need(userId);
+    const linkBase = this.linkBase(groupKey);
+    const rows = this.sql
+      .exec<{
+        id: string;
+        title: string;
+        topic: number | null;
+        updated_at: string;
+      }>(`select id, title, topic, updated_at from pages where deleted_at is null order by id`)
+      .toArray();
+    return { pages: rows.map((r) => this.pageView(r, linkBase)) };
+  }
+
+  /**
+   * Puts a page up and posts it in the group: a message with one button that opens the page
+   * inside Telegram. Once per key, like any post. Pinning is asked of Telegram after the post
+   * and may be refused (the bot must be an admin who may pin); the post stands either way.
+   */
+  async postPage(
+    actor: Actor,
+    input: { title: string; body: PageBody; text?: string; topic?: string; pin: boolean },
+    key: string | null,
+    /** The name this group's object goes by (the page's link carries it). */
+    groupKey: string,
+  ): Promise<{ page: TelegramPageView; message: TelegramMessageView; pinned: boolean }> {
+    const userId = actor.userId ?? "";
+    const text = input.text ?? input.title;
+    try {
+      return await this.outward({
+        userId,
+        key,
+        hash: await hashOf({
+          page: input.title,
+          body: input.body,
+          text,
+          topic: input.topic ?? null,
+          pin: input.pin,
+        }),
+        thing: "page",
+        done: "posted",
+        // The page's id is made before the post: the button under the post carries its link.
+        prepare: () => ({ pageId: ulid(), topicTg: this.openTopic(input.topic) }),
+        call: async (chatId, p) => {
+          // Asked of Telegram for each new post (a request already answered never gets here):
+          // the page can't open until the bot's page inside Telegram is turned on in
+          // BotFather, and a post whose button does nothing helps nobody.
+          const bot = await botInfo(this.env).catch(() => {
+            throw new ObjectError("conflict", "Telegram can't be reached right now. Nothing was posted.");
+          });
+          if (!bot.miniApp)
+            throw new ObjectError(
+              "conflict",
+              `The bot's page inside Telegram isn't turned on yet. In Telegram, open @BotFather: /mybots, choose @${bot.username}, Bot Settings, Configure Mini App, Enable Mini App, and give it this address: ${this.env.BASE_URL}${TELEGRAM_APP_PATH}`,
+              { reason: "mini_app_off" },
+            );
+          // Only the group's people may read a page, and Telegram only promises to say who
+          // they are to a bot that is an admin there.
+          const admin = await botIsAdmin(this.env, chatId).catch(() => {
+            throw new ObjectError("conflict", "Telegram can't be reached right now. Nothing was posted.");
+          });
+          if (!admin)
+            throw new ObjectError(
+              "conflict",
+              `The bot must be an admin in this group before a page can be posted: only then can it check that whoever opens the page is in the group. In the group's settings in Telegram, open Administrators and add @${bot.username}.`,
+              { reason: "bot_not_admin" },
+            );
+          const linkBase = pageLinkBase(bot.username, groupKey);
+          const button = { text: "Open", url: `${linkBase}${p.pageId}` };
+          const sent = await sendMessage(
+            this.env,
+            chatId,
+            text,
+            null,
+            p.topicTg,
+            keyboardOf([button], new Map()),
+          );
+          const pinned = input.pin ? await pinMessage(this.env, chatId, sent.messageId) : false;
+          return { ...sent, pinned, button, linkBase, bot: bot.username };
+        },
+        keep: (sent, p, sameChat) => {
+          const id = ulid();
+          const now = nowIso();
+          if (getMeta(this.sql, "bot") !== sent.bot) setMeta(this.sql, "bot", sent.bot);
+          this.sql.exec(
+            `insert into pages (id, title, body, tg_id, topic, by_user_id, created_at, updated_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?)`,
+            p.pageId,
+            input.title,
+            JSON.stringify(input.body),
+            sameChat ? sent.messageId : null,
+            p.topicTg,
+            userId,
+            now,
+            now,
+          );
+          if (sameChat) {
+            this.sql.exec(
+              `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
+               values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?)
+               on conflict (tg_id) do nothing`,
+              id,
+              sent.messageId,
+              sent.at,
+              text,
+              userId,
+              p.topicTg,
+              JSON.stringify([sent.button]),
+            );
+            this.prune();
+          }
+          audit(this.sql, actor, {
+            action: "telegram.page_post",
+            entityType: "telegram_page",
+            entityId: p.pageId,
+            // Never the words: only that a page went up, and its size.
+            after: { tg_id: sent.messageId, sections: input.body.sections.length, pinned: sent.pinned },
+          });
+          const page = this.pageView(
+            { id: p.pageId, title: input.title, topic: p.topicTg, updated_at: now },
+            sent.linkBase,
+          );
+          const message: TelegramMessageView = {
+            id,
+            at: sent.at,
+            from: "Bot",
+            from_bot: true,
+            kind: "text",
+            text,
+            reply_to: null,
+            edited: false,
+            topic_id: page.topic_id,
+            links: [sent.button],
+          };
+          return { page, message, pinned: sent.pinned };
+        },
+      });
+    } catch (err) {
+      if (err instanceof TelegramError)
+        throw new ObjectError("internal", "Telegram didn't take the post. Nothing was posted.");
+      throw err;
+    }
+  }
+
+  /** Replaces what a page says; its link and its post in the group stay as they are. */
+  async updatePage(
+    actor: Actor,
+    input: { pageId: string; title: string; body: PageBody },
+    key: string | null,
+    groupKey: string,
+  ): Promise<{ page: TelegramPageView }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ page_update: input }), () => {
+      this.need(userId);
+      const row = this.sql
+        .exec<{ topic: number | null }>(
+          `select topic from pages where id = ? and deleted_at is null`,
+          input.pageId,
+        )
+        .toArray()[0];
+      if (!row) throw new ObjectError("not_found", "No such page in this group");
+      const now = nowIso();
+      this.sql.exec(
+        `update pages set title = ?, body = ?, updated_at = ? where id = ?`,
+        input.title,
+        JSON.stringify(input.body),
+        now,
+        input.pageId,
+      );
+      audit(this.sql, actor, {
+        action: "telegram.page_update",
+        entityType: "telegram_page",
+        entityId: input.pageId,
+        after: { sections: input.body.sections.length },
+      });
+      return {
+        page: this.pageView(
+          { id: input.pageId, title: input.title, topic: row.topic, updated_at: now },
+          this.linkBase(groupKey),
+        ),
+      };
+    });
+  }
+
+  /** Takes a page down: its link then says it is no longer there. The post in the group stays. */
+  async removePage(actor: Actor, pageId: string, key: string | null): Promise<{ removed: true }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ page_remove: pageId }), () => {
+      this.need(userId);
+      const row = this.sql
+        .exec(`select 1 from pages where id = ? and deleted_at is null`, pageId)
+        .toArray()[0];
+      if (!row) throw new ObjectError("not_found", "No such page in this group");
+      this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
+      audit(this.sql, actor, {
+        action: "telegram.page_remove",
+        entityType: "telegram_page",
+        entityId: pageId,
+      });
+      return { removed: true as const };
+    });
+  }
+
+  /**
+   * A page as someone who opened it inside Telegram sees it. Authorization lives here
+   * (architecture rule 3): the page must be up, the group still linked, and Telegram must say
+   * this person is in the group right now. Anything else is null (the caller answers 404).
+   */
+  async viewPage(
+    pageId: string,
+    viewerTgId: string,
+  ): Promise<{ title: string; group: string; sections: PageBody["sections"]; updated_at: string } | null> {
+    const home = this.home();
+    if (home) return home.stub.viewPage(pageId, viewerTgId);
+    const read = () =>
+      this.owners().length
+        ? (this.sql
+            .exec<{
+              title: string;
+              body: string;
+              updated_at: string;
+            }>(`select title, body, updated_at from pages where id = ? and deleted_at is null`, pageId)
+            .toArray()[0] ?? null)
+        : null;
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!read() || !chatId || getMeta(this.sql, "left_at") !== null) return null;
+    if (!(await isMember(this.env, chatId, viewerTgId))) return null;
+    // Read again after waiting on Telegram: it may have been taken down meanwhile.
+    const page = read();
+    if (!page) return null;
+    return {
+      title: page.title,
+      group: getMeta(this.sql, "title") ?? "",
+      sections: (JSON.parse(page.body) as PageBody).sections,
+      updated_at: page.updated_at,
+    };
+  }
+
   /**
    * A person takes the group off their account. When nobody has it linked any more, the
    * kept messages go too (they were kept only for those people).
@@ -1515,6 +1841,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const last = this.owners().length === 0;
       if (last) {
         this.forgetMessages();
+        this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from sends`);
         // A send still waiting on Telegram finds this changed and keeps nothing.
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
