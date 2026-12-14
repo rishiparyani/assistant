@@ -4,7 +4,15 @@
 import { describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { call, json, signUp } from "./http.ts";
-import { fakeNext, fakeSent, fakeTopics, webhookSecret } from "../src/core/telegram/client.ts";
+import {
+  fakeEdits,
+  fakeLastMessageId,
+  fakeNext,
+  fakeSent,
+  fakeToasts,
+  fakeTopics,
+  webhookSecret,
+} from "../src/core/telegram/client.ts";
 import { groupMoved, redeemCode, unlinkTelegramGroup } from "../src/core/telegram/service.ts";
 import { ensureTelegramWebhook, linkCommand, toIncoming, toTopicEvent } from "../src/core/telegram/routes.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
@@ -1194,6 +1202,241 @@ describe("Telegram groups", () => {
     expect(await topicsOf(me.cookie, again.group.id)).toEqual([]);
   });
 
+  // Buttons under the bot's messages, and polls.
+  let tapSeq = 0;
+  const tap = (
+    chat: Chat,
+    messageId: number,
+    who: { id: number; first_name: string },
+    data: string,
+    id?: string,
+  ) =>
+    hook({
+      callback_query: {
+        id: id ?? `tap-${++tapSeq}`,
+        from: who,
+        message: { message_id: messageId, chat },
+        data,
+      },
+    });
+  const ANU = { id: 601, first_name: "Test Anu" };
+  const BIJU = { id: 602, first_name: "Test Biju" };
+  type WithButtons = Msg & {
+    links?: { text: string; url: string }[];
+    choices?: { text: string; people: string[] }[];
+    poll?: { question: string; multiple: boolean; options: { text: string; people: string[] }[] };
+  };
+  const lastFrom = async (cookie: string, groupId: string, text: string) =>
+    (await json<{ messages: WithButtons[] }>(await read(cookie, groupId))).messages.find(
+      (m) => m.text === text,
+    )!;
+
+  it("posts buttons: links open, choices are counted one per person and read back", async () => {
+    const me = await signUp("Test Tele Buttons");
+    const { chat, group } = await link(me);
+    const posted = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: {
+        text: "Water is off on Saturday morning. Are you home?",
+        buttons: [{ text: "Home" }, { text: "Away" }, { text: "Notice", url: "https://example.com/notice" }],
+      },
+      idempotencyKey: "tele-buttons-1",
+    });
+    expect(posted.status).toBe(201);
+    const sent = fakeSent.at(-1)!;
+    // The choices side by side, the link on its own row.
+    expect(sent.keyboard).toEqual([
+      [
+        { text: "Home", callback_data: "c:0" },
+        { text: "Away", callback_data: "c:1" },
+      ],
+      [{ text: "Notice", url: "https://example.com/notice" }],
+    ]);
+    const view = (await json<{ message: WithButtons }>(posted)).message;
+    expect(view.links).toEqual([{ text: "Notice", url: "https://example.com/notice" }]);
+    expect(view.choices).toEqual([
+      { text: "Home", people: [] },
+      { text: "Away", people: [] },
+    ]);
+    const tg = fakeLastMessageId();
+    const stored = await lastFrom(me.cookie, group.id, "Water is off on Saturday morning. Are you home?");
+    expect(stored.choices?.map((c) => c.people)).toEqual([[], []]);
+
+    await tap(chat, tg, ANU, "c:0");
+    await tap(chat, tg, BIJU, "c:1");
+    expect(fakeToasts.at(-1)?.text).toBe("Noted: Away");
+    // Changing one's mind moves the choice; it is never counted twice.
+    await tap(chat, tg, ANU, "c:1");
+    let now = await lastFrom(me.cookie, group.id, stored.text);
+    expect(now.choices).toEqual([
+      { text: "Home", people: [] },
+      { text: "Away", people: ["Test Biju", "Test Anu"] },
+    ]);
+    expect(fakeEdits.at(-1)?.keyboard[0]).toEqual([
+      { text: "Home", callback_data: "c:0" },
+      { text: "Away · 2", callback_data: "c:1" },
+    ]);
+    // The same one again takes it back.
+    await tap(chat, tg, ANU, "c:1");
+    expect(fakeToasts.at(-1)?.text).toBe("Taken back: Away");
+    now = await lastFrom(me.cookie, group.id, stored.text);
+    expect(now.choices?.[1]?.people).toEqual(["Test Biju"]);
+  });
+
+  it("counts a tap delivered twice once, and ignores taps that name nothing here", async () => {
+    const me = await signUp("Test Tele Taps");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: {
+        text: "Lift repair on Monday. OK?",
+        buttons: [{ text: "OK" }, { text: "Rules", url: "https://example.com/r" }],
+      },
+      idempotencyKey: "tele-taps-1",
+    });
+    const stored = await lastFrom(me.cookie, group.id, "Lift repair on Monday. OK?");
+    const tg = fakeLastMessageId();
+    // Telegram delivers the same tap again (its first call wasn't answered in time): still one.
+    await tap(chat, tg, ANU, "c:0", "tap-same-1");
+    await tap(chat, tg, ANU, "c:0", "tap-same-1");
+    expect((await lastFrom(me.cookie, group.id, stored.text)).choices).toEqual([
+      { text: "OK", people: ["Test Anu"] },
+    ]);
+    const edits = fakeEdits.length;
+    // A link is not a choice; nor is a number past the end, other words, or another message.
+    for (const data of ["c:1", "c:7", "x", "c:-1"]) await tap(chat, tg, BIJU, data);
+    await tap(chat, tg + 5000, BIJU, "c:0");
+    expect(fakeToasts.at(-1)?.text).toBe("These buttons are no longer in use.");
+    expect(fakeEdits).toHaveLength(edits);
+    expect((await lastFrom(me.cookie, group.id, stored.text)).choices?.[0]?.people).toEqual(["Test Anu"]);
+    // A group nobody linked: nothing is kept of a tap there.
+    expect((await tap(newChat("Test Not Linked"), tg, ANU, "c:0")).status).toBe(200);
+    // A link that isn't https is refused before anything is posted.
+    const before = fakeSent.length;
+    const bad = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "See this", buttons: [{ text: "Open", url: "javascript:alert(1)" }] },
+      idempotencyKey: "tele-taps-2",
+    });
+    expect(bad.status).toBe(400);
+    expect(fakeSent).toHaveLength(before);
+  });
+
+  it("forgets the choices when the group is taken off, and a late tap changes nothing", async () => {
+    const me = await signUp("Test Tele Taps Gone");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Gate code changes tonight. Seen?", buttons: [{ text: "Seen" }] },
+      idempotencyKey: "tele-taps-gone-1",
+    });
+    const tg = fakeLastMessageId();
+    await tap(chat, tg, ANU, "c:0");
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const edits = fakeEdits.length;
+    await tap(chat, tg, BIJU, "c:0");
+    expect(fakeToasts.at(-1)?.text).toBe("These buttons are no longer in use.");
+    expect(fakeEdits).toHaveLength(edits);
+    const again = await link(me, chat);
+    expect((await json<{ messages: Msg[] }>(await read(me.cookie, again.group.id))).messages).toEqual([]);
+    await tap(chat, tg, BIJU, "c:0");
+    expect(fakeToasts.at(-1)?.text).toBe("These buttons are no longer in use.");
+  });
+
+  it("posts a poll once per key and reads the votes back as they stand", async () => {
+    const me = await signUp("Test Tele Poll");
+    const { chat, group } = await link(me, forum("Test Poll Building"));
+    await hook(topicNotice(chat, 60, 60, { forum_topic_created: { name: "Meeting" } }));
+    const [topic] = await topicsOf(me.cookie, group.id);
+    const post = (key: string, body: Record<string, unknown> = {}) =>
+      call(`/api/telegram/groups/${group.id}/polls`, {
+        cookie: me.cookie,
+        body: {
+          question: "Which evening suits?",
+          options: ["Tuesday", "Thursday", "Sunday"],
+          topic_id: topic!.id,
+          ...body,
+        },
+        idempotencyKey: key,
+      });
+    const before = fakeSent.length;
+    const made = await post("tele-poll-1");
+    expect(made.status).toBe(201);
+    expect((await post("tele-poll-1")).status).toBe(201);
+    expect(fakeSent.slice(before)).toHaveLength(1);
+    expect(fakeSent.at(-1)).toMatchObject({
+      topic: 60,
+      poll: { options: ["Tuesday", "Thursday", "Sunday"], multiple: false },
+    });
+    const { message } = await json<{ message: WithButtons & { poll_id?: string } }>(made);
+    // Telegram's own id for the poll stays inside.
+    expect(message.poll_id).toBeUndefined();
+    expect(JSON.stringify(message)).not.toContain("fake-poll");
+    expect(message.topic_id).toBe(topic!.id);
+    const pollId = `fake-poll-${fakeLastMessageId()}`;
+    const vote = (who: { id: number; first_name: string }, option_ids: number[]) =>
+      hook({ poll_answer: { poll_id: pollId, user: who, option_ids } });
+    await vote(ANU, [0]);
+    await vote(BIJU, [1]);
+    // Telegram sends a person's whole vote each time: the latest stands; none takes it back.
+    await vote(ANU, [1]);
+    await vote(ANU, [1]);
+    let now = await lastFrom(me.cookie, group.id, "Which evening suits?");
+    expect(now.poll?.options).toEqual([
+      { text: "Tuesday", people: [] },
+      { text: "Thursday", people: ["Test Anu", "Test Biju"] },
+      { text: "Sunday", people: [] },
+    ]);
+    await vote(BIJU, []);
+    // An option that isn't in the poll, and a poll nobody here posted, change nothing.
+    await vote(BIJU, [9]);
+    expect(
+      (await hook({ poll_answer: { poll_id: "fake-poll-unknown", user: ANU, option_ids: [0] } })).status,
+    ).toBe(200);
+    now = await lastFrom(me.cookie, group.id, "Which evening suits?");
+    expect(now.poll?.options.map((o) => o.people)).toEqual([[], ["Test Anu"], []]);
+    // Options must differ, and there must be at least two.
+    expect((await post("tele-poll-2", { options: ["Yes", "yes"] })).status).toBe(400);
+    expect((await post("tele-poll-3", { options: ["Only"] })).status).toBe(400);
+    // Someone else's account: no such group.
+    const them = await signUp("Test Tele Poll Other");
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/polls`, {
+          cookie: them.cookie,
+          body: { question: "Mine?", options: ["a", "b"] },
+          idempotencyKey: "tele-poll-4",
+        })
+      ).status,
+    ).toBe(404);
+    // A poll a person posts in the group is kept as its question only.
+    await hook({
+      message: { message_id: 61, date: 1_800_000_061, chat, from: ANU, poll: { question: "Tea or coffee?" } },
+    });
+    const theirs = await lastFrom(me.cookie, group.id, "Tea or coffee?");
+    expect(theirs.poll).toBeUndefined();
+  });
+
+  it("forgets a poll's votes with the group, and ignores a vote that comes after", async () => {
+    const me = await signUp("Test Tele Poll Gone");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/polls`, {
+      cookie: me.cookie,
+      body: { question: "Paint the hall?", options: ["Yes", "No"] },
+      idempotencyKey: "tele-poll-gone-1",
+    });
+    const pollId = `fake-poll-${fakeLastMessageId()}`;
+    await hook({ poll_answer: { poll_id: pollId, user: ANU, option_ids: [0] } });
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const again = await link(me, chat);
+    expect((await hook({ poll_answer: { poll_id: pollId, user: BIJU, option_ids: [1] } })).status).toBe(200);
+    expect((await json<{ messages: Msg[] }>(await read(me.cookie, again.group.id))).messages).toEqual([]);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
@@ -1219,6 +1462,7 @@ describe("Telegram groups", () => {
       "telegram_groups",
       "telegram_read",
       "telegram_send",
+      "telegram_poll",
       "telegram_topics",
       "telegram_topic_create",
       "telegram_unlink",
