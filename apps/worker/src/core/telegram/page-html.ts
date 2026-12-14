@@ -211,11 +211,13 @@ const SCRIPT = `
   // one. While changes are still on their way the page stays as the person left it: an answer
   // may not hold the others yet. Once the last one is back, its answer is drawn if nothing
   // else was asked meanwhile; otherwise the page is fetched afresh. When a change didn't
-  // save, or its answer never came (it may have saved all the same), nothing is guessed: the
-  // page is read again in the open, and says so (with "Try again") if that fails too.
+  // save, or its answer never came (it may have saved all the same, or may yet), nothing is
+  // guessed: the page is read again in the open, and says so (with "Try again") if that
+  // fails too. A change whose answer never came is owed: it is sent again, with its own
+  // number, before the page is read, so what is then shown is what came of it.
   // The numbers start above the newest the app holds for this person ("seq" in its answers),
   // so a phone whose clock is behind another of theirs is still heard.
-  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "";
+  var turn = 0, seq = 0, waiting = 0, mixed = false, failed = "", owed = [];
   function answered(page) {
     if (page.seq > seq) seq = page.seq;
     draw(page);
@@ -226,9 +228,10 @@ const SCRIPT = `
     if (waiting) mixed = true;
     waiting++;
     if (shown) draw(shown);
+    var body = { block: block, item: item, on: on, seq: seq };
     function settle(r, lost) {
       waiting--;
-      if (lost) failed = lost;
+      if (lost) { failed = lost; owed.push({ path: "/mark", body: body }); }
       else if (r.status === 404) failed = "gone";
       else if (!(r.status === 200 && r.body && r.body.page)) failed = "That didn't save. Try again.";
       if (waiting) return;
@@ -243,7 +246,7 @@ const SCRIPT = `
       if (again) return load(true);
       answered(r.body.page);
     }
-    ask("/mark", { block: block, item: item, on: on, seq: seq }, 15000).then(
+    ask("/mark", body, 15000).then(
       function (r) { settle(r, ""); },
       function () { settle(null, "That didn't save. Check your connection."); },
     );
@@ -252,20 +255,34 @@ const SCRIPT = `
     var mine = ++turn;
     if (!app || !app.initData) return note("Open this from its post in your Telegram group.");
     if (!quiet) note("Loading…");
-    ask("/page", {}, 15000).then(
-      function (r) {
-        if (mine !== turn || waiting) return;
-        if (r.status === 200 && r.body && r.body.page) return answered(r.body.page);
-        if (r.status === 404) return note("This page isn't available. It may have been taken down, or it is for people in another group.");
-        if (!quiet || !shown) note("Couldn't load the page.", true);
-      },
-      function () { if (mine === turn && (!quiet || !shown)) note("Couldn't load the page. Check your connection.", true); },
-    );
+    function step() {
+      var next = owed[0];
+      ask(next ? next.path : "/page", next ? next.body : {}, 15000).then(
+        function (r) {
+          // Answered, whatever the answer: it is owed no longer.
+          if (next && owed[0] === next) owed.shift();
+          if (mine !== turn || waiting) return;
+          if (r.status === 404) {
+            owed = [];
+            return note("This page isn't available. It may have been taken down, or it is for people in another group.");
+          }
+          if (owed.length) return step();
+          if (r.status === 200 && r.body && r.body.page) return answered(r.body.page);
+          if (next) return step();
+          if (!quiet || !shown) note("Couldn't load the page.", true);
+        },
+        function () { if (mine === turn && (!quiet || !shown)) note("Couldn't load the page. Check your connection.", true); },
+      );
+    }
+    step();
   }
   // Brought back after a while: what others marked meanwhile is fetched, and the countdown moves.
   document.addEventListener("visibilitychange", function () { if (!document.hidden && shown) load(true); });
   // Back on a connection: the same.
-  window.addEventListener("online", function () { if (shown && !waiting) load(true); });
+  window.addEventListener("online", function () {
+    if (owed.length && !waiting) load(false);
+    else if (shown && !waiting) load(true);
+  });
   clock = setInterval(function () {
     document.querySelectorAll("[data-at]").forEach(function (f) {
       var left = until(new Date(f.getAttribute("data-at")));
