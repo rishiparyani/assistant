@@ -456,9 +456,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * A person takes the group off their account. When nobody has it linked any more, the
    * kept messages go too (they were kept only for those people).
    */
-  async unlink(actor: Actor, key: string | null): Promise<{ unlinked: true; messages_removed: boolean }> {
+  async unlink(
+    actor: Actor,
+    key: string | null,
+  ): Promise<{ unlinked: true; messages_removed: boolean; linked_now: boolean }> {
     const userId = actor.userId ?? "";
-    return idempotent(this.ctx.storage, key, await hashOf({ unlink: userId }), () => {
+    const done = await idempotent(this.ctx.storage, key, await hashOf({ unlink: userId }), () => {
       this.need(userId);
       this.sql.exec(`delete from owners where user_id = ?`, userId);
       const last = this.owners().length === 0;
@@ -476,6 +479,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       });
       return { unlinked: true as const, messages_removed: last };
     });
+    // Read now, not remembered: a repeat of an old request says whether they are linked today.
+    return { ...done, linked_now: this.owners().includes(userId) };
   }
 }
 

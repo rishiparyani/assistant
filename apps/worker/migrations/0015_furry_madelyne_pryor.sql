@@ -1,0 +1,1 @@
+ALTER TABLE `telegram_link_codes` ADD `chat_id` text;

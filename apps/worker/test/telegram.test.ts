@@ -313,6 +313,63 @@ describe("Telegram groups", () => {
     ).toBeNull();
   });
 
+  it("keeps a group linked again when the old unlink is sent once more", async () => {
+    const me = await signUp("Test Tele Unlink Twice");
+    const { chat, group } = await link(me, newChat("Test Linked Again"));
+    const unlink = () =>
+      call(`/api/telegram/groups/${group.id}`, {
+        method: "DELETE",
+        cookie: me.cookie,
+        idempotencyKey: "tele-unlink-old-1",
+      });
+    expect((await unlink()).status).toBe(200);
+    await link(me, chat);
+    // The same request again (a retry that arrives late): answered, and the new link stays.
+    expect((await unlink()).status).toBe(200);
+    const list = await json<{ groups: { id: string }[] }>(
+      await call("/api/telegram/groups", { cookie: me.cookie }),
+    );
+    expect(list.groups.map((g) => g.id)).toContain(group.id);
+    expect((await read(me.cookie, group.id)).status).toBe(200);
+  });
+
+  it("gives a link code to the first group it is sent in, and to no other", async () => {
+    const me = await signUp("Test Tele One Group");
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    const first = { id: String(-1001000000000 - ++chatSeq), title: "Test First Group", type: "supergroup" };
+    const second = { id: String(-1001000000000 - ++chatSeq), title: "Test Second Group", type: "supergroup" };
+    const real = db();
+    let failed = false;
+    // The first group's link stops half-way...
+    const flakyDb = {
+      prepare: (sql: string) => {
+        if (sql.includes("insert into telegram_links") && !failed) {
+          failed = true;
+          throw new Error("the database was busy");
+        }
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const flakyEnv = { DB: flakyDb, TELEGRAM: (env as unknown as Env).TELEGRAM };
+    await expect(redeemCode(flakyEnv, made.code, first)).rejects.toThrow();
+    // ...and meanwhile the code is no good anywhere else, but still good where it was sent.
+    expect(await redeemCode(flakyEnv, made.code, second)).toBeNull();
+    expect(await redeemCode(flakyEnv, made.code, first)).toMatchObject({ already: false });
+    // Sent in two groups at once, one gets it.
+    const again = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    const a = { id: String(-1001000000000 - ++chatSeq), title: "Test Race A", type: "supergroup" };
+    const b = { id: String(-1001000000000 - ++chatSeq), title: "Test Race B", type: "supergroup" };
+    const both = await Promise.all([
+      redeemCode(flakyEnv, again.code, a),
+      redeemCode(flakyEnv, again.code, b),
+    ]);
+    expect(both.filter(Boolean)).toHaveLength(1);
+  });
+
   it("finishes a group's move on the second delivery when the first stopped half-way", async () => {
     const me = await signUp("Test Tele Move Twice");
     const { chat, group } = await link(me, { ...newChat("Test Half Move"), type: "group" });

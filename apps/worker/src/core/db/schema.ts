@@ -255,6 +255,8 @@ export const telegramLinkCodes = sqliteTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     expiresAt: text("expires_at").notNull(),
+    // The first group the code was sent in: from then on it is good there only.
+    chatId: text("chat_id"),
   },
   (t) => [
     index("telegram_link_codes_user_idx").on(t.userId),

@@ -82,10 +82,13 @@ export async function redeemCode(
   const hash = await hashToken(code);
   // The code is used up last: if a step below fails, Telegram's re-delivery of the same
   // message finds it still good and finishes the link (each step can be repeated).
+  // One statement gives the code to the first group it is sent in; that group may come back
+  // to finish, any other group finds it taken.
   const row = await env.DB.prepare(
-    `select user_id from telegram_link_codes where code_hash = ? and expires_at > ?`,
+    `update telegram_link_codes set chat_id = ?
+     where code_hash = ? and expires_at > ? and (chat_id is null or chat_id = ?) returning user_id`,
   )
-    .bind(hash, new Date().toISOString())
+    .bind(chat.id, hash, new Date().toISOString(), chat.id)
     .first<{ user_id: string }>();
   if (!row) return null;
   const person = await env.DB.prepare(`select name from "user" where id = ?`)
@@ -100,7 +103,9 @@ export async function redeemCode(
   const linked = await telegramGroupOf(env, chat.id).link(row.user_id, chat);
   await env.DB.prepare(
     `insert into telegram_links (id, chat_id, user_id, title) values (?, ?, ?, ?)
-     on conflict (chat_id, user_id) do update set title = excluded.title, deleted_at = null`,
+     on conflict (chat_id, user_id) do update set title = excluded.title,
+       linked_at = case when telegram_links.deleted_at is null then telegram_links.linked_at else excluded.linked_at end,
+       deleted_at = null`,
   )
     .bind(ulid(), chat.id, row.user_id, chat.title)
     .run();
@@ -199,18 +204,27 @@ export async function sendToTelegramGroup(
 
 export async function unlinkTelegramGroup(ctx: OpUserCtx, i: { group_id: string }) {
   const row = await ctx.d1
-    .prepare(`select id, chat_id, title, deleted_at from telegram_links where id = ? and user_id = ?`)
+    .prepare(
+      `select id, chat_id, title, deleted_at, linked_at from telegram_links where id = ? and user_id = ?`,
+    )
     .bind(i.group_id, ctx.user.id)
-    .first<{ id: string; chat_id: string; title: string; deleted_at: string | null }>();
+    .first<{ id: string; chat_id: string; title: string; deleted_at: string | null; linked_at: string }>();
   if (!row) throw new AppError("not_found", "No such Telegram group");
   // The object first (it remembers the key, so a repeat is answered the same), then the index.
-  const done = await telegramGroupOf(ctx.objects, row.chat_id).unlink(
+  const { linked_now, ...done } = await telegramGroupOf(ctx.objects, row.chat_id).unlink(
     { userId: ctx.user.id, source: ctx.source },
     ctx.idempotencyKey,
   );
-  await ctx.d1
-    .prepare(`update telegram_links set deleted_at = ? where id = ? and deleted_at is null`)
-    .bind(new Date().toISOString(), row.id)
-    .run();
+  // A repeat of an old unlink, after the group was linked again, is answered as before but
+  // must not take the new link off the list: only the link that was read above goes, and
+  // only when the object no longer has this person.
+  if (!linked_now) {
+    await ctx.d1
+      .prepare(
+        `update telegram_links set deleted_at = ? where id = ? and deleted_at is null and linked_at = ?`,
+      )
+      .bind(new Date().toISOString(), row.id, row.linked_at)
+      .run();
+  }
   return { group: { id: row.id, title: row.title }, ...done };
 }
