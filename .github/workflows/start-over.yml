@@ -156,6 +156,7 @@ jobs:
             [PendingObject]=PENDING [InboxObject]=INBOX [LibraryObject]=LIBRARIES
             [SpaceObject]=SPACES [ChatObject]=CHATS [LiveObject]=LIVE
             [GroupObject]=GROUPS [SearchObject]=SEARCH
+            [TelegramGroupObject]=TELEGRAM
           )
           declare -A erased=()
           # The app is closed while the path is open, but an object's own alarm may still write

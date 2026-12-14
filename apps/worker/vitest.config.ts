@@ -25,6 +25,8 @@ export default defineConfig({
           AI_FAKE: "1",
           // Connectors talk to a fake Google (src/core/connectors/fake-google.ts).
           CONNECTORS_FAKE: "1",
+          // Telegram is a stand-in too (src/core/telegram/client.ts): nothing is sent.
+          TELEGRAM_FAKE: "1",
         },
       },
     })),

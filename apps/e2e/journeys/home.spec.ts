@@ -230,8 +230,13 @@ test("a new person's home offers things to start with, and one tap asks the assi
   // The line goes straight to picking who (no "New" sheet in between), and back out again.
   await page.getByRole("button", { name: "Start a chat with someone" }).click();
   await expect(page.getByText("With people you know here", { exact: false })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByText("With people you know here", { exact: false })).toHaveCount(0);
+  // The sheet listens for the key a moment after it shows, so the press is tried until it closes.
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("With people you know here", { exact: false })).toHaveCount(0, {
+      timeout: 1_000,
+    });
+  }).toPass({ timeout: 15_000 });
   await start.getByRole("button", { name: "Start: Things to remember" }).click();
   // The whole request is sent as it is; the chat opens on it.
   await expect(

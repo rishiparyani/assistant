@@ -1,0 +1,231 @@
+// The address Telegram calls for every update the bot sees (decision 2026-12-14 "Telegram
+// groups for outside assistants"). No session: Telegram proves itself with the secret the
+// webhook was registered with. Always answers 200 once the secret is right, so Telegram never
+// re-sends an update this app chose to ignore; a real failure answers 500 and is re-sent
+// (re-deliveries are harmless: a message is one row by Telegram's id).
+import { Hono } from "hono";
+import type { AppEnv } from "../context.ts";
+import { getSetting, setSetting } from "../settings.ts";
+import { resetting } from "../reset/service.ts";
+import { botUsername, sendMessage, setWebhook, telegramConfigured, webhookSecret } from "./client.ts";
+import { groupMoved, redeemCode } from "./service.ts";
+import {
+  telegramGroupOf,
+  type Incoming,
+  type IncomingMessage,
+  type TelegramChat,
+} from "./telegram-object.ts";
+
+export const TELEGRAM_WEBHOOK_PATH = "/api/telegram/webhook";
+
+type TgUser = { id: number; is_bot?: boolean; first_name?: string; last_name?: string; username?: string };
+type TgChat = { id: number; type: string; title?: string };
+type TgMessage = {
+  message_id: number;
+  date: number;
+  edit_date?: number;
+  chat: TgChat;
+  from?: TgUser;
+  sender_chat?: { title?: string };
+  text?: string;
+  caption?: string;
+  reply_to_message?: { message_id: number };
+  new_chat_title?: string;
+  migrate_to_chat_id?: number;
+  [key: string]: unknown;
+};
+export type TgUpdate = {
+  update_id: number;
+  message?: TgMessage;
+  edited_message?: TgMessage;
+  my_chat_member?: { chat: TgChat; new_chat_member?: { status?: string } };
+};
+
+/** What a message without words was, so "a photo" doesn't read as an empty line. */
+const KINDS = [
+  "photo",
+  "video",
+  "voice",
+  "audio",
+  "document",
+  "sticker",
+  "poll",
+  "location",
+  "contact",
+  "animation",
+  "video_note",
+];
+
+const nameOf = (m: TgMessage) =>
+  [m.from?.first_name, m.from?.last_name].filter(Boolean).join(" ").trim() ||
+  m.from?.username ||
+  m.sender_chat?.title ||
+  "Someone";
+
+/** A delivered message reduced to what is kept; null for one with nothing to keep. */
+export function toIncoming(m: TgMessage): IncomingMessage | null {
+  const kind = typeof m.text === "string" ? "text" : (KINDS.find((k) => m[k] !== undefined) ?? null);
+  if (!kind) return null;
+  return {
+    tgId: m.message_id,
+    at: new Date(m.date * 1000).toISOString(),
+    fromId: m.from ? String(m.from.id) : null,
+    fromName: nameOf(m),
+    kind,
+    text: m.text ?? m.caption ?? "",
+    replyTo: m.reply_to_message?.message_id ?? null,
+    editedAt: m.edit_date ? new Date(m.edit_date * 1000).toISOString() : null,
+  };
+}
+
+const chatOf = (c: TgChat): TelegramChat => ({ id: String(c.id), title: c.title ?? "", type: c.type });
+const isGroup = (c: TgChat) => c.type === "group" || c.type === "supergroup";
+
+/** "/link CODE" or "/link@botname CODE": the code, or null when it isn't that command. */
+export function linkCommand(text: string | undefined): string | null {
+  const m = /^\/link(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(text?.trim() ?? "");
+  return m ? (m[1] ?? "") : null;
+}
+
+function sameSecret(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** Says something in the group; a failure to say it never fails the update. */
+async function say(env: Env, chatId: string, text: string) {
+  try {
+    await sendMessage(env, chatId, text);
+  } catch {
+    // Already counted by the client (status only).
+  }
+}
+
+/**
+ * Tells the group, in the group, that it was linked and its messages are kept from here on
+ * (the decision's promise to everyone there). The object remembers who it still has to be said
+ * for, so a message that could not be sent is tried again with the next thing said in the
+ * group, and nothing said is kept until it went through.
+ */
+async function tellGroup(env: Env, chat: TelegramChat): Promise<"told" | "nothing" | "failed"> {
+  const group = telegramGroupOf(env, chat.id);
+  const waiting = await group.unannounced();
+  if (!waiting.length) return "nothing";
+  for (const userId of waiting) {
+    const person = await env.DB.prepare(`select name from "user" where id = ?`)
+      .bind(userId)
+      .first<{ name: string }>();
+    const name = person?.name ?? "someone";
+    try {
+      await sendMessage(
+        env,
+        chat.id,
+        `Linked to ${name}'s Gigspree. From now on, messages here are kept so ${name}'s assistant can read them and post here. Remove this bot from the group to stop.`,
+      );
+    } catch {
+      return "failed";
+    }
+    await group.announced(userId);
+  }
+  return "told";
+}
+
+async function handle(env: Env, update: TgUpdate): Promise<void> {
+  const membership = update.my_chat_member;
+  if (membership) {
+    if (!isGroup(membership.chat)) return;
+    const status = membership.new_chat_member?.status;
+    const ev: Incoming | null =
+      status === "left" || status === "kicked"
+        ? { type: "left" }
+        : status === "member" || status === "administrator"
+          ? { type: "joined" }
+          : null;
+    if (ev) await telegramGroupOf(env, String(membership.chat.id)).receive(chatOf(membership.chat), ev);
+    return;
+  }
+  const edited = !!update.edited_message;
+  const m = update.message ?? update.edited_message;
+  if (!m) return;
+  if (m.chat.type === "private") {
+    // The owner's chat for alerts (decision 2026-09-28) was found by asking Telegram for the
+    // bot's recent messages, which Telegram refuses once a webhook is set: found here instead,
+    // the same way (the first private message, only while none is saved).
+    if (!(await getSetting(env.DB, "telegram_chat_id")))
+      await setSetting(env.DB, "telegram_chat_id", String(m.chat.id));
+    return;
+  }
+  if (!isGroup(m.chat)) return;
+  const chat = chatOf(m.chat);
+  const code = edited ? null : linkCommand(m.text);
+  if (code !== null) {
+    // Never kept: it carries a code. The bot says what happened, so everyone in the group
+    // knows its messages are kept from here on.
+    const linked = code ? await redeemCode(env, code, chat) : null;
+    if (!linked) {
+      await say(
+        env,
+        chat.id,
+        "That code isn't right or has run out. Ask for a new one and send /link with it within ten minutes.",
+      );
+      return;
+    }
+    if ((await tellGroup(env, chat)) === "nothing")
+      await say(env, chat.id, `This group is already linked to ${linked.name}'s Gigspree.`);
+    return;
+  }
+  if (typeof m.migrate_to_chat_id === "number") {
+    await groupMoved(env, chat.id, { ...chat, id: String(m.migrate_to_chat_id), type: "supergroup" });
+    return;
+  }
+  const group = telegramGroupOf(env, chat.id);
+  if (typeof m.new_chat_title === "string") {
+    await group.receive(chat, { type: "title", title: m.new_chat_title });
+    return;
+  }
+  const incoming = toIncoming(m);
+  if (!incoming) return;
+  const ev: Incoming = { type: "message", message: incoming };
+  if ((await group.receive(chat, ev)) !== "untold") return;
+  if ((await tellGroup(env, chat)) === "told") await group.receive(chat, ev);
+}
+
+export const telegramRoutes = new Hono<AppEnv>().post(TELEGRAM_WEBHOOK_PATH, async (c) => {
+  const secret = await webhookSecret(c.env);
+  const given = c.req.header("x-telegram-bot-api-secret-token") ?? "";
+  // Not Telegram (or the bot isn't set up): nothing here, like any unknown address.
+  if (!secret || !sameSecret(secret, given))
+    return c.json(
+      { error: { code: "not_found", message: "No route for POST " + TELEGRAM_WEBHOOK_PATH } },
+      404,
+    );
+  let update: TgUpdate;
+  try {
+    update = (await c.req.json()) as TgUpdate;
+  } catch {
+    return c.json({ ok: true });
+  }
+  if (!update || typeof update !== "object") return c.json({ ok: true });
+  await handle(c.env, update);
+  return c.json({ ok: true });
+});
+
+/** Bump when what the webhook is registered with changes (its address, the updates asked for). */
+const WEBHOOK_VERSION = "1";
+
+/**
+ * Points the bot at this Worker if it isn't yet (the Worker's timer runs this; it does
+ * nothing once done). Only the real app does: dev shares the bot's token in some setups, and
+ * a bot has one webhook.
+ */
+export async function ensureTelegramWebhook(env: Env): Promise<"set" | "already" | "skipped"> {
+  if (resetting(env) || env.ENVIRONMENT !== "production" || !telegramConfigured(env)) return "skipped";
+  const want = `${env.BASE_URL}${TELEGRAM_WEBHOOK_PATH}#${WEBHOOK_VERSION}`;
+  if ((await getSetting(env.DB, "telegram_webhook")) === want) return "already";
+  await setSetting(env.DB, "telegram_bot_username", await botUsername(env));
+  await setWebhook(env, `${env.BASE_URL}${TELEGRAM_WEBHOOK_PATH}`);
+  await setSetting(env.DB, "telegram_webhook", want);
+  return "set";
+}

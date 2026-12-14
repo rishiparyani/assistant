@@ -2,7 +2,7 @@
 // Objects, docs/design/gig-centric.md §4). Conventions: ULID text ids, snake_case, UTC
 // ISO timestamps as text, indexes on every filtered column.
 import { sql } from "drizzle-orm";
-import { index, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { user } from "./auth-schema.ts";
 
 export * from "./auth-schema.ts";
@@ -219,3 +219,50 @@ export const directChats = sqliteTable("direct_chats", {
   groupId: text("group_id").notNull(),
   createdAt: timestamp("created_at"),
 });
+
+/**
+ * Telegram groups people linked to their account (decision 2026-12-14 "Telegram groups for
+ * outside assistants"): only the index of who linked which group. The messages live in the
+ * group's own object. Written when a group is linked or taken off, never per message.
+ */
+export const telegramLinks = sqliteTable(
+  "telegram_links",
+  {
+    id: text("id").primaryKey(),
+    chatId: text("chat_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    linkedAt: timestamp("linked_at"),
+    deletedAt: text("deleted_at"),
+    // The group object's count of link changes this row was written from; only a newer one
+    // may change it (architecture rule 16: apply by sequence number).
+    seq: integer("seq").notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex("telegram_links_chat_user_idx").on(t.chatId, t.userId),
+    index("telegram_links_user_idx").on(t.userId),
+  ],
+);
+
+/**
+ * A code a person sends in a Telegram group to link it (ten minutes, one use). Only its hash
+ * is kept. Written when someone asks to link a group.
+ */
+export const telegramLinkCodes = sqliteTable(
+  "telegram_link_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    expiresAt: text("expires_at").notNull(),
+    // The first group the code was sent in: from then on it is good there only.
+    chatId: text("chat_id"),
+  },
+  (t) => [
+    index("telegram_link_codes_user_idx").on(t.userId),
+    index("telegram_link_codes_expires_idx").on(t.expiresAt),
+  ],
+);

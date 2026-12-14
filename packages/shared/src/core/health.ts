@@ -7,6 +7,8 @@ export interface HealthResponse {
   migrations: number;
   /** Whether the Worker holds its auth secret (the deploy asks before ever making one). */
   auth_secret?: boolean;
+  /** Whether the Telegram bot's updates are pointed at this Worker (never the address or token). */
+  telegram_webhook?: boolean;
 }
 
 export function isHealthResponse(value: unknown): value is HealthResponse {

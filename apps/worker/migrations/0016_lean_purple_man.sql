@@ -1,0 +1,1 @@
+ALTER TABLE `telegram_links` ADD `seq` integer DEFAULT 0 NOT NULL;
