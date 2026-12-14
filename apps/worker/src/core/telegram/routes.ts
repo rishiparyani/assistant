@@ -103,6 +103,35 @@ async function say(env: Env, chatId: string, text: string) {
   }
 }
 
+/**
+ * Tells the group, in the group, that it was linked and its messages are kept from here on
+ * (the decision's promise to everyone there). The object remembers who it still has to be said
+ * for, so a message that could not be sent is tried again with the next thing said in the
+ * group, and nothing said is kept until it went through.
+ */
+async function tellGroup(env: Env, chat: TelegramChat): Promise<"told" | "nothing" | "failed"> {
+  const group = telegramGroupOf(env, chat.id);
+  const waiting = await group.unannounced();
+  if (!waiting.length) return "nothing";
+  for (const userId of waiting) {
+    const person = await env.DB.prepare(`select name from "user" where id = ?`)
+      .bind(userId)
+      .first<{ name: string }>();
+    const name = person?.name ?? "someone";
+    try {
+      await sendMessage(
+        env,
+        chat.id,
+        `Linked to ${name}'s Gigspree. From now on, messages here are kept so ${name}'s assistant can read them and post here. Remove this bot from the group to stop.`,
+      );
+    } catch {
+      return "failed";
+    }
+    await group.announced(userId);
+  }
+  return "told";
+}
+
 async function handle(env: Env, update: TgUpdate): Promise<void> {
   const membership = update.my_chat_member;
   if (membership) {
@@ -135,15 +164,16 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
     // Never kept: it carries a code. The bot says what happened, so everyone in the group
     // knows its messages are kept from here on.
     const linked = code ? await redeemCode(env, code, chat) : null;
-    await say(
-      env,
-      chat.id,
-      linked
-        ? linked.already
-          ? `This group is already linked to ${linked.name}'s Gigspree.`
-          : `Linked to ${linked.name}'s Gigspree. From now on, messages here are kept so ${linked.name}'s assistant can read them and post here. Remove this bot from the group to stop.`
-        : "That code isn't right or has run out. Ask for a new one and send /link with it within ten minutes.",
-    );
+    if (!linked) {
+      await say(
+        env,
+        chat.id,
+        "That code isn't right or has run out. Ask for a new one and send /link with it within ten minutes.",
+      );
+      return;
+    }
+    if ((await tellGroup(env, chat)) === "nothing")
+      await say(env, chat.id, `This group is already linked to ${linked.name}'s Gigspree.`);
     return;
   }
   if (typeof m.migrate_to_chat_id === "number") {
@@ -156,7 +186,10 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
     return;
   }
   const incoming = toIncoming(m);
-  if (incoming) await group.receive(chat, { type: "message", message: incoming });
+  if (!incoming) return;
+  const ev: Incoming = { type: "message", message: incoming };
+  if ((await group.receive(chat, ev)) !== "untold") return;
+  if ((await tellGroup(env, chat)) === "told") await group.receive(chat, ev);
 }
 
 export const telegramRoutes = new Hono<AppEnv>().post(TELEGRAM_WEBHOOK_PATH, async (c) => {

@@ -61,9 +61,14 @@ async function post<T>(env: TelegramClientEnv, method: string, body: unknown): P
 
 /**
  * TESTS ONLY: how the stand-in's next send goes wrong. `lost`: Telegram posts the message but
- * its answer never arrives. `hold`: the send waits on this before it finishes.
+ * its answer never arrives. `refused`: Telegram says no and nothing is posted. `hold`: the send waits on this before it
+ * finishes.
  */
-export const fakeNext: { lost: boolean; hold: Promise<void> | null } = { lost: false, hold: null };
+export const fakeNext: { lost: boolean; refused: boolean; hold: Promise<void> | null } = {
+  lost: false,
+  refused: false,
+  hold: null,
+};
 
 let fakeMessageId = 900_000;
 /** What the fake "sent", newest last, so tests can look (words made up by the tests). */
@@ -77,6 +82,10 @@ export async function sendMessage(
   replyTo: number | null = null,
 ): Promise<{ messageId: number; at: string }> {
   if (isFake(env)) {
+    if (fakeNext.refused) {
+      fakeNext.refused = false;
+      throw new TelegramError(400, "refused");
+    }
     fakeSent.push({ chatId, text, replyTo });
     if (fakeNext.hold) {
       const hold = fakeNext.hold;

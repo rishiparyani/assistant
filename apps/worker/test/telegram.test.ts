@@ -820,6 +820,39 @@ describe("Telegram groups", () => {
     expect(await theirs()).toEqual([]);
   });
 
+  it("keeps nothing until the group has been told it is linked, and tells it with the next message", async () => {
+    const me = await signUp("Test Tele Untold");
+    const chat = newChat("Test Untold Group");
+    const made = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    // Telegram refuses the bot's message saying the group is linked.
+    fakeNext.refused = true;
+    const before = fakeSent.length;
+    expect((await hook(said(chat, 1, `/link ${made.code}`))).status).toBe(200);
+    expect(fakeSent.length).toBe(before);
+    const group = (
+      await json<{ groups: { id: string; title: string }[] }>(
+        await call("/api/telegram/groups", { cookie: me.cookie }),
+      )
+    ).groups.find((g) => g.title === chat.title)!;
+    expect(group).toBeTruthy();
+    // Still refused when the next thing is said: that isn't kept.
+    fakeNext.refused = true;
+    await hook(said(chat, 2, "Said before the group was told"));
+    const none = await json<{ messages: unknown[] }>(await read(me.cookie, group.id));
+    expect(none.messages).toEqual([]);
+    // The next time it goes through: the group is told first, then that message is kept.
+    await hook(said(chat, 3, "Said as the group was told"));
+    expect(fakeSent.slice(before).map((m) => m.text)).toEqual([
+      expect.stringContaining("Linked to Test Tele Untold's Gigspree"),
+    ]);
+    await hook(said(chat, 4, "Said after"));
+    const page = await json<{ messages: { text: string }[] }>(await read(me.cookie, group.id));
+    expect(page.messages.map((m) => m.text)).toEqual(["Said as the group was told", "Said after"]);
+    expect(fakeSent.length).toBe(before + 1);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");

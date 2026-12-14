@@ -209,6 +209,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!already) {
         this.sql.exec(`insert into owners (user_id, linked_at) values (?, ?)`, userId, nowIso());
         this.bumpLinkSeq();
+        // The group is told before anything said there is kept (a move brings people who
+        // were already told).
+        if (code && !code.startsWith("move:")) this.setUntold([...this.untold(), userId]);
         audit(
           this.sql,
           { userId, source: "system" },
@@ -222,6 +225,32 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       return state(already);
     });
+  }
+
+  /**
+   * People whose linking the group has not been told about yet (the bot's message there could
+   * not be sent). Until it is, nothing said in the group is kept.
+   */
+  private untold(): string[] {
+    return JSON.parse(getMeta(this.sql, "untold") ?? "[]") as string[];
+  }
+
+  private setUntold(ids: string[]) {
+    const still = [...new Set(ids)].filter((id) => this.owners().includes(id));
+    if (still.length) setMeta(this.sql, "untold", JSON.stringify(still));
+    else this.sql.exec(`delete from _meta where key = 'untold'`);
+  }
+
+  async unannounced(): Promise<string[]> {
+    const home = this.home();
+    if (home) return home.stub.unannounced();
+    return this.untold().filter((id) => this.owners().includes(id));
+  }
+
+  async announced(userId: string): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.announced(userId);
+    this.setUntold(this.untold().filter((id) => id !== userId));
   }
 
   /** How things stand for this person, changing nothing. */
@@ -254,10 +283,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * out-of-order delivery is harmless (a message is one row by Telegram's id, and an older
    * copy never replaces a newer edit).
    */
-  async receive(chat: TelegramChat, ev: Incoming): Promise<"kept" | "ignored"> {
+  async receive(chat: TelegramChat, ev: Incoming): Promise<"kept" | "ignored" | "untold"> {
     const home = this.home();
     if (home) return home.stub.receive(chat, ev);
     if (!this.owners().length) return "ignored";
+    // Nothing said is kept until the group has been told its messages are (the caller tries
+    // to tell it again, then sends this once more).
+    if (ev.type === "message" && this.untold().some((id) => this.owners().includes(id))) return "untold";
     // A late word from the id the group had before it moved changes nothing.
     if (getMeta(this.sql, "moved_from") === chat.id) return "ignored";
     this.ctx.storage.transactionSync(() => {
