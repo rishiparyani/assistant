@@ -16,6 +16,9 @@ export interface Persona {
 }
 
 export const PERSONAS_MAX = 12;
+
+/** TESTS ONLY (with the Telegram stand-in): the model's answer waits on this before it is used. */
+export const fakeReply: { hold: Promise<void> | null } = { hold: null };
 export const REPLY_MAX_OUTPUT = 350;
 const CONTEXT_MAX = 9000;
 

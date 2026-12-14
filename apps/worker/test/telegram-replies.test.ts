@@ -7,7 +7,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import { fakeLastMessageId, fakeSent, webhookSecret } from "../src/core/telegram/client.ts";
 import { addressesBot, personaCommand } from "../src/core/telegram/routes.ts";
-import { replyMessages, voiced } from "../src/core/telegram/replies.ts";
+import { fakeReply, replyMessages, voiced } from "../src/core/telegram/replies.ts";
 
 const HOOK = "/api/telegram/webhook";
 let chatSeq = 0;
@@ -206,6 +206,16 @@ describe("The bot answering when it is addressed", () => {
     // The one who linked it can; a name that isn't there lists the ones that are.
     await say(chat, 22, "/persona test formal", {}, ANU);
     expect(fakeSent.at(-1)!.text).toBe("Answering as Test Formal from now on.");
+    // Switching it in the group is kept like switching it from the app: who, and no names or words.
+    const picks = await runInDurableObject(stubOf(chat), (_o, state) =>
+      state.storage.sql
+        .exec<{
+          actor_user_id: string;
+          after_json: string;
+        }>(`select actor_user_id, after_json from _audit where action = 'telegram.persona_pick'`)
+        .toArray(),
+    );
+    expect(picks).toEqual([{ actor_user_id: me.id, after_json: '{"voice":true}' }]);
     await say(chat, 22, "/persona test formal", {}, ANU);
     expect(fakeSent).toHaveLength(before + 1);
     await say(chat, 23, "/persona grumpy", {}, ANU);
@@ -262,6 +272,50 @@ describe("The bot answering when it is addressed", () => {
         .one(),
     );
     expect(left.n).toBe(0);
+  });
+
+  it("drops an answer whose group was taken off and linked again while the model was thinking", async () => {
+    const { me, chat, group } = await ready("Test Reply Relinked");
+    await naming(chat, 60, "fake_test_bot", "what was said before?");
+    let release = () => {};
+    fakeReply.hold = new Promise<void>((r) => (release = r));
+    const answering = runDurableObjectAlarm(stubOf(chat));
+    for (let i = 0; i < 100 && fakeReply.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeReply.hold).toBeNull();
+    // Taken off (what the group held is erased), linked again, and answering turned on again.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const again = await link(me, chat);
+    expect((await turn(me.cookie, again.id, { on: true })).status).toBe(200);
+    const before = fakeSent.length;
+    release();
+    await answering;
+    expect(fakeSent.slice(before).filter((s) => s.text.includes("Test answer"))).toEqual([]);
+  });
+
+  it("answers each topic where it was addressed, from what was said there", async () => {
+    const { chat } = await ready("Test Reply Topics");
+    const inTopic = (topic: number) => ({ message_thread_id: topic, is_topic_message: true });
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    await say(chat, 70, "@fake_test_bot first here", { entities: mention, ...inTopic(5) });
+    await say(chat, 71, "@fake_test_bot second there", { entities: mention, ...inTopic(9) });
+    await say(chat, 72, "@fake_test_bot and more here", { entities: mention, ...inTopic(5) });
+    const before = fakeSent.length;
+    const stub = stubOf(chat);
+    await runDurableObjectAlarm(stub);
+    await runDurableObjectAlarm(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+    expect(fakeSent.slice(before).map((s) => ({ topic: s.topic, replyTo: s.replyTo, text: s.text }))).toEqual(
+      [
+        {
+          topic: 5,
+          replyTo: 70,
+          text: "Test answer to: Test Biju: @fake_test_bot first here / Test Biju: @fake_test_bot and more here",
+        },
+        { topic: 9, replyTo: 71, text: "Test answer to: Test Biju: @fake_test_bot second there" },
+      ],
+    );
   });
 
   it("says nothing when the model has nothing, never asks twice, and leaves a form's answer to the form", async () => {

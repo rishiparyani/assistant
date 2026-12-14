@@ -32,6 +32,7 @@ import {
   sendPoll,
   type Keyboard,
   type Mention,
+  isFake,
 } from "./client.ts";
 import {
   ANSWER_MAX,
@@ -49,6 +50,7 @@ import {
 } from "./forms.ts";
 import {
   PERSONAS_MAX,
+  fakeReply,
   personaCalled,
   personaKeys,
   voiced,
@@ -269,6 +271,8 @@ const CREATES_A_DAY = 30;
 const MENTIONS_MAX = 20;
 /** Answering when addressed: how long messages are gathered before one answer, and how many answers an hour. */
 const REPLY_WAIT_MS = 4000;
+/** How many topics can have an answer waiting at once; more are not answered. */
+const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
 type ReplyPending = { tgIds: number[]; topic: number | null };
@@ -2152,18 +2156,35 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   private personaCommand(m: IncomingMessage): string | null {
     const mine = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
-    if (!m.fromId || !this.owners().some((u) => mine[u] === m.fromId)) return null;
+    const owner = m.fromId ? this.owners().find((u) => mine[u] === m.fromId) : undefined;
+    if (!owner) return null;
+    const had = getMeta(this.sql, "persona") !== null;
+    /** Like the same change made from the app: who, and only whether a voice is in use. */
+    const noted = () =>
+      audit(
+        this.sql,
+        { userId: owner, source: "system" },
+        {
+          action: "telegram.persona_pick",
+          entityType: "telegram_group",
+          entityId: getMeta(this.sql, "chat_id") ?? "",
+          before: { voice: had },
+          after: { voice: getMeta(this.sql, "persona") !== null },
+        },
+      );
     const names = this.personas().map((p) => p.name);
     const list = names.length ? `Voices: ${names.join(", ")}, or "plain".` : "No voices are set up yet.";
     const want = personaKey(m.persona ?? "");
     if (!want) return `Answering ${this.personaNow() ? `as ${this.personaNow()!.name}` : "plainly"}. ${list}`;
     if (want === "plain" || want === "off") {
       this.usePersona(null);
+      noted();
       return "Answering plainly from now on.";
     }
     const hit = personaCalled(this.personas(), want);
     if (!hit) return `No voice called that. ${list}`;
     this.usePersona(hit.name);
+    noted();
     return `Answering as ${hit.name} from now on.`;
   }
 
@@ -2202,15 +2223,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private noteAddressed(tgId: number, topic: number | null): boolean {
     const user = getMeta(this.sql, "reply_user");
     if (!user || !this.owners().includes(user)) return false;
-    const raw = getMeta(this.sql, "reply_pending");
-    const had = raw ? (JSON.parse(raw) as ReplyPending) : null;
-    // Several within a few seconds get one answer (to the first, where it was said).
-    setMeta(
-      this.sql,
-      "reply_pending",
-      JSON.stringify(had ? { ...had, tgIds: [...had.tgIds, tgId].slice(0, 10) } : { tgIds: [tgId], topic }),
-    );
+    const waiting = this.repliesWaiting();
+    // Several within a few seconds get one answer (to the first, where it was said); each
+    // topic has its own, answered there from what was said there.
+    const had = waiting.find((w) => w.topic === topic);
+    if (had) had.tgIds = [...had.tgIds, tgId].slice(0, 10);
+    else if (waiting.length < REPLY_TOPICS_WAITING) waiting.push({ tgIds: [tgId], topic });
+    else return false;
+    setMeta(this.sql, "reply_pending", JSON.stringify(waiting));
     return true;
+  }
+
+  /** What is waiting for an answer, one batch per topic, oldest first. */
+  private repliesWaiting(): ReplyPending[] {
+    const raw = getMeta(this.sql, "reply_pending");
+    return raw ? (JSON.parse(raw) as ReplyPending[]) : [];
   }
 
   /** What the answer is made from: only what this group's object holds. */
@@ -2281,30 +2308,40 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * The model has no tools; what it says is posted as plain words.
    */
   private async replyNow(): Promise<void> {
-    const raw = getMeta(this.sql, "reply_pending");
-    if (!raw) return;
+    const [p, ...rest] = this.repliesWaiting();
+    if (!p) return;
     const clear = () => this.sql.exec(`delete from _meta where key = 'reply_pending'`);
     const user = getMeta(this.sql, "reply_user");
     if (!user || !this.owners().includes(user) || getMeta(this.sql, "left_at") !== null) return void clear();
-    const p = JSON.parse(raw) as ReplyPending;
     const now = Date.now();
     const sent = (JSON.parse(getMeta(this.sql, "reply_sent") ?? "[]") as number[]).filter(
       (t) => t > now - 3600_000,
     );
     // Too many this hour: it waits until the oldest is an hour old.
     if (sent.length >= REPLIES_PER_HOUR) return this.wakeBy(sent[0]! + 3600_000 + 1000);
-    clear();
+    // This one batch is taken; another topic's waits for the next look.
+    if (rest.length) setMeta(this.sql, "reply_pending", JSON.stringify(rest));
+    else clear();
     setMeta(this.sql, "reply_sent", JSON.stringify([...sent, now]));
     const context = this.replyContext(p);
+    // Taken off every account and linked again while the model thinks: what it was handed
+    // has been erased, so its answer is never posted.
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
     let outcome = "nothing_asked";
     try {
       if (!context) return;
       outcome = "no_model";
       const { content } = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      if (isFake(this.env) && fakeReply.hold) {
+        const hold = fakeReply.hold;
+        fakeReply.hold = null;
+        await hold;
+      }
       const text = content?.trim().slice(0, 1500);
       if (!text) return;
       // Turned off, or the group taken off, while the model was thinking: nothing is said.
-      if (getMeta(this.sql, "reply_user") !== user) return void (outcome = "turned_off");
+      if (getMeta(this.sql, "reply_user") !== user || (getMeta(this.sql, "linked_gen") ?? "0") !== linked)
+        return void (outcome = "turned_off");
       outcome = "not_posted";
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
       outcome = "answered";
@@ -2312,7 +2349,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // Only how it went, never a word of it.
       if (getMeta(this.sql, "reply_user") === user)
         setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome }));
-      if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
+      if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
     }
   }
 
