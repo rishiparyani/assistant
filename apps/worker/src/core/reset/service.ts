@@ -34,6 +34,7 @@ export const WIPED_BINDINGS = [
   "LIVE",
   "GROUPS",
   "SEARCH",
+  "TELEGRAM",
 ] as const;
 export type WipedBinding = (typeof WIPED_BINDINGS)[number];
 

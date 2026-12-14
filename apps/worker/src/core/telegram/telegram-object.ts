@@ -1,0 +1,459 @@
+// One Telegram group ("tg:<chat id>"; decision 2026-12-14 "Telegram groups for outside
+// assistants"): the messages the bot has seen there since someone linked the group to their
+// account, and who linked it. Telegram's Bot API can't fetch older messages later, so they
+// are kept here as they arrive. Only the people who linked the group can read it or post
+// through it; anything else is 404. Before anyone links it, nothing is kept.
+import { DurableObject } from "cloudflare:workers";
+import { ulid } from "@assistant/shared";
+import {
+  BASE_TABLES,
+  audit,
+  getMeta,
+  hashOf,
+  idempotent,
+  migrate,
+  nowIso,
+  setMeta,
+  wipeStorage,
+  type Actor,
+  type Migrations,
+} from "../objects/storage.ts";
+import { ObjectError } from "../objects/errors.ts";
+import { TelegramError, sendMessage } from "./client.ts";
+
+const MIGRATIONS: Migrations = [
+  BASE_TABLES,
+  `alter table _audit add column change_id text;
+   create index _audit_change_idx on _audit (change_id);`,
+  `
+  create table owners (
+    user_id text primary key,
+    linked_at text not null
+  ) without rowid;
+  create table messages (
+    id text primary key,
+    tg_id integer not null,
+    at text not null,
+    from_id text,
+    from_name text not null,
+    kind text not null,
+    text text not null,
+    reply_to integer,
+    edited_at text,
+    by_user_id text
+  ) without rowid;
+  create unique index messages_tg_idx on messages (tg_id);
+  create table sends (
+    key text primary key,
+    request_hash text not null,
+    state text not null,
+    response_json text,
+    created_at text not null
+  ) without rowid;
+  create index sends_created_idx on sends (created_at);
+  `,
+];
+
+/** The newest messages kept per group; older ones are dropped as new ones arrive. */
+export const KEEP_MESSAGES = 5000;
+const TEXT_MAX = 4096;
+const SEND_TTL_MS = 24 * 3600_000;
+/** A send that never finished (the object stopped mid-way) may be tried again after this. */
+const SEND_STUCK_MS = 120_000;
+
+export interface TelegramChat {
+  id: string;
+  title: string;
+  type: string;
+}
+
+/** A message as Telegram delivered it, already reduced to what is kept. */
+export interface IncomingMessage {
+  tgId: number;
+  at: string;
+  fromId: string | null;
+  fromName: string;
+  kind: string;
+  text: string;
+  replyTo: number | null;
+  editedAt: string | null;
+}
+
+export type Incoming =
+  | { type: "message"; message: IncomingMessage }
+  | { type: "title"; title: string }
+  | { type: "left" }
+  | { type: "joined" };
+
+export interface TelegramMessageView {
+  id: string;
+  at: string;
+  from: string;
+  /** Posted through this app (by one of the people who linked the group). */
+  from_bot: boolean;
+  kind: string;
+  text: string;
+  reply_to: string | null;
+  edited: boolean;
+}
+
+export interface TelegramGroupSummary {
+  title: string;
+  type: string;
+  /** The bot is no longer in the group: nothing new arrives and nothing can be posted. */
+  left: boolean;
+  messages: number;
+  last_message_at: string | null;
+}
+
+type Row = {
+  id: string;
+  tg_id: number;
+  at: string;
+  from_name: string;
+  kind: string;
+  text: string;
+  reply_to: number | null;
+  edited_at: string | null;
+  by_user_id: string | null;
+};
+
+export class TelegramGroupObject extends DurableObject<Env> {
+  /** The test-phase reset: erases everything this object holds (core/objects/storage.ts). */
+  async wipe(): Promise<boolean> {
+    return wipeStorage(this.ctx);
+  }
+
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    ctx.blockConcurrencyWhile(async () => {
+      migrate(this.sql, MIGRATIONS);
+    });
+  }
+
+  private owners(): string[] {
+    return this.sql
+      .exec<{ user_id: string }>(`select user_id from owners`)
+      .toArray()
+      .map((r) => r.user_id);
+  }
+
+  /** Authorization lives here (architecture rule 3): only someone who linked this group. */
+  private need(userId: string) {
+    const row = this.sql.exec(`select 1 from owners where user_id = ?`, userId).toArray()[0];
+    if (!row) throw new ObjectError("not_found", "No such Telegram group");
+  }
+
+  private setChat(chat: TelegramChat) {
+    if (getMeta(this.sql, "chat_id") !== chat.id) setMeta(this.sql, "chat_id", chat.id);
+    if (chat.title && getMeta(this.sql, "title") !== chat.title) setMeta(this.sql, "title", chat.title);
+    if (chat.type && getMeta(this.sql, "type") !== chat.type) setMeta(this.sql, "type", chat.type);
+  }
+
+  /** Links the group to a person's account (they sent a link code in the group). */
+  async link(userId: string, chat: TelegramChat): Promise<{ title: string; already: boolean }> {
+    return this.ctx.storage.transactionSync(() => {
+      this.setChat(chat);
+      // The bot is plainly in the group again if a code was read there.
+      this.sql.exec(`delete from _meta where key = 'left_at'`);
+      const already = this.owners().includes(userId);
+      if (!already) {
+        this.sql.exec(`insert into owners (user_id, linked_at) values (?, ?)`, userId, nowIso());
+        audit(
+          this.sql,
+          { userId, source: "system" },
+          {
+            action: "telegram.link",
+            entityType: "telegram_group",
+            entityId: chat.id,
+            after: { user_id: userId },
+          },
+        );
+      }
+      return { title: getMeta(this.sql, "title") ?? "", already };
+    });
+  }
+
+  /**
+   * Something happened in the group. Kept only while someone has it linked; a repeat or an
+   * out-of-order delivery is harmless (a message is one row by Telegram's id, and an older
+   * copy never replaces a newer edit).
+   */
+  async receive(chat: TelegramChat, ev: Incoming): Promise<"kept" | "ignored"> {
+    if (!this.owners().length) return "ignored";
+    this.ctx.storage.transactionSync(() => {
+      this.setChat(chat);
+      if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
+      if (ev.type === "joined") return void this.sql.exec(`delete from _meta where key = 'left_at'`);
+      if (ev.type === "title") return setMeta(this.sql, "title", ev.title);
+      const m = ev.message;
+      this.sql.exec(
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         on conflict (tg_id) do update set
+           text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at
+         where excluded.edited_at is not null
+           and (messages.edited_at is null or excluded.edited_at > messages.edited_at)`,
+        ulid(),
+        m.tgId,
+        m.at,
+        m.fromId,
+        m.fromName.slice(0, 200),
+        m.kind,
+        m.text.slice(0, TEXT_MAX),
+        m.replyTo,
+        m.editedAt,
+      );
+      this.prune();
+    });
+    return "kept";
+  }
+
+  /**
+   * Telegram turned the group into a "supergroup", which gives it a new chat id and starts its
+   * message numbers again: the people who linked it are handed to the new group's object, and
+   * this one stops (its earlier messages stay here, unread, until a reset).
+   */
+  async moved(): Promise<string[]> {
+    const owners = this.owners();
+    if (owners.length)
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(`delete from owners`);
+        setMeta(this.sql, "left_at", nowIso());
+      });
+    return owners;
+  }
+
+  private prune() {
+    this.sql.exec(
+      `delete from messages where tg_id <= coalesce(
+         (select tg_id from messages order by tg_id desc limit 1 offset ?), -1)`,
+      KEEP_MESSAGES,
+    );
+  }
+
+  async summary(userId: string): Promise<TelegramGroupSummary> {
+    this.need(userId);
+    const stats = this.sql
+      .exec<{ n: number; last: string | null }>(`select count(*) as n, max(at) as last from messages`)
+      .one();
+    return {
+      title: getMeta(this.sql, "title") ?? "",
+      type: getMeta(this.sql, "type") ?? "group",
+      left: getMeta(this.sql, "left_at") !== null,
+      messages: stats.n,
+      last_message_at: stats.last,
+    };
+  }
+
+  private view(rows: Row[]): TelegramMessageView[] {
+    const wanted = [...new Set(rows.map((r) => r.reply_to).filter((x): x is number => x !== null))];
+    const ids = new Map<number, string>();
+    for (const tg of wanted) {
+      const hit = this.sql.exec<{ id: string }>(`select id from messages where tg_id = ?`, tg).toArray()[0];
+      if (hit) ids.set(tg, hit.id);
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      at: r.at,
+      from: r.from_name,
+      from_bot: r.by_user_id !== null,
+      kind: r.kind,
+      text: r.text,
+      reply_to: r.reply_to === null ? null : (ids.get(r.reply_to) ?? null),
+      edited: r.edited_at !== null,
+    }));
+  }
+
+  /**
+   * Messages, oldest first. With nothing else, the newest `limit`; `before` pages back from a
+   * message, `after` gives what came since one (for "anything new?").
+   */
+  async read(
+    userId: string,
+    o: { limit: number; before?: string; after?: string },
+  ): Promise<{ messages: TelegramMessageView[]; more: boolean }> {
+    this.need(userId);
+    const tgOf = (id: string) => {
+      const row = this.sql
+        .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, id)
+        .toArray()[0];
+      if (!row) throw new ObjectError("not_found", "No such message in this group (it may be too old)");
+      return row.tg_id;
+    };
+    const cols = `id, tg_id, at, from_name, kind, text, reply_to, edited_at, by_user_id`;
+    let rows: Row[];
+    if (o.after) {
+      rows = this.sql
+        .exec<Row>(
+          `select ${cols} from messages where tg_id > ? order by tg_id asc limit ?`,
+          tgOf(o.after),
+          o.limit + 1,
+        )
+        .toArray();
+      const more = rows.length > o.limit;
+      return { messages: this.view(rows.slice(0, o.limit)), more };
+    }
+    rows = this.sql
+      .exec<Row>(
+        `select ${cols} from messages where tg_id < ? order by tg_id desc limit ?`,
+        o.before ? tgOf(o.before) : Number.MAX_SAFE_INTEGER,
+        o.limit + 1,
+      )
+      .toArray();
+    const more = rows.length > o.limit;
+    return { messages: this.view(rows.slice(0, o.limit).reverse()), more };
+  }
+
+  /**
+   * Posts in the group as the bot. Once per key (architecture rule 8): the key is taken
+   * before Telegram is called, so a second request with it never posts again, and the result
+   * is kept with it. Sending waits on Telegram, so this can't be one SQLite transaction.
+   */
+  async send(
+    actor: Actor,
+    input: { text: string; replyTo?: string },
+    key: string | null,
+  ): Promise<TelegramMessageView> {
+    const userId = actor.userId ?? "";
+    this.need(userId);
+    if (getMeta(this.sql, "left_at") !== null)
+      throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!chatId) throw new ObjectError("not_found", "No such Telegram group");
+    let replyTg: number | null = null;
+    if (input.replyTo) {
+      const row = this.sql
+        .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, input.replyTo)
+        .toArray()[0];
+      if (!row) throw new ObjectError("not_found", "No such message to reply to in this group");
+      replyTg = row.tg_id;
+    }
+    const hash = await hashOf({ text: input.text, replyTo: input.replyTo ?? null });
+    if (key) {
+      const taken = this.ctx.storage.transactionSync(() => {
+        this.sql.exec(
+          `delete from sends where created_at < ? or (state = 'sending' and created_at < ?)`,
+          new Date(Date.now() - SEND_TTL_MS).toISOString(),
+          new Date(Date.now() - SEND_STUCK_MS).toISOString(),
+        );
+        const row = this.sql
+          .exec<{
+            request_hash: string;
+            state: string;
+            response_json: string | null;
+          }>(`select request_hash, state, response_json from sends where key = ?`, key)
+          .toArray()[0];
+        if (!row) {
+          this.sql.exec(
+            `insert into sends (key, request_hash, state, created_at) values (?, ?, 'sending', ?)`,
+            key,
+            hash,
+            nowIso(),
+          );
+          return null;
+        }
+        return row;
+      });
+      if (taken) {
+        if (taken.request_hash !== hash)
+          throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
+            reason: "idempotency_key_reused",
+          });
+        if (taken.state === "sent" && taken.response_json)
+          return JSON.parse(taken.response_json) as TelegramMessageView;
+        throw new ObjectError("conflict", "This message is still being sent. Read the group to see it.");
+      }
+    }
+    let sent: { messageId: number; at: string };
+    try {
+      sent = await sendMessage(this.env, chatId, input.text, replyTg);
+    } catch (err) {
+      // Not posted: free the key so the same request can be tried again.
+      if (key) this.sql.exec(`delete from sends where key = ? and state = 'sending'`, key);
+      const kind = err instanceof TelegramError ? err.kind : "unreachable";
+      if (kind === "gone") {
+        setMeta(this.sql, "left_at", nowIso());
+        throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
+      }
+      if (kind === "busy")
+        throw new ObjectError(
+          "rate_limited",
+          "Telegram is limiting the bot right now. Try again in a minute.",
+        );
+      if (kind === "not_set_up") throw new ObjectError("conflict", "Telegram isn't set up for this app yet.");
+      throw new ObjectError("internal", "Telegram didn't take the message. Nothing was posted.");
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const id = ulid();
+      this.sql.exec(
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id)
+         values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?)
+         on conflict (tg_id) do nothing`,
+        id,
+        sent.messageId,
+        sent.at,
+        input.text,
+        replyTg,
+        userId,
+      );
+      this.prune();
+      audit(this.sql, actor, {
+        action: "telegram.send",
+        entityType: "telegram_message",
+        entityId: id,
+        // Never the words: the audit says that a message was posted, not what it said.
+        after: { tg_id: sent.messageId, chars: input.text.length },
+      });
+      const view: TelegramMessageView = {
+        id,
+        at: sent.at,
+        from: "Bot",
+        from_bot: true,
+        kind: "text",
+        text: input.text,
+        reply_to: input.replyTo ?? null,
+        edited: false,
+      };
+      if (key)
+        this.sql.exec(
+          `update sends set state = 'sent', response_json = ? where key = ?`,
+          JSON.stringify(view),
+          key,
+        );
+      return view;
+    });
+  }
+
+  /**
+   * A person takes the group off their account. When nobody has it linked any more, the
+   * kept messages go too (they were kept only for those people).
+   */
+  async unlink(actor: Actor, key: string | null): Promise<{ unlinked: true; messages_removed: boolean }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ unlink: userId }), () => {
+      this.need(userId);
+      this.sql.exec(`delete from owners where user_id = ?`, userId);
+      const last = this.owners().length === 0;
+      if (last) {
+        this.sql.exec(`delete from messages`);
+        this.sql.exec(`delete from sends`);
+      }
+      audit(this.sql, actor, {
+        action: "telegram.unlink",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        before: { user_id: userId },
+      });
+      return { unlinked: true as const, messages_removed: last };
+    });
+  }
+}
+
+export const telegramGroupOf = (
+  objects: { TELEGRAM: DurableObjectNamespace<TelegramGroupObject> },
+  chatId: string,
+) => objects.TELEGRAM.getByName(`tg:${chatId}`);

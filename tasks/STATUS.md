@@ -1,8 +1,10 @@
 # Status
 
-_Updated: 2026-11-24_
+_Updated: 2026-12-14_
 
 ## Last done
+
+- **Telegram groups for outside assistants (owner, 2026-12-14; decision of that name).** `apps/worker/src/core/telegram/`: `client.ts` (Bot API, a stand-in under `TELEGRAM_FAKE=1`), `telegram-object.ts` (`TelegramGroupObject`, one per linked group: messages, who linked it, send keys; binding `TELEGRAM`, object migration v9), `service.ts`, `operations.ts` (five tools: `telegram_link_code`, `telegram_groups`, `telegram_read`, `telegram_send`, `telegram_unlink`), `routes.ts` (`POST /api/telegram/webhook`, and `ensureTelegramWebhook`, run by the Worker's timer on production only). D1 migration 0014: `telegram_links`, `telegram_link_codes`. Reset knows the new binding (`WIPED_BINDINGS`, `start-over.yml`). `/api/health` has `telegram_webhook`. Tests: `apps/worker/test/telegram.test.ts`. **Gotchas:** a fresh container has no `apps/worker/.dev.vars`; `pnpm --filter @assistant/worker types` without it drops every secret from the generated types (copy the example first). Posting can't be one SQLite transaction (it waits on Telegram), so `sends` holds the key as "sending" first; a send whose object stopped mid-way can be retried after two minutes. **Owner's steps:** BotFather → the bot → Group Privacy off; add the bot to the group; ask the assistant for a link code and send `/link CODE` there.
 
 - **A refused key says so (owner's screenshot, 2026-11-24: "Claude Sonnet 5.5: the call failed").** One real request through the scorecard (`setup-society` on `claude-sonnet-5-5`, cost nothing: refused) logged "refused the key". `modelFailure` (`service.ts`) had no name for the client's own words, so it fell to "the call failed"; it now names them ("its key was refused", "its answer was cut off", "the provider refused the request"), tested with the exact strings `client.ts` throws. A refused key's log line also carries the maker's error type (never its message). **Owner's step:** the Anthropic key itself needs replacing or its account checking; see Next.
 

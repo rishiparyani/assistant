@@ -41,6 +41,8 @@ describe("migrations", () => {
         "space_members",
         "spaces",
         "tags",
+        "telegram_link_codes",
+        "telegram_links",
         "user",
         "user_audit",
         "verification",

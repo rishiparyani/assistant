@@ -4,6 +4,7 @@ import { scheduledHandler } from "./core/scheduled.ts";
 import { runThisWeek, thisWeekDue } from "./core/assistant/this-week.ts";
 import { morningDue, runMorning } from "./core/assistant/morning.ts";
 import { backupDue, runBackup } from "./core/backup/service.ts";
+import { ensureTelegramWebhook } from "./core/telegram/routes.ts";
 import { modules } from "./modules/index.ts";
 
 const app = createApp({ modules });
@@ -21,6 +22,12 @@ export default {
     { id: "this-week", due: thisWeekDue, run: runThisWeek },
     // The morning line: one or two sentences in each person's chat at their hour.
     { id: "morning", due: morningDue, run: runMorning },
+    // Telegram groups (decision 2026-12-14): points the bot at this Worker once; nothing after.
+    {
+      id: "telegram-webhook",
+      due: () => true,
+      run: (env) => ensureTelegramWebhook(env).then(() => undefined),
+    },
   ]),
 } satisfies ExportedHandler<Env>;
 
@@ -42,6 +49,7 @@ export { BudgetObject } from "./core/assistant/budget-object.ts";
 export { LiveObject } from "./core/live/live-object.ts";
 export { GroupObject } from "./core/groups/group-object.ts";
 export { SearchObject } from "./core/search/search-object.ts";
+export { TelegramGroupObject } from "./core/telegram/telegram-object.ts";
 
 // Core: one inbox (notifications, push devices) per person.
 export { InboxObject } from "./core/push/inbox.ts";

@@ -74,6 +74,7 @@
       { "name": "LIVE", "class_name": "LiveObject" },
       { "name": "GROUPS", "class_name": "GroupObject" },
       { "name": "SEARCH", "class_name": "SearchObject" },
+      { "name": "TELEGRAM", "class_name": "TelegramGroupObject" },
     ],
   },
   "migrations": [
@@ -111,6 +112,11 @@
     {
       "tag": "v8",
       "new_sqlite_classes": ["SearchObject"],
+    },
+    // Telegram groups for outside assistants: one per linked group (decision 2026-12-14).
+    {
+      "tag": "v9",
+      "new_sqlite_classes": ["TelegramGroupObject"],
     },
   ],
   // Outbox notes travel here; the deploy workflow creates the queues if missing.
@@ -190,6 +196,7 @@
           { "name": "LIVE", "class_name": "LiveObject" },
           { "name": "GROUPS", "class_name": "GroupObject" },
           { "name": "SEARCH", "class_name": "SearchObject" },
+          { "name": "TELEGRAM", "class_name": "TelegramGroupObject" },
         ],
       },
       "migrations": [
@@ -224,6 +231,10 @@
         {
           "tag": "v8",
           "new_sqlite_classes": ["SearchObject"],
+        },
+        {
+          "tag": "v9",
+          "new_sqlite_classes": ["TelegramGroupObject"],
         },
       ],
       // Outbox notes travel here; the deploy workflow creates the queues if missing.

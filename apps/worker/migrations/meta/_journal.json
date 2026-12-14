@@ -99,6 +99,13 @@
       "when": 1792168291780,
       "tag": "0013_glorious_masked_marvel",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797240772190,
+      "tag": "0014_burly_doctor_doom",
+      "breakpoints": true
     }
   ]
 }

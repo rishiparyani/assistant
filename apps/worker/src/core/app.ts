@@ -26,6 +26,9 @@ import { openPublicShare } from "./spaces/shares.ts";
 import { PublicShareInput } from "@assistant/shared";
 import { assistantOperations } from "./assistant/operations.ts";
 import { groupOperations } from "./groups/operations.ts";
+import { telegramOperations } from "./telegram/operations.ts";
+import { telegramRoutes } from "./telegram/routes.ts";
+import { getSetting } from "./settings.ts";
 import { calendarFeed } from "./calendar/service.ts";
 import { resetRoutes, resetting } from "./reset/service.ts";
 
@@ -67,6 +70,7 @@ export function createApp({ modules }: AppOptions) {
     ...searchOperations,
     ...ruleOperations,
     ...connectorOperations,
+    ...telegramOperations,
     ...modules.flatMap((m) => m.operations ?? []),
   ];
   // The assistant's tools are the operations above.
@@ -128,6 +132,7 @@ export function createApp({ modules }: AppOptions) {
         modules: ids,
         migrations: row?.n ?? 0,
         auth_secret: !!c.env.BETTER_AUTH_SECRET,
+        telegram_webhook: !!(await getSetting(c.env.DB, "telegram_webhook")),
       });
     } catch (err) {
       console.error("health: database check failed", err);
@@ -301,6 +306,7 @@ export function createApp({ modules }: AppOptions) {
   app.route("/", authRoutes);
   app.route("/", adminRoutes(modules));
   app.route("/", connectorRoutes);
+  app.route("/", telegramRoutes);
   registerOperations(app, operations);
 
   // Unknown API paths are JSON 404s, never the SPA's index.html.

@@ -1,0 +1,304 @@
+// Telegram groups for outside assistants (decision 2026-12-14): the webhook, linking a group
+// with a code, reading and posting, and who may. Telegram itself is a stand-in
+// (TELEGRAM_FAKE); every name and message here is made up.
+import { describe, expect, it } from "vitest";
+import { env, exports } from "cloudflare:workers";
+import { call, json, signUp } from "./http.ts";
+import { fakeSent, webhookSecret } from "../src/core/telegram/client.ts";
+import { ensureTelegramWebhook, linkCommand, toIncoming } from "../src/core/telegram/routes.ts";
+import { telegramOperations } from "../src/core/telegram/operations.ts";
+import { toolList } from "../src/core/mcp/server.ts";
+
+const HOOK = "/api/telegram/webhook";
+const secret = () => webhookSecret({ TELEGRAM_FAKE: "1" }) as Promise<string>;
+const db = () => (env as unknown as { DB: D1Database }).DB;
+
+let chatSeq = 0;
+let updateSeq = 1000;
+const newChat = (title = "Test Flat 4B") => ({ id: -1001000000000 - ++chatSeq, type: "supergroup", title });
+type Chat = ReturnType<typeof newChat>;
+
+async function hook(update: Record<string, unknown>, headers?: Record<string, string>) {
+  return call(HOOK, {
+    body: { update_id: ++updateSeq, ...update },
+    headers: headers ?? { "x-telegram-bot-api-secret-token": await secret() },
+  });
+}
+
+const said = (chat: Chat, id: number, text: string, extra: Record<string, unknown> = {}) => ({
+  message: {
+    message_id: id,
+    date: 1_800_000_000 + id,
+    chat,
+    from: { id: 501, first_name: "Test", last_name: "Neighbour" },
+    text,
+    ...extra,
+  },
+});
+
+/** Links a fresh group to this person the way they would: ask for a code, send it there. */
+async function link(me: Awaited<ReturnType<typeof signUp>>, chat = newChat()) {
+  const made = await call("/api/telegram/link-code", { cookie: me.cookie, body: {} });
+  expect(made.status).toBe(201);
+  const { code } = await json<{ code: string }>(made);
+  expect((await hook(said(chat, 1, `/link ${code}`))).status).toBe(200);
+  const { groups } = await json<{ groups: { id: string; title: string; messages_kept: number }[] }>(
+    await call("/api/telegram/groups", { cookie: me.cookie }),
+  );
+  const group = groups.find((g) => g.title === chat.title)!;
+  expect(group).toBeTruthy();
+  return { chat, group, code };
+}
+
+const read = async (cookie: string, groupId: string, query = "") =>
+  call(`/api/telegram/groups/${groupId}/messages${query}`, { cookie });
+
+describe("Telegram groups", () => {
+  it("answers nothing to a caller without Telegram's secret", async () => {
+    const chat = newChat();
+    expect((await hook(said(chat, 1, "hello"), {})).status).toBe(404);
+    expect((await hook(said(chat, 1, "hello"), { "x-telegram-bot-api-secret-token": "wrong" })).status).toBe(
+      404,
+    );
+  });
+
+  it("takes Telegram's call as Telegram makes it: no cookie, origin or idempotency key", async () => {
+    const res = await (exports as unknown as { default: Fetcher }).default.fetch(
+      `http://localhost:8787${HOOK}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": await secret() },
+        body: JSON.stringify({ update_id: 1, message: said(newChat(), 1, "hello").message }),
+      },
+    );
+    expect(res.status).toBe(200);
+    // Something that isn't an update is acknowledged, never an error Telegram would retry.
+    const odd = await call(HOOK, {
+      raw: "not json",
+      headers: { "x-telegram-bot-api-secret-token": await secret() },
+    });
+    expect(odd.status).toBe(200);
+  });
+
+  it("keeps nothing from a group nobody linked", async () => {
+    const me = await signUp("Test Tele One");
+    const chat = newChat("Test Unlinked");
+    expect((await hook(said(chat, 5, "before anyone linked"))).status).toBe(200);
+    const { chat: same, group } = await link(me, chat);
+    expect(same.id).toBe(chat.id);
+    const page = await json<{ messages: { text: string }[] }>(await read(me.cookie, group.id));
+    // Not the earlier message, and never the /link line itself (it carried the code).
+    expect(page.messages).toEqual([]);
+  });
+
+  it("links with a one-use code, says so in the group, then keeps and returns messages", async () => {
+    const me = await signUp("Test Tele Two");
+    const before = fakeSent.length;
+    const { chat, group, code } = await link(me);
+    expect(fakeSent.slice(before).at(-1)?.text).toContain("Linked to Test Tele Two's Gigspree");
+    // The code is spent: a second group can't use it.
+    const other = newChat("Test Other Group");
+    await hook(said(other, 1, `/link ${code}`));
+    expect(fakeSent.at(-1)?.text).toContain("isn't right or has run out");
+    await hook(said(chat, 2, "Water tank cleaning on Sunday"));
+    await hook(said(chat, 3, "", { text: undefined, photo: [{}], caption: "the notice" }));
+    await hook(said(chat, 4, "Thanks", { reply_to_message: { message_id: 2 } }));
+    // Delivered twice, and an edit arriving, then an older copy arriving late.
+    await hook(said(chat, 4, "Thanks", { reply_to_message: { message_id: 2 } }));
+    await hook({
+      edited_message: {
+        ...said(chat, 2, "Water tank cleaning on Saturday").message,
+        edit_date: 1_800_000_500,
+      },
+    });
+    await hook(said(chat, 2, "Water tank cleaning on Sunday"));
+    const page = await json<{
+      messages: {
+        id: string;
+        from: string;
+        kind: string;
+        text: string;
+        reply_to: string | null;
+        edited: boolean;
+      }[];
+      more: boolean;
+    }>(await read(me.cookie, group.id));
+    expect(page.messages.map((m) => [m.kind, m.text, m.edited])).toEqual([
+      ["text", "Water tank cleaning on Saturday", true],
+      ["photo", "the notice", false],
+      ["text", "Thanks", false],
+    ]);
+    expect(page.messages[0]!.from).toBe("Test Neighbour");
+    expect(page.messages[2]!.reply_to).toBe(page.messages[0]!.id);
+    expect(page.more).toBe(false);
+    // Paging: what came since the first, and what was before the last.
+    const since = await json<{ messages: { text: string }[] }>(
+      await read(me.cookie, group.id, `?after=${page.messages[0]!.id}`),
+    );
+    expect(since.messages.map((m) => m.text)).toEqual(["the notice", "Thanks"]);
+    const back = await json<{ messages: { text: string }[]; more: boolean }>(
+      await read(me.cookie, group.id, `?before=${page.messages[2]!.id}&limit=1`),
+    );
+    expect(back.messages.map((m) => m.text)).toEqual(["the notice"]);
+    expect(back.more).toBe(true);
+  });
+
+  it("is only for the person who linked it", async () => {
+    const me = await signUp("Test Tele Three");
+    const them = await signUp("Test Tele Stranger");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 2, "Only for the flat"));
+    expect((await read(them.cookie, group.id)).status).toBe(404);
+    const send = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: them.cookie,
+      body: { text: "hello from a stranger" },
+    });
+    expect(send.status).toBe(404);
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: them.cookie })).status,
+    ).toBe(404);
+    const theirs = await json<{ groups: unknown[] }>(
+      await call("/api/telegram/groups", { cookie: them.cookie }),
+    );
+    expect(theirs.groups).toEqual([]);
+    // The person who linked it still reads it.
+    expect(JSON.stringify(await json(await read(me.cookie, group.id)))).toContain("Only for the flat");
+  });
+
+  it("posts once per key, as a reply when asked, and keeps what it posted", async () => {
+    const me = await signUp("Test Tele Four");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 2, "Who has the terrace key?"));
+    const first = (await json<{ messages: { id: string }[] }>(await read(me.cookie, group.id))).messages[0]!;
+    const before = fakeSent.length;
+    const body = { text: "It is with the watchman.", reply_to: first.id };
+    const a = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body,
+      idempotencyKey: "tele-send-1",
+    });
+    expect(a.status).toBe(201);
+    const b = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body,
+      idempotencyKey: "tele-send-1",
+    });
+    expect(b.status).toBe(201);
+    expect((await json<{ message: { id: string } }>(b)).message.id).toBe(
+      (await json<{ message: { id: string } }>(a)).message.id,
+    );
+    // Sent to Telegram once, to this chat, as a reply to that message.
+    expect(fakeSent.slice(before)).toEqual([
+      { chatId: String(chat.id), text: "It is with the watchman.", replyTo: 2 },
+    ]);
+    // The same key with other words is refused, not posted.
+    const c = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Something else" },
+      idempotencyKey: "tele-send-1",
+    });
+    expect(c.status).toBe(409);
+    expect(fakeSent.length).toBe(before + 1);
+    const page = await json<{ messages: { text: string; from_bot: boolean; reply_to: string | null }[] }>(
+      await read(me.cookie, group.id),
+    );
+    expect(page.messages.at(-1)).toMatchObject({
+      text: "It is with the watchman.",
+      from_bot: true,
+      reply_to: first.id,
+    });
+  });
+
+  it("stops posting once the bot is removed, and starts again when it is back", async () => {
+    const me = await signUp("Test Tele Five");
+    const { chat, group } = await link(me);
+    await hook({ my_chat_member: { chat, new_chat_member: { status: "kicked" } } });
+    const list = await json<{ groups: { id: string; bot_in_group: boolean }[] }>(
+      await call("/api/telegram/groups", { cookie: me.cookie }),
+    );
+    expect(list.groups.find((g) => g.id === group.id)?.bot_in_group).toBe(false);
+    const send = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Anyone there?" },
+    });
+    expect(send.status).toBe(409);
+    await hook({ my_chat_member: { chat, new_chat_member: { status: "member" } } });
+    expect(
+      (await call(`/api/telegram/groups/${group.id}/messages`, { cookie: me.cookie, body: { text: "Back" } }))
+        .status,
+    ).toBe(201);
+  });
+
+  it("erases the kept messages when the last person takes the group off", async () => {
+    const me = await signUp("Test Tele Six");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 2, "Kept for now"));
+    const gone = await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie });
+    expect(gone.status).toBe(200);
+    expect(await json(gone)).toMatchObject({ unlinked: true, messages_removed: true });
+    expect((await read(me.cookie, group.id)).status).toBe(404);
+    // Nothing more is kept from the group, and linking it again starts empty.
+    await hook(said(chat, 3, "After it was taken off"));
+    const again = await link(me, chat);
+    const page = await json<{ messages: unknown[] }>(await read(me.cookie, again.group.id));
+    expect(page.messages).toEqual([]);
+    const rows = await db()
+      .prepare(`select count(*) as n from telegram_links where chat_id = ?`)
+      .bind(String(chat.id))
+      .first<{ n: number }>();
+    expect(rows?.n).toBe(1);
+  });
+
+  it("follows a group that Telegram gives a new id (it became a supergroup)", async () => {
+    const me = await signUp("Test Tele Seven");
+    const { chat, group } = await link(me, { ...newChat("Test Moving Group"), type: "group" });
+    const next = { ...chat, id: chat.id - 5_000_000, type: "supergroup" };
+    const notice = { message: { message_id: 7, date: 1_800_000_007, chat, migrate_to_chat_id: next.id } };
+    await hook(notice);
+    await hook(notice);
+    await hook(said(next, 1, "Same people, new id"));
+    const page = await json<{ messages: { text: string }[] }>(await read(me.cookie, group.id));
+    expect(page.messages.map((m) => m.text)).toEqual(["Same people, new id"]);
+    const before = fakeSent.length;
+    const sent = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Still here" },
+    });
+    expect(sent.status).toBe(201);
+    expect(fakeSent.slice(before)[0]?.chatId).toBe(String(next.id));
+  });
+
+  it("reads commands and messages as what they are", () => {
+    expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
+    expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
+    expect(linkCommand("/link")).toBe("");
+    expect(linkCommand("please /link ABCD2345")).toBeNull();
+    expect(linkCommand("/linked up")).toBeNull();
+    const chat = newChat();
+    // A join notice or another service message has nothing to keep.
+    expect(toIncoming({ message_id: 9, date: 1, chat, new_chat_members: [{}] })).toBeNull();
+    expect(toIncoming({ message_id: 9, date: 1, chat, sticker: {} })?.kind).toBe("sticker");
+  });
+
+  it("offers its tools to outside assistants, and asks before taking a group off", () => {
+    const tools = toolList(telegramOperations);
+    expect(tools.map((t) => t.name)).toEqual([
+      "telegram_link_code",
+      "telegram_groups",
+      "telegram_read",
+      "telegram_send",
+      "telegram_unlink",
+    ]);
+    expect(tools.find((t) => t.name === "telegram_unlink")?.description).toContain("needs confirmation");
+    expect(tools.find((t) => t.name === "telegram_read")?.annotations.readOnlyHint).toBe(true);
+  });
+
+  it("registers the webhook only on the real app", async () => {
+    expect(await ensureTelegramWebhook(env as unknown as Env)).toBe("skipped");
+    const prod = { ...(env as unknown as Env), ENVIRONMENT: "production" } as Env;
+    expect(await ensureTelegramWebhook(prod)).toBe("set");
+    expect(await ensureTelegramWebhook(prod)).toBe("already");
+    const health = await json<{ telegram_webhook: boolean }>(await call("/api/health"));
+    expect(health.telegram_webhook).toBe(true);
+  });
+});
