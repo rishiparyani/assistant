@@ -738,6 +738,7 @@ describe("Telegram groups", () => {
         if (name !== `tg:${chat.id}`) return stub;
         return {
           movedTo: (to: never) => stub.movedTo(to),
+          adoptReceipts: (rows: never) => stub.adoptReceipts(rows),
           link: async (...args: [string, never, string?]) => {
             if (!failed) {
               failed = true;
@@ -877,6 +878,26 @@ describe("Telegram groups", () => {
     ]);
     const page = await json<{ messages: { text: string }[] }>(await read(first.cookie, group.id));
     expect(page.messages.map((m) => m.text)).toEqual(["Said as the group was told"]);
+  });
+
+  it("posts once for a key first used under the group's new id before it was brought together", async () => {
+    const first = await signUp("Test Tele Key First");
+    const second = await signUp("Test Tele Key Second");
+    const { chat } = await link(first, { ...newChat("Test Key Move"), type: "group" });
+    const next = { ...chat, id: chat.id - 29_000_000, type: "supergroup" };
+    const theirs = await link(second, next);
+    const post = () =>
+      call(`/api/telegram/groups/${theirs.group.id}/messages`, {
+        cookie: second.cookie,
+        body: { text: "Parcel is at the gate" },
+        idempotencyKey: "tele-key-move-1",
+      });
+    const before = fakeSent.length;
+    expect((await post()).status).toBe(201);
+    await hook({ message: { message_id: 6, date: 1_800_000_006, chat, migrate_to_chat_id: next.id } });
+    // The same group entry still works, and the same request is answered, not posted again.
+    expect((await post()).status).toBe(201);
+    expect(fakeSent.slice(before).filter((m) => m.text === "Parcel is at the gate")).toHaveLength(1);
   });
 
   it("reads commands and messages as what they are", () => {

@@ -116,6 +116,14 @@ type Row = {
   by_user_id: string | null;
 };
 
+type SendReceipt = {
+  key: string;
+  request_hash: string;
+  state: string;
+  response_json: string | null;
+  created_at: string;
+};
+
 /** How long a used link code is remembered here (codes last ten minutes; re-deliveries, hours). */
 const CODE_MEMORY_MS = 3 * 24 * 60 * 60 * 1000;
 
@@ -354,7 +362,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (owners.length) {
         this.sql.exec(`delete from owners`);
         this.sql.exec(`delete from messages`);
-        this.sql.exec(`delete from sends`);
         this.bumpLinkSeq();
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         setMeta(this.sql, "handover", JSON.stringify(owners));
@@ -366,7 +373,35 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   async handedOver(): Promise<void> {
-    this.sql.exec(`delete from _meta where key = 'handover'`);
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(`delete from _meta where key = 'handover'`);
+      this.sql.exec(`delete from sends`);
+    });
+  }
+
+  /**
+   * What was posted through this id before it became another name for the group: the keys go
+   * with the people, so the same request sent again is answered, not posted again.
+   */
+  async receipts(): Promise<SendReceipt[]> {
+    return this.sql
+      .exec<SendReceipt>(`select key, request_hash, state, response_json, created_at from sends`)
+      .toArray();
+  }
+
+  async adoptReceipts(rows: SendReceipt[]): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      for (const r of rows)
+        this.sql.exec(
+          `insert into sends (key, request_hash, state, response_json, created_at)
+           values (?, ?, ?, ?, ?) on conflict (key) do nothing`,
+          r.key,
+          r.request_hash,
+          r.state,
+          r.response_json,
+          r.created_at,
+        );
+    });
   }
 
   private prune() {

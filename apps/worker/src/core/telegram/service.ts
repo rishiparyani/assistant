@@ -164,12 +164,20 @@ export async function groupMoved(
   // Rarely, someone linked the group under its new id before this arrived: they come over,
   // so the group is one object (their entry in the list becomes the group's own).
   const others = await there.aliasTo(fromChatId);
+  if (others.length) await home.adoptReceipts(await there.receipts());
   for (const { userId, untold } of others) {
     // Applied once, by its own name: a repeat of the move after they took the group off
     // does not put them back.
     const linked = await home.link(userId, to, `move:${to.id}:${userId}`, untold);
-    if (linked.linked)
-      await listLink(env.DB, fromChatId, userId, { linked: true, seq: linked.seq, title: to.title });
+    if (!linked.linked) continue;
+    // Their entry keeps its id and now names the group's own object (unless they already
+    // had one for it, which then stands and this one goes).
+    await env.DB.prepare(
+      `update or ignore telegram_links set chat_id = ? where chat_id = ? and user_id = ? and deleted_at is null`,
+    )
+      .bind(fromChatId, to.id, userId)
+      .run();
+    await listLink(env.DB, fromChatId, userId, { linked: true, seq: linked.seq, title: to.title });
     await env.DB.prepare(
       `update telegram_links set deleted_at = ? where chat_id = ? and user_id = ? and deleted_at is null`,
     )
