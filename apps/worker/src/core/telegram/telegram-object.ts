@@ -116,6 +116,9 @@ type Row = {
   by_user_id: string | null;
 };
 
+/** How long a used link code is remembered here (codes last ten minutes; re-deliveries, hours). */
+const CODE_MEMORY_MS = 3 * 24 * 60 * 60 * 1000;
+
 export class TelegramGroupObject extends DurableObject<Env> {
   /** The test-phase reset: erases everything this object holds (core/objects/storage.ts). */
   async wipe(): Promise<boolean> {
@@ -165,14 +168,34 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (chat.type && getMeta(this.sql, "type") !== chat.type) setMeta(this.sql, "type", chat.type);
   }
 
-  /** Links the group to a person's account (they sent a link code in the group). */
+  /**
+   * Links the group to a person's account (they sent a link code in the group). `code` names
+   * the redemption: the same one is applied here once, so a delivery of it that comes again
+   * later (after the person took the group off) never puts the link back.
+   */
   async link(
     userId: string,
     chat: TelegramChat,
-  ): Promise<{ title: string; already: boolean; key: string | null; seq: number }> {
+    code?: string,
+  ): Promise<{ title: string; already: boolean; key: string | null; seq: number; linked: boolean }> {
     const home = this.home();
-    if (home) return { ...(await home.stub.link(userId, chat)), key: home.key };
+    if (home) return { ...(await home.stub.link(userId, chat, code)), key: home.key };
     return this.ctx.storage.transactionSync(() => {
+      const state = (already: boolean) => ({
+        title: getMeta(this.sql, "title") ?? "",
+        already,
+        key: null,
+        seq: this.linkSeq(),
+        linked: this.owners().includes(userId),
+      });
+      if (code) {
+        this.sql.exec(
+          `delete from _meta where key like 'code:%' and value < ?`,
+          new Date(Date.now() - CODE_MEMORY_MS).toISOString(),
+        );
+        if (getMeta(this.sql, `code:${code}`) !== null) return state(this.owners().includes(userId));
+        setMeta(this.sql, `code:${code}`, nowIso());
+      }
       this.setChat(chat);
       // The bot is plainly in the group again if a code was read there.
       this.sql.exec(`delete from _meta where key = 'left_at'`);
@@ -191,7 +214,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           },
         );
       }
-      return { title: getMeta(this.sql, "title") ?? "", already, key: null, seq: this.linkSeq() };
+      return state(already);
     });
   }
 
@@ -261,13 +284,31 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
-  /** This id is only another name for a group kept elsewhere. Not if someone linked this one. */
-  async aliasTo(key: string): Promise<boolean> {
+  /**
+   * This id becomes only another name for a group kept elsewhere. Anyone who linked the group
+   * under this id in the meantime is handed over (returned here, and again on a repeat until
+   * `handedOver`), so the group is one object: what this one kept is let go.
+   */
+  async aliasTo(key: string): Promise<string[]> {
     return this.ctx.storage.transactionSync(() => {
-      if (this.owners().length) return false;
+      if (getMeta(this.sql, "alias_of") !== null)
+        return JSON.parse(getMeta(this.sql, "handover") ?? "[]") as string[];
+      const owners = this.owners();
+      if (owners.length) {
+        this.sql.exec(`delete from owners`);
+        this.sql.exec(`delete from messages`);
+        this.sql.exec(`delete from sends`);
+        this.bumpLinkSeq();
+        setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
+        setMeta(this.sql, "handover", JSON.stringify(owners));
+      }
       setMeta(this.sql, "alias_of", key);
-      return true;
+      return owners;
     });
+  }
+
+  async handedOver(): Promise<void> {
+    this.sql.exec(`delete from _meta where key = 'handover'`);
   }
 
   private prune() {

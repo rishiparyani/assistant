@@ -95,7 +95,13 @@ export async function redeemCode(
     .bind(row.user_id)
     .first<{ name: string }>();
   if (!person) return null;
-  const linked = await telegramGroupOf(env, chat.id).link(row.user_id, chat);
+  const linked = await telegramGroupOf(env, chat.id).link(row.user_id, chat, hash);
+  if (!linked.linked) {
+    // This code was already used here and the person has since taken the group off: a late
+    // delivery of it is not a new request to link.
+    await env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
+    return null;
+  }
   // A group that got a new id from Telegram is still listed under the one it was linked with.
   const key = linked.key ?? chat.id;
   const listed = await env.DB.prepare(
@@ -152,8 +158,22 @@ export async function groupMoved(
   fromChatId: string,
   to: TelegramChat,
 ): Promise<void> {
-  if (!(await telegramGroupOf(env, fromChatId).movedTo(to))) return;
-  await telegramGroupOf(env, to.id).aliasTo(fromChatId);
+  const home = telegramGroupOf(env, fromChatId);
+  if (!(await home.movedTo(to))) return;
+  const there = telegramGroupOf(env, to.id);
+  // Rarely, someone linked the group under its new id before this arrived: they come over,
+  // so the group is one object (their entry in the list becomes the group's own).
+  const others = await there.aliasTo(fromChatId);
+  for (const userId of others) {
+    const linked = await home.link(userId, to);
+    await listLink(env.DB, fromChatId, userId, { linked: true, seq: linked.seq, title: to.title });
+    await env.DB.prepare(
+      `update telegram_links set deleted_at = ? where chat_id = ? and user_id = ? and deleted_at is null`,
+    )
+      .bind(new Date().toISOString(), to.id, userId)
+      .run();
+  }
+  if (others.length) await there.handedOver();
 }
 
 type LinkRow = { id: string; chat_id: string; title: string; linked_at: string };
