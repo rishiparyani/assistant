@@ -19,7 +19,7 @@ import {
 export const TELEGRAM_WEBHOOK_PATH = "/api/telegram/webhook";
 
 type TgUser = { id: number; is_bot?: boolean; first_name?: string; last_name?: string; username?: string };
-type TgChat = { id: number; type: string; title?: string };
+type TgChat = { id: number; type: string; title?: string; is_forum?: boolean };
 type TgMessage = {
   message_id: number;
   date: number;
@@ -29,7 +29,14 @@ type TgMessage = {
   sender_chat?: { title?: string };
   text?: string;
   caption?: string;
-  reply_to_message?: { message_id: number };
+  reply_to_message?: { message_id: number; forum_topic_created?: { name?: string } };
+  /** The topic a message is in (only meaningful with `is_topic_message`). */
+  message_thread_id?: number;
+  is_topic_message?: boolean;
+  forum_topic_created?: { name?: string };
+  forum_topic_edited?: { name?: string };
+  forum_topic_closed?: unknown;
+  forum_topic_reopened?: unknown;
   new_chat_title?: string;
   migrate_to_chat_id?: number;
   [key: string]: unknown;
@@ -66,6 +73,10 @@ const nameOf = (m: TgMessage) =>
 export function toIncoming(m: TgMessage): IncomingMessage | null {
   const kind = typeof m.text === "string" ? "text" : (KINDS.find((k) => m[k] !== undefined) ?? null);
   if (!kind) return null;
+  const topic = m.is_topic_message && typeof m.message_thread_id === "number" ? m.message_thread_id : null;
+  // In a topic, a message that replies to nothing still "replies" to the notice that made the
+  // topic: that is where it is, not what it answers.
+  const reply = m.reply_to_message?.message_id ?? null;
   return {
     tgId: m.message_id,
     at: new Date(m.date * 1000).toISOString(),
@@ -73,12 +84,35 @@ export function toIncoming(m: TgMessage): IncomingMessage | null {
     fromName: nameOf(m),
     kind,
     text: m.text ?? m.caption ?? "",
-    replyTo: m.reply_to_message?.message_id ?? null,
+    replyTo: reply !== null && reply === topic ? null : reply,
     editedAt: m.edit_date ? new Date(m.edit_date * 1000).toISOString() : null,
+    topic,
+    topicName: topic === null ? null : (m.reply_to_message?.forum_topic_created?.name ?? null),
   };
 }
 
-const chatOf = (c: TgChat): TelegramChat => ({ id: String(c.id), title: c.title ?? "", type: c.type });
+/** Telegram's notice that a topic was made, renamed, closed or opened again; null for anything else. */
+export function toTopicEvent(m: TgMessage): Extract<Incoming, { type: "topic" }> | null {
+  const topic = m.message_thread_id;
+  if (typeof topic !== "number") return null;
+  // Telegram numbers a chat's messages in order, notices included.
+  const seq = m.message_id;
+  if (m.forum_topic_created) return { type: "topic", topic, seq, name: m.forum_topic_created.name ?? "" };
+  if (m.forum_topic_edited)
+    return typeof m.forum_topic_edited.name === "string"
+      ? { type: "topic", topic, seq, name: m.forum_topic_edited.name }
+      : null;
+  if (m.forum_topic_closed !== undefined) return { type: "topic", topic, seq, closed: true };
+  if (m.forum_topic_reopened !== undefined) return { type: "topic", topic, seq, closed: false };
+  return null;
+}
+
+const chatOf = (c: TgChat): TelegramChat => ({
+  id: String(c.id),
+  title: c.title ?? "",
+  type: c.type,
+  ...(c.type === "supergroup" ? { forum: c.is_forum === true } : {}),
+});
 const isGroup = (c: TgChat) => c.type === "group" || c.type === "supergroup";
 
 /** "/link CODE" or "/link@botname CODE": the code, or null when it isn't that command. */
@@ -183,6 +217,11 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
   const group = telegramGroupOf(env, chat.id);
   if (typeof m.new_chat_title === "string") {
     await group.receive(chat, { type: "title", title: m.new_chat_title });
+    return;
+  }
+  const topic = edited ? null : toTopicEvent(m);
+  if (topic) {
+    await group.receive(chat, topic);
     return;
   }
   const incoming = toIncoming(m);

@@ -1500,3 +1500,16 @@ It narrows "A first home with things to start" (2026-11-12), which put the examp
 - **We still don't read people's data:** no log, admin number or audit entry carries a message's words (the audit says a message was posted and how long it was).
 - **Not offered to the in-app assistant yet, and no screen.** It is a connector for outside assistants; if it earns a place in the app it gets a screen then.
 - The alerts' way of finding the owner's chat (asking Telegram for the bot's recent messages) stops working once a webhook is set, so the webhook now saves the first private chat when none is saved, as before.
+
+## 2026-12-14: Telegram topics, buttons and pages
+
+The owner, once his test group was linked and working (2026-12-14): topics, buttons under the bot's messages and polls, and a page that opens inside Telegram, "Do all of it and then let me know." Built one part at a time; this entry grows with each.
+
+**Topics.** A group with topics turned on keeps each message with its topic. Two more operations: `telegram_topics` (the topics known: made through here, or with something said in them since linking) and `telegram_topic_create`; `telegram_read` and `telegram_send` take a `topic_id` ("general" reads what is outside every topic).
+
+- **Generic, like the rest of the connector:** a topic is a name in a group. What a topic is for (one per event, one per subject) is the assistant's and the person's business, not the app's (architecture rule 15).
+- **In the group's object** (object migration: `messages.topic`, table `topics`); nothing new in D1. Topics get their own ULIDs; Telegram's numbers never leave the object.
+- **Making a topic** is once per key like posting (the same key store and the same rule for an answer that never arrives). An open topic's name can't be taken twice through here: the second request is refused with the first one's id (rule 10, no guessing between look-alikes). Telegram needs the group to have topics on and the bot to be an admin who may manage topics; when it says no, the error says exactly that.
+- **What Telegram doesn't tell a bot:** topics that existed before linking are learnt from the first thing said in them (with the name they were made with), and a topic deleted in Telegram is not reported, so it stays listed until the group is taken off.
+- **A reply goes where the message replied to is**; a reply named for another topic is refused.
+- **Telegram's notices about a topic are ordered by their own numbers**, not by when they arrive: a rename or a close that comes late or twice never replaces newer news. Two requests for the same new name at the same moment make one topic (the second is refused while the first is with Telegram).

@@ -19,7 +19,7 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError } from "../objects/errors.ts";
-import { TelegramError, sendMessage } from "./client.ts";
+import { TelegramError, createTopic, sendMessage } from "./client.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -52,6 +52,27 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index sends_created_idx on sends (created_at);
   `,
+  // Topics (a group with topics turned on): which topic a message is in, and the topics seen.
+  `
+  alter table messages add column topic integer;
+  create index messages_topic_idx on messages (topic, tg_id);
+  create table topics (
+    tg_id integer primary key,
+    id text not null,
+    name text not null,
+    closed integer not null default 0,
+    created_at text not null
+  );
+  create unique index topics_id_idx on topics (id);
+  `,
+  // Telegram's notices about a topic can arrive late or twice: each kind of news remembers
+  // the number of the notice it came from, and only a later one replaces it. And the look
+  // for an open topic's name has its own index.
+  `
+  alter table topics add column name_seq integer not null default 0;
+  alter table topics add column closed_seq integer not null default 0;
+  create index topics_open_name_idx on topics (lower(name)) where closed = 0;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -63,7 +84,11 @@ export interface TelegramChat {
   id: string;
   title: string;
   type: string;
+  /** The group has topics turned on. */
+  forum?: boolean;
 }
+
+const TOPIC_NAME_MAX = 128;
 
 /** A message as Telegram delivered it, already reduced to what is kept. */
 export interface IncomingMessage {
@@ -75,11 +100,20 @@ export interface IncomingMessage {
   text: string;
   replyTo: number | null;
   editedAt: string | null;
+  /** Telegram's number for the topic it is in; null outside topics. */
+  topic?: number | null;
+  /** That topic's name as this message carried it (the name it was made with), if it did. */
+  topicName?: string | null;
 }
 
 export type Incoming =
   | { type: "message"; message: IncomingMessage }
   | { type: "title"; title: string }
+  /**
+   * A topic was made, renamed, closed or opened again (only what is given changes). `seq` is
+   * Telegram's number for the notice, which orders them however they arrive.
+   */
+  | { type: "topic"; topic: number; seq: number; name?: string; closed?: boolean }
   | { type: "left" }
   | { type: "joined" };
 
@@ -93,11 +127,23 @@ export interface TelegramMessageView {
   text: string;
   reply_to: string | null;
   edited: boolean;
+  /** The topic it is in (an id from the topics list); null outside topics. */
+  topic_id: string | null;
+}
+
+export interface TelegramTopicView {
+  id: string;
+  name: string;
+  closed: boolean;
+  messages: number;
+  last_message_at: string | null;
 }
 
 export interface TelegramGroupSummary {
   title: string;
   type: string;
+  /** The group has topics turned on. */
+  topics: boolean;
   /** The bot is no longer in the group: nothing new arrives and nothing can be posted. */
   left: boolean;
   messages: number;
@@ -114,6 +160,7 @@ type Row = {
   reply_to: number | null;
   edited_at: string | null;
   by_user_id: string | null;
+  topic: number | null;
 };
 
 type SendReceipt = {
@@ -137,6 +184,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   private sql: SqlStorage;
+  /**
+   * Names of topics on their way to Telegram right now (lower case). Held in memory: it only
+   * matters while this object is waiting on Telegram, and the object stays up for that long.
+   */
+  private topicsBeingMade = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -177,6 +229,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (getMeta(this.sql, "chat_id") !== chat.id) setMeta(this.sql, "chat_id", chat.id);
     if (chat.title && getMeta(this.sql, "title") !== chat.title) setMeta(this.sql, "title", chat.title);
     if (chat.type && getMeta(this.sql, "type") !== chat.type) setMeta(this.sql, "type", chat.type);
+    if (chat.forum !== undefined && (getMeta(this.sql, "forum") === "1") !== chat.forum)
+      setMeta(this.sql, "forum", chat.forum ? "1" : "0");
   }
 
   /**
@@ -310,10 +364,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
       if (ev.type === "joined") return void this.sql.exec(`delete from _meta where key = 'left_at'`);
       if (ev.type === "title") return setMeta(this.sql, "title", ev.title);
+      if (ev.type === "topic") return this.seeTopic(ev.topic, ev);
       const m = ev.message;
+      // A topic is known from the first thing said in it (its name may come later).
+      if (m.topic != null) this.seeTopic(m.topic, { found: m.topicName ?? "" });
       this.sql.exec(
-        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at, topic)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (tg_id) do update set
            text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at
          where excluded.edited_at is not null
@@ -327,10 +384,54 @@ export class TelegramGroupObject extends DurableObject<Env> {
         m.text.slice(0, TEXT_MAX),
         m.replyTo,
         m.editedAt,
+        m.topic ?? null,
       );
       this.prune();
     });
     return "kept";
+  }
+
+  /**
+   * Notes a topic. `name` and `closed` are news from Telegram, numbered by `seq` (the notice's
+   * own number): each replaces what is known only when it is later than the news already
+   * taken, so a notice that arrives late or again changes nothing. `found` is the name a
+   * message carried (the one the topic was made with), used only while no news of a name has
+   * come. Returns the topic's id here.
+   */
+  private seeTopic(
+    topic: number,
+    o: { seq?: number; name?: string; closed?: boolean; found?: string },
+  ): string {
+    this.sql.exec(
+      `insert into topics (tg_id, id, name, created_at) values (?, ?, '', ?) on conflict (tg_id) do nothing`,
+      topic,
+      ulid(),
+      nowIso(),
+    );
+    const seq = o.seq ?? 0;
+    if (o.name !== undefined)
+      this.sql.exec(
+        `update topics set name = ?, name_seq = ? where tg_id = ? and name_seq < ?`,
+        o.name.slice(0, TOPIC_NAME_MAX),
+        seq,
+        topic,
+        seq,
+      );
+    else if (o.found)
+      this.sql.exec(
+        `update topics set name = ? where tg_id = ? and name = '' and name_seq = 0`,
+        o.found.slice(0, TOPIC_NAME_MAX),
+        topic,
+      );
+    if (o.closed !== undefined)
+      this.sql.exec(
+        `update topics set closed = ?, closed_seq = ? where tg_id = ? and closed_seq < ?`,
+        o.closed ? 1 : 0,
+        seq,
+        topic,
+        seq,
+      );
+    return this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, topic).one().id;
   }
 
   /**
@@ -345,6 +446,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (was === to.id && getMeta(this.sql, "moved_from") !== null) return true;
       if (!this.owners().length) return false;
       this.sql.exec(`delete from messages`);
+      this.sql.exec(`delete from topics`);
       if (was) setMeta(this.sql, "moved_from", was);
       this.setChat(to);
       return true;
@@ -365,6 +467,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (owners.length) {
         this.sql.exec(`delete from owners`);
         this.sql.exec(`delete from messages`);
+        this.sql.exec(`delete from topics`);
         this.bumpLinkSeq();
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         setMeta(this.sql, "handover", JSON.stringify(owners));
@@ -439,6 +542,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return {
       title: getMeta(this.sql, "title") ?? "",
       type: getMeta(this.sql, "type") ?? "group",
+      topics: getMeta(this.sql, "forum") === "1",
       left: getMeta(this.sql, "left_at") !== null,
       messages: stats.n,
       last_message_at: stats.last,
@@ -452,6 +556,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const hit = this.sql.exec<{ id: string }>(`select id from messages where tg_id = ?`, tg).toArray()[0];
       if (hit) ids.set(tg, hit.id);
     }
+    const topics = new Map<number, string>();
+    for (const tg of new Set(rows.map((r) => r.topic).filter((x): x is number => x !== null))) {
+      const hit = this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, tg).toArray()[0];
+      if (hit) topics.set(tg, hit.id);
+    }
     return rows.map((r) => ({
       id: r.id,
       at: r.at,
@@ -461,7 +570,42 @@ export class TelegramGroupObject extends DurableObject<Env> {
       text: r.text,
       reply_to: r.reply_to === null ? null : (ids.get(r.reply_to) ?? null),
       edited: r.edited_at !== null,
+      topic_id: r.topic === null ? null : (topics.get(r.topic) ?? null),
     }));
+  }
+
+  /** The topic with this id; 404 when there is none. */
+  private topicOf(id: string): { tg_id: number; name: string; closed: number } {
+    const row = this.sql
+      .exec<{ tg_id: number; name: string; closed: number }>(
+        `select tg_id, name, closed from topics where id = ?`,
+        id,
+      )
+      .toArray()[0];
+    if (!row) throw new ObjectError("not_found", "No such topic in this group");
+    return row;
+  }
+
+  /** The topics seen in this group (made here, or with something said in them since linking). */
+  async topics(userId: string): Promise<{ topics: TelegramTopicView[] }> {
+    this.need(userId);
+    const rows = this.sql
+      .exec<{ id: string; name: string; closed: number; n: number; last: string | null }>(
+        `select t.id, t.name, t.closed,
+           (select count(*) from messages m where m.topic = t.tg_id) as n,
+           (select max(at) from messages m where m.topic = t.tg_id) as last
+         from topics t order by t.tg_id`,
+      )
+      .toArray();
+    return {
+      topics: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        closed: r.closed === 1,
+        messages: r.n,
+        last_message_at: r.last,
+      })),
+    };
   }
 
   /**
@@ -470,9 +614,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   async read(
     userId: string,
-    o: { limit: number; before?: string; after?: string },
+    o: { limit: number; before?: string; after?: string; topic?: string },
   ): Promise<{ messages: TelegramMessageView[]; more: boolean }> {
     this.need(userId);
+    // Only one topic's messages ("general": the ones outside every topic).
+    const where =
+      o.topic === undefined
+        ? { sql: "", args: [] as number[] }
+        : o.topic === "general"
+          ? { sql: " and topic is null", args: [] as number[] }
+          : { sql: " and topic = ?", args: [this.topicOf(o.topic).tg_id] };
     const tgOf = (id: string) => {
       const row = this.sql
         .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, id)
@@ -480,13 +631,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!row) throw new ObjectError("not_found", "No such message in this group (it may be too old)");
       return row.tg_id;
     };
-    const cols = `id, tg_id, at, from_name, kind, text, reply_to, edited_at, by_user_id`;
+    const cols = `id, tg_id, at, from_name, kind, text, reply_to, edited_at, by_user_id, topic`;
     let rows: Row[];
     if (o.after) {
       rows = this.sql
         .exec<Row>(
-          `select ${cols} from messages where tg_id > ? order by tg_id asc limit ?`,
+          `select ${cols} from messages where tg_id > ?${where.sql} order by tg_id asc limit ?`,
           tgOf(o.after),
+          ...where.args,
           o.limit + 1,
         )
         .toArray();
@@ -495,8 +647,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     }
     rows = this.sql
       .exec<Row>(
-        `select ${cols} from messages where tg_id < ? order by tg_id desc limit ?`,
+        `select ${cols} from messages where tg_id < ?${where.sql} order by tg_id desc limit ?`,
         o.before ? tgOf(o.before) : Number.MAX_SAFE_INTEGER,
+        ...where.args,
         o.limit + 1,
       )
       .toArray();
@@ -505,18 +658,26 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * Posts in the group as the bot. Once per key (architecture rule 8): the key is taken
-   * before Telegram is called, so a second request with it never posts again, and the result
-   * is kept with it. Sending waits on Telegram, so this can't be one SQLite transaction.
+   * Something done in Telegram as the bot, once per key (architecture rule 8): the key is
+   * taken before Telegram is called, so a second request with it never does it again, and the
+   * result is kept with it. It waits on Telegram, so this can't be one SQLite transaction.
+   * `prepare` checks what a new request needs (a request already answered stays answered
+   * without it); `keep` writes what Telegram did, and is told whether the group still has the
+   * chat id it was done under.
    */
-  async send(
-    actor: Actor,
-    input: { text: string; replyTo?: string },
-    key: string | null,
-  ): Promise<TelegramMessageView> {
-    const userId = actor.userId ?? "";
+  private async outward<P, S, T>(o: {
+    userId: string;
+    key: string | null;
+    hash: string;
+    /** What it was, for the words of a failure: "message" / "posted", "topic" / "made". */
+    thing: string;
+    done: string;
+    prepare: () => P;
+    call: (chatId: string, p: P) => Promise<S>;
+    keep: (s: S, p: P, sameChat: boolean) => T;
+  }): Promise<T> {
+    const { userId, key, hash, thing, done } = o;
     this.need(userId);
-    const hash = await hashOf({ text: input.text, replyTo: input.replyTo ?? null });
     if (key) {
       const taken = this.ctx.storage.transactionSync(() => {
         this.sql.exec(
@@ -537,33 +698,25 @@ export class TelegramGroupObject extends DurableObject<Env> {
           throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
             reason: "idempotency_key_reused",
           });
-        if (taken.state === "sent" && taken.response_json)
-          return JSON.parse(taken.response_json) as TelegramMessageView;
+        if (taken.state === "sent" && taken.response_json) return JSON.parse(taken.response_json) as T;
         // Still "sending": on its way right now, or its outcome was never learnt (Telegram's
         // answer was lost, or this object stopped mid-way). Either way it is never sent again
         // for this key: a second copy in front of the whole group is worse than a missing one.
         throw new ObjectError(
           "conflict",
-          "This message may already have been posted (Telegram's answer didn't arrive). Read the group to check; to post it again, send it as a new request.",
+          `This ${thing} may already have been ${done} (Telegram's answer didn't arrive). Read the group to check; to do it again, send it as a new request.`,
           { reason: "send_outcome_unknown" },
         );
       }
     }
-    // Only a new post needs the bot in the group; one already answered above stays answered.
+    // Only a new request needs the bot in the group; one already answered above stays answered.
     if (getMeta(this.sql, "left_at") !== null)
       throw new ObjectError("conflict", "The bot is no longer in this group. Add it again to post.");
     const chatId = getMeta(this.sql, "chat_id");
     if (!chatId) throw new ObjectError("not_found", "No such Telegram group");
-    // Only now the message replied to: a request already answered above must stay answered
-    // even when that message has since gone (pruned, or the group got a new id).
-    let replyTg: number | null = null;
-    if (input.replyTo) {
-      const row = this.sql
-        .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, input.replyTo)
-        .toArray()[0];
-      if (!row) throw new ObjectError("not_found", "No such message to reply to in this group");
-      replyTg = row.tg_id;
-    }
+    // Only now what the request names (a message replied to, a topic): a request already
+    // answered above must stay answered even when that has since gone.
+    const prepared = o.prepare();
     // The key is taken before Telegram is called (nothing waits between here and the look above).
     if (key)
       this.sql.exec(
@@ -572,22 +725,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
         hash,
         nowIso(),
       );
-    // What a finished send must still find true (an unlink meanwhile erases and bumps this).
+    // What a finished call must still find true (an unlink meanwhile erases and bumps this).
     const linked = getMeta(this.sql, "linked_gen") ?? "0";
-    let sent: { messageId: number; at: string };
+    let result: S;
     try {
-      sent = await sendMessage(this.env, chatId, input.text, replyTg);
+      result = await o.call(chatId, prepared);
     } catch (err) {
       const kind = err instanceof TelegramError ? err.kind : "unreachable";
-      // No answer (a timeout, a dropped connection): Telegram may have posted it. The key
+      // No answer (a timeout, a dropped connection): Telegram may have done it. The key
       // stays taken, so the same request is never sent a second time.
       if (kind === "unreachable")
         throw new ObjectError(
           "conflict",
-          "Telegram didn't answer, so the message may or may not have been posted. Read the group to check before posting it again.",
+          `Telegram didn't answer, so the ${thing} may or may not have been ${done}. Read the group to check before doing it again.`,
           { reason: "send_outcome_unknown" },
         );
-      // Telegram said no: nothing was posted, so the same request can be tried again.
+      // Telegram said no: nothing was done, so the same request can be tried again.
       if (key) this.sql.exec(`delete from sends where key = ? and state = 'sending'`, key);
       if (kind === "gone") {
         setMeta(this.sql, "left_at", nowIso());
@@ -599,49 +752,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
           "Telegram is limiting the bot right now. Try again in a minute.",
         );
       if (kind === "not_set_up") throw new ObjectError("conflict", "Telegram isn't set up for this app yet.");
-      throw new ObjectError("internal", "Telegram didn't take the message. Nothing was posted.");
+      throw err;
     }
     return this.ctx.storage.transactionSync(() => {
       // The group was taken off while Telegram was answering: what was erased stays erased.
       if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || !this.owners().includes(userId))
         throw new ObjectError(
           "conflict",
-          "The group was taken off your account while this was being sent. It was posted in Telegram, and nothing of it is kept here.",
+          `The group was taken off your account while this was being done. The ${thing} was ${done} in Telegram, and nothing of it is kept here.`,
         );
-      const id = ulid();
-      // The group got a new id while Telegram was answering: this was posted under the old
-      // numbers, which are no longer kept (the request is still answered and remembered).
-      if (getMeta(this.sql, "chat_id") === chatId) {
-        this.sql.exec(
-          `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id)
-           values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?)
-           on conflict (tg_id) do nothing`,
-          id,
-          sent.messageId,
-          sent.at,
-          input.text,
-          replyTg,
-          userId,
-        );
-        this.prune();
-      }
-      audit(this.sql, actor, {
-        action: "telegram.send",
-        entityType: "telegram_message",
-        entityId: id,
-        // Never the words: the audit says that a message was posted, not what it said.
-        after: { tg_id: sent.messageId, chars: input.text.length },
-      });
-      const view: TelegramMessageView = {
-        id,
-        at: sent.at,
-        from: "Bot",
-        from_bot: true,
-        kind: "text",
-        text: input.text,
-        reply_to: input.replyTo ?? null,
-        edited: false,
-      };
+      const view = o.keep(result, prepared, getMeta(this.sql, "chat_id") === chatId);
       if (key)
         this.sql.exec(
           `update sends set state = 'sent', response_json = ? where key = ?`,
@@ -650,6 +770,167 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       return view;
     });
+  }
+
+  /** Posts in the group as the bot, in one of its topics when given. */
+  async send(
+    actor: Actor,
+    input: { text: string; replyTo?: string; topic?: string },
+    key: string | null,
+  ): Promise<TelegramMessageView> {
+    const userId = actor.userId ?? "";
+    try {
+      return await this.outward({
+        userId,
+        key,
+        hash: await hashOf({
+          text: input.text,
+          replyTo: input.replyTo ?? null,
+          ...(input.topic ? { topic: input.topic } : {}),
+        }),
+        thing: "message",
+        done: "posted",
+        prepare: () => {
+          let replyTg: number | null = null;
+          let topicTg: number | null = null;
+          if (input.replyTo) {
+            const row = this.sql
+              .exec<{
+                tg_id: number;
+                topic: number | null;
+              }>(`select tg_id, topic from messages where id = ?`, input.replyTo)
+              .toArray()[0];
+            if (!row) throw new ObjectError("not_found", "No such message to reply to in this group");
+            replyTg = row.tg_id;
+            // A reply goes where the message replied to is.
+            topicTg = row.topic;
+          }
+          if (input.topic) {
+            const topic = this.topicOf(input.topic);
+            if (input.replyTo && topic.tg_id !== topicTg)
+              throw new ObjectError("conflict", "The message replied to is not in that topic");
+            if (topic.closed)
+              throw new ObjectError("conflict", "This topic is closed. Open it again in Telegram to post.");
+            topicTg = topic.tg_id;
+          }
+          return { replyTg, topicTg };
+        },
+        call: (chatId, p) => sendMessage(this.env, chatId, input.text, p.replyTg, p.topicTg),
+        keep: (sent, p, sameChat) => {
+          const id = ulid();
+          // The group got a new id while Telegram was answering: this was posted under the old
+          // numbers, which are no longer kept (the request is still answered and remembered).
+          if (sameChat) {
+            this.sql.exec(
+              `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic)
+               values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?)
+               on conflict (tg_id) do nothing`,
+              id,
+              sent.messageId,
+              sent.at,
+              input.text,
+              p.replyTg,
+              userId,
+              p.topicTg,
+            );
+            this.prune();
+          }
+          audit(this.sql, actor, {
+            action: "telegram.send",
+            entityType: "telegram_message",
+            entityId: id,
+            // Never the words: the audit says that a message was posted, not what it said.
+            after: { tg_id: sent.messageId, chars: input.text.length },
+          });
+          const view: TelegramMessageView = {
+            id,
+            at: sent.at,
+            from: "Bot",
+            from_bot: true,
+            kind: "text",
+            text: input.text,
+            reply_to: input.replyTo ?? null,
+            edited: false,
+            topic_id:
+              p.topicTg === null
+                ? null
+                : (this.sql
+                    .exec<{ id: string }>(`select id from topics where tg_id = ?`, p.topicTg)
+                    .toArray()[0]?.id ?? null),
+          };
+          return view;
+        },
+      });
+    } catch (err) {
+      if (err instanceof TelegramError)
+        throw new ObjectError("internal", "Telegram didn't take the message. Nothing was posted.");
+      throw err;
+    }
+  }
+
+  /**
+   * Makes a topic in the group (it must have topics turned on, and the bot must be an admin
+   * there who may manage topics). A name already in use by an open topic is refused, with
+   * that topic's id, so nothing is posted to a look-alike by mistake.
+   */
+  async createTopic(actor: Actor, input: { name: string }, key: string | null): Promise<TelegramTopicView> {
+    const userId = actor.userId ?? "";
+    const name = input.name.trim().slice(0, TOPIC_NAME_MAX);
+    let reserved = false;
+    try {
+      return await this.outward({
+        userId,
+        key,
+        hash: await hashOf({ topic: name }),
+        thing: "topic",
+        done: "made",
+        prepare: () => {
+          // Two requests for one name at the same moment: the second finds the first on its
+          // way (Telegram is still answering, so there is no topic to point at yet).
+          if (this.topicsBeingMade.has(name.toLowerCase()))
+            throw new ObjectError("conflict", "A topic with this name is being made right now", {
+              reason: "name_taken",
+            });
+          const same = this.sql
+            .exec<{
+              id: string;
+            }>(`select id from topics where lower(name) = lower(?) and closed = 0 limit 1`, name)
+            .toArray()[0];
+          if (same)
+            throw new ObjectError("conflict", "A topic with this name already exists in the group", {
+              reason: "name_taken",
+              topic_id: same.id,
+            });
+          this.topicsBeingMade.add(name.toLowerCase());
+          reserved = true;
+          return null;
+        },
+        call: (chatId) => createTopic(this.env, chatId, name),
+        keep: (made, _p, sameChat) => {
+          // Telegram's own notice of the new topic may have arrived first: one row either way
+          // (the notice that a topic was made carries the topic's own number).
+          const id = sameChat ? this.seeTopic(made.topic, { seq: made.topic, name }) : ulid();
+          audit(this.sql, actor, {
+            action: "telegram.topic_create",
+            entityType: "telegram_topic",
+            entityId: id,
+            // Never the name: only that a topic was made.
+            after: { tg_id: made.topic, chars: name.length },
+          });
+          return { id, name, closed: false, messages: 0, last_message_at: null };
+        },
+      });
+    } catch (err) {
+      if (err instanceof TelegramError)
+        throw new ObjectError(
+          "conflict",
+          "Telegram didn't make the topic. The group needs topics turned on (group settings in Telegram), and the bot must be an admin there who may manage topics.",
+          { reason: "topics_unavailable" },
+        );
+      throw err;
+    } finally {
+      if (reserved) this.topicsBeingMade.delete(name.toLowerCase());
+    }
   }
 
   /**
@@ -668,6 +949,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const last = this.owners().length === 0;
       if (last) {
         this.sql.exec(`delete from messages`);
+        this.sql.exec(`delete from topics`);
         this.sql.exec(`delete from sends`);
         // A send still waiting on Telegram finds this changed and keeps nothing.
         setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
