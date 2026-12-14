@@ -455,18 +455,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
           "The group was taken off your account while this was being sent. It was posted in Telegram, and nothing of it is kept here.",
         );
       const id = ulid();
-      this.sql.exec(
-        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id)
-         values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?)
-         on conflict (tg_id) do nothing`,
-        id,
-        sent.messageId,
-        sent.at,
-        input.text,
-        replyTg,
-        userId,
-      );
-      this.prune();
+      // The group got a new id while Telegram was answering: this was posted under the old
+      // numbers, which are no longer kept (the request is still answered and remembered).
+      if (getMeta(this.sql, "chat_id") === chatId) {
+        this.sql.exec(
+          `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id)
+           values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?)
+           on conflict (tg_id) do nothing`,
+          id,
+          sent.messageId,
+          sent.at,
+          input.text,
+          replyTg,
+          userId,
+        );
+        this.prune();
+      }
       audit(this.sql, actor, {
         action: "telegram.send",
         entityType: "telegram_message",

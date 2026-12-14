@@ -599,6 +599,32 @@ describe("Telegram groups", () => {
     expect(fakeSent.slice(before)[0]?.chatId).toBe(next.id);
   });
 
+  it("keeps nothing from a send that finishes after the group got a new id, and still answers it", async () => {
+    const me = await signUp("Test Tele Late Move");
+    const { chat, group } = await link(me, { ...newChat("Test Late Move"), type: "group" });
+    let release!: () => void;
+    fakeNext.hold = new Promise<void>((r) => (release = r));
+    const post = () =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "Sent just before the move" },
+        idempotencyKey: "tele-late-move-1",
+      });
+    const sending = post();
+    for (let i = 0; i < 50 && fakeNext.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.hold).toBeNull();
+    const next = { id: String(chat.id - 17_000_000), title: chat.title, type: "supergroup" };
+    await groupMoved({ DB: db(), TELEGRAM: (env as unknown as Env).TELEGRAM }, String(chat.id), next);
+    release();
+    expect((await sending).status).toBe(201);
+    // Its number belongs to the old id, so it is not among the group's messages now.
+    const page = await json<{ messages: unknown[] }>(await read(me.cookie, group.id));
+    expect(page.messages).toEqual([]);
+    const before = fakeSent.length;
+    expect((await post()).status).toBe(201);
+    expect(fakeSent.length).toBe(before);
+  });
+
   it("reads commands and messages as what they are", () => {
     expect(linkCommand("/link ABCD2345")).toBe("ABCD2345");
     expect(linkCommand("/link@fake_test_bot abcd2345 ")).toBe("abcd2345");
