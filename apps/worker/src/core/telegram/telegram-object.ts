@@ -755,6 +755,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
   async redraw(tgId: number): Promise<void> {
     const home = this.home();
     if (home) return home.stub.redraw(tgId);
+    // One drawing of a message at a time: the next waits, then draws what stands then.
+    const mine = (this.drawing.get(tgId) ?? Promise.resolve()).then(() => this.redrawNow(tgId));
+    this.drawing.set(tgId, mine);
+    try {
+      await mine;
+    } finally {
+      if (this.drawing.get(tgId) === mine) this.drawing.delete(tgId);
+    }
+  }
+
+  private drawing = new Map<number, Promise<void>>();
+
+  private async redrawNow(tgId: number): Promise<void> {
     const waiting = () =>
       this.sql.exec<{ redraw: number }>(`select redraw from messages where tg_id = ?`, tgId).toArray()[0]
         ?.redraw ?? 0;
@@ -995,6 +1008,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .exec<{ tg_id: number }>(`select tg_id from messages where redraw > 0 order by tg_id limit 20`)
       .toArray())
       await this.redraw(tg_id);
+    // More than one lot was waiting (or one came in meanwhile): the next lot soon.
+    const more = this.sql.exec(`select 1 from messages where redraw > 0 limit 1`).toArray().length > 0;
+    if (more && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
   }
 
   /** The topic with this id; 404 when there is none. */

@@ -68,10 +68,13 @@ export const fakeNext: {
   lost: boolean;
   refused: boolean;
   hold: Promise<void> | null;
-  /** The next redraw of a message's buttons doesn't reach Telegram at all. */
-  editDown: boolean;
+  /** This many of the next redraws of a message's buttons don't reach Telegram at all. */
+  editDown: number;
+  /** The next redraw of a message's buttons waits on this before Telegram takes it. */
+  editHold: Promise<void> | null;
 } = {
-  editDown: false,
+  editDown: 0,
+  editHold: null,
   lost: false,
   refused: false,
   hold: null,
@@ -196,9 +199,14 @@ export async function editKeyboard(
   keyboard: Keyboard,
 ): Promise<void> {
   if (isFake(env)) {
-    if (fakeNext.editDown) {
-      fakeNext.editDown = false;
+    if (fakeNext.editDown > 0) {
+      fakeNext.editDown--;
       throw new TelegramError(0, "unreachable");
+    }
+    if (fakeNext.editHold) {
+      const hold = fakeNext.editHold;
+      fakeNext.editHold = null;
+      await hold;
     }
     return void fakeEdits.push({ chatId, messageId, keyboard });
   }

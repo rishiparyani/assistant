@@ -1482,9 +1482,9 @@ describe("Telegram groups", () => {
     });
     const tg = fakeLastMessageId();
     const edits = fakeEdits.length;
-    fakeNext.editDown = true;
+    fakeNext.editDown = 1;
     expect((await tap(chat, tg, ANU, "c:0", "tap-redraw-1")).status).toBe(200);
-    expect(fakeNext.editDown).toBe(false);
+    expect(fakeNext.editDown).toBe(0);
     expect(fakeEdits).toHaveLength(edits);
     // The same tap delivered again doesn't draw; the object's own later look does.
     await tap(chat, tg, ANU, "c:0", "tap-redraw-1");
@@ -1496,6 +1496,48 @@ describe("Telegram groups", () => {
     // Nothing is left waiting: a later look draws nothing more.
     await runDurableObjectAlarm(stub);
     expect(fakeEdits).toHaveLength(edits + 1);
+  });
+
+  it("leaves the newest counts showing when two drawings overlap, and works through a long wait list", async () => {
+    const me = await signUp("Test Tele Redraw Order");
+    const { chat, group } = await link(me);
+    const post = (text: string, key: string) =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text, buttons: [{ text: "OK" }] },
+        idempotencyKey: key,
+      });
+    await post("Gate code changes tonight. OK?", "tele-redraw-order-1");
+    const tg = fakeLastMessageId();
+    // Anu's drawing is slow to reach Telegram; Biju taps meanwhile.
+    let release = () => {};
+    fakeNext.editHold = new Promise<void>((r) => (release = r));
+    const first = tap(chat, tg, ANU, "c:0");
+    for (let i = 0; i < 50 && fakeNext.editHold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.editHold).toBeNull();
+    const second = tap(chat, tg, BIJU, "c:0");
+    await new Promise((r) => setTimeout(r, 100));
+    release();
+    await Promise.all([first, second]);
+    expect(fakeEdits.at(-1)).toMatchObject({ messageId: tg, keyboard: [[{ text: "OK · 2" }]] });
+
+    // Telegram can't be reached for a while: 21 messages wait for their counts.
+    const tgs: number[] = [];
+    for (let i = 0; i < 21; i++) {
+      await post(`Notice ${i + 1}. OK?`, `tele-redraw-many-${i}`);
+      tgs.push(fakeLastMessageId());
+    }
+    fakeNext.editDown = 21;
+    for (const id of tgs) await tap(chat, id, ANU, "c:0");
+    expect(fakeNext.editDown).toBe(0);
+    const edits = fakeEdits.length;
+    const stub = (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(fakeEdits).toHaveLength(edits + 20);
+    // The rest are not forgotten: the object looks again by itself.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(fakeEdits).toHaveLength(edits + 21);
+    expect(new Set(fakeEdits.slice(edits).map((e) => e.messageId))).toEqual(new Set(tgs));
   });
 
   it("goes by the latest vote when votes arrive out of order, and keeps one that comes early", async () => {
