@@ -1162,6 +1162,33 @@ describe("Telegram groups", () => {
     await press(d.id);
     expect(fakeMessagesDeleted.at(-1)).toEqual({ chatId: String(chat.id), messageIds: [55] });
     expect(await texts()).toEqual(["Spades are in here"]);
+    // Keyed posts: deleting one message lets go of its remembered answer only. The other
+    // post's repeat is still answered with what it made.
+    const post = (key: string, text: string) =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text },
+        idempotencyKey: key,
+      });
+    const stays = await json<{ message: { id: string } }>(
+      await post("tele-sweep-post-1", "Test post that stays"),
+    );
+    const goes = await json<{ message: { id: string } }>(
+      await post("tele-sweep-post-2", "Test post that goes"),
+    );
+    const e = (await json<Ask>(await ask("tele-sweep-8", { message_ids: [goes.message.id] }))).request;
+    await press(e.id);
+    expect(await state(e.id)).toMatchObject({ state: "done" });
+    const posts = fakeSent.length;
+    const again = await post("tele-sweep-post-1", "Test post that stays");
+    expect(again.status).toBeLessThan(300);
+    expect((await json<{ message: { id: string } }>(again)).message.id).toBe(stays.message.id);
+    expect(await json(await post("tele-sweep-post-2", "Test post that goes"))).toMatchObject({
+      error: { details: { reason: "erased" } },
+    });
+    expect(fakeSent.length).toBe(posts);
+    const f = (await json<Ask>(await ask("tele-sweep-9", { message_ids: [stays.message.id] }))).request;
+    await press(f.id);
     // A request that is over is still told to a repeat of its key, though its messages are gone.
     expect((await json<Ask>(await ask("tele-sweep-6", { message_ids: [late.id] }))).request).toMatchObject({
       id: d.id,
@@ -1181,7 +1208,12 @@ describe("Telegram groups", () => {
         )
         .toArray(),
     );
-    expect(log.map((l) => l.after_json)).toEqual(['{"messages":3}', '{"messages":1}']);
+    expect(log.map((l) => l.after_json)).toEqual([
+      '{"messages":3}',
+      '{"messages":1}',
+      '{"messages":1}',
+      '{"messages":1}',
+    ]);
   });
 
   it("deletes nothing when the group got a new id from Telegram between the asking and the Approve", async () => {

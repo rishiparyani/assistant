@@ -2251,6 +2251,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
           new Date(Date.now() - GONE_MESSAGES_MS).toISOString(),
         );
         for (const tg of batch) {
+          // The answer remembered for a keyed post holds that message's words too: it goes,
+          // and its key stays taken, so a repeat neither tells them again nor posts again.
+          // Other keyed posts keep their answers.
+          const kept = this.sql
+            .exec<{ id: string }>(`select id from messages where tg_id = ?`, tg)
+            .toArray()[0];
+          if (kept)
+            this.sql.exec(
+              `update sends set state = 'erased', response_json = null
+               where state = 'sent' and instr(response_json, ?) > 0`,
+              `"id":${JSON.stringify(kept.id)}`,
+            );
           this.sql.exec(
             `delete from poll_votes where poll_id in (select poll_id from polls where tg_id = ?)`,
             tg,
@@ -2263,9 +2275,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
             now,
           );
         }
-        // The answers remembered for keyed posts hold messages' words too: each key stays
-        // taken, so a repeat neither tells them again nor posts again.
-        this.sql.exec(`update sends set state = 'erased', response_json = null where state = 'sent'`);
+        // An answer the bot is working on right now was handed these messages: when it comes
+        // back it finds this changed, and neither says nor keeps anything (so does a post on
+        // its way to Telegram at this moment: it is in Telegram, and told as not kept).
+        setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
         audit(this.sql, actor, {
           action: "telegram.messages_delete",
           entityType: "telegram_group",
