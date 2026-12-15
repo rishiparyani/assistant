@@ -369,6 +369,7 @@ const SCRIPT = String.raw`
     var total = p.answered + p.waiting.length + (p.waiting_me ? 1 : 0);
     var box = card(p.multiple ? "Pick any" : "Pick one", p.answered + " of " + total + " answered");
     box.appendChild(el("h3", p.question));
+    if (p.pick) return answer(p, box, total);
     var most = Math.max.apply(null, p.options.map(function (o) { return o.people.length; }).concat([1]));
     p.options.forEach(function (o, k) {
       var opt = el("div", null, "opt");
@@ -399,6 +400,37 @@ const SCRIPT = String.raw`
     }));
     return box;
   }
+  // Choices under a post in the chat: answered here or there, it is one answer, shown in both.
+  function answer(p, box, total) {
+    var list = el("ul");
+    p.options.forEach(function (o, k) {
+      // The person's own name is not read back to them.
+      var names = o.people.slice(), at = o.mine ? names.indexOf(me()) : -1;
+      if (at >= 0) names.splice(at, 1);
+      var under = (o.mine ? ["You"] : []).concat(names).join(", ");
+      list.appendChild(pick("one", o.mine, o.text, under, o.people.length, pend["pick:" + p.id + "\n" + o.text], function () {
+        var name = me(), now = !o.mine;
+        p.options.forEach(function (x) {
+          if (!x.mine) return;
+          x.mine = false;
+          var i = x.people.indexOf(name);
+          if (i >= 0) x.people.splice(i, 1);
+        });
+        if (now) { o.mine = true; o.people.push(name); }
+        p.answered += (now ? 1 : 0) - (p.waiting_me ? 0 : 1);
+        p.waiting_me = !now;
+        haptic("tap");
+        pend["pick:" + p.id + "\n" + o.text] = "saving";
+        seq = Math.max(seq + 1, Date.now());
+        change("/pick", { message: p.id, choice: now ? k : null, seq: seq });
+      }));
+    });
+    box.appendChild(list);
+    var waiting = (p.waiting_me ? ["you"] : []).concat(p.waiting);
+    if (waiting.length) box.appendChild(el("p", "Not answered yet: " + waiting.join(", "), "wait"));
+    box.appendChild(el("p", "The same as the buttons under the post in the chat: an answer in either shows in both.", "by"));
+    return box;
+  }
   function me() {
     var u = tg(function () { return app.initDataUnsafe.user; });
     return u ? [u.first_name, u.last_name].filter(function (x) { return typeof x === "string" && x.trim(); }).join(" ") : "";
@@ -406,7 +438,7 @@ const SCRIPT = String.raw`
   function polls(b) {
     if (!b.polls.length) {
       var none = card(b.heading);
-      none.appendChild(el("p", "No polls here yet. A poll posted in this topic shows up on its own.", "by"));
+      none.appendChild(el("p", "Nothing to answer here yet. A question posted in this topic shows up on its own.", "by"));
       return [none];
     }
     return b.polls.map(poll);

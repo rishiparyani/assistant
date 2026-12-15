@@ -7,7 +7,10 @@ import { call, json, signUp } from "./http.ts";
 import {
   fakeBot,
   fakeLastMessageId,
+  fakeEdits,
   fakeMembers,
+  fakeMembersDown,
+  forgetMembers,
   fakePins,
   fileToken,
   initDataHash,
@@ -26,6 +29,7 @@ import {
   link,
   newChat,
   said,
+  tap,
   topicNotice,
   topicsOf,
 } from "./telegram-kit.ts";
@@ -136,6 +140,7 @@ describe("Telegram groups: pages", () => {
 
     // They leave the group: the same link shows nothing any more.
     fakeMembers.delete(`${chat.id}:${ANU.id}`);
+    forgetMembers();
     expect((await open(await initData(ANU.id, param))).status).toBe(404);
   });
 
@@ -372,6 +377,7 @@ describe("Telegram groups: pages", () => {
 
     // Left the group: no more marking. Taken down: the marks go with it.
     fakeMembers.delete(`${chat.id}:${BIJU.id}`);
+    forgetMembers();
     expect((await mark(await biju(), "Coming?", "Maybe", true)).status).toBe(404);
     await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
       method: "DELETE",
@@ -636,9 +642,10 @@ describe("Telegram groups: pages", () => {
     expect(
       await json(await call(`/api/telegram/groups/${group.id}/guests`, { cookie: me.cookie })),
     ).toMatchObject({ guests: ["Test Anu"] });
-    // Someone who left the group gets nothing, guest or not; Telegram is asked each time.
+    // Someone who left the group gets nothing, guest or not (once the minute a yes is kept for has passed).
     expect((await edit(await biju(), { kind: "move", id: "a", after: null })).status).toBe(200);
     fakeMembers.delete(`${chat.id}:${BIJU.id}`);
+    forgetMembers();
     expect((await edit(await biju(), { kind: "remove", id: "a" })).status).toBe(404);
     expect((await open(await biju())).status).toBe(404);
     // Another account can't say who the guests are, or see them.
@@ -888,6 +895,7 @@ describe("Telegram groups: pages", () => {
       id: first.id,
       question: "Coming on Saturday?",
       multiple: false,
+      pick: false,
       options: [
         { text: "Coming", people: ["Test Anu"], mine: true },
         { text: "Can't make it", people: ["Test Chitra"], mine: false },
@@ -950,6 +958,224 @@ describe("Telegram groups: pages", () => {
         { type: "events", heading: "Soon", items: [{ title: "Test", at: "soon" }] },
       ]),
     ).toBe(400);
+  });
+
+  it("answers the choices under a post from the page: one answer, the same in the chat and on the page", async () => {
+    const me = await signUp("Test Tele Page Picks");
+    const { chat, group } = await link(me, forum("Test Picks Building"));
+    await hook(topicNotice(chat, 60, 60, { forum_topic_created: { name: "Meeting" } }));
+    await hook(topicNotice(chat, 61, 61, { forum_topic_created: { name: "Garden" } }));
+    const topics = await topicsOf(me.cookie, group.id);
+    const meeting = topics.find((t) => t.name === "Meeting")!;
+    const garden = topics.find((t) => t.name === "Garden")!;
+    const post = async (key: string, text: string, topic_id: string) => {
+      const made = await call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: {
+          text,
+          topic_id,
+          buttons: [
+            { text: "Notice", url: "https://example.com/notice" },
+            { text: "Coming" },
+            { text: "Not coming" },
+          ],
+        },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      return { id: (await json<{ message: { id: string } }>(made)).message.id, tg: fakeLastMessageId() };
+    };
+    const asked = await post(
+      "tele-pk-1",
+      "Meeting on Saturday, 10 am\nIn the hall. Bring a mug.",
+      meeting.id,
+    );
+    const elsewhere = await post("tele-pk-2", "Watering on Sunday", garden.id);
+    const made = await postPage(me.cookie, group.id, "tele-pk-page", {
+      sections: undefined,
+      topic_id: meeting.id,
+      blocks: [
+        { type: "header" },
+        {
+          type: "events",
+          heading: "Coming up",
+          items: [{ title: "The day", at: "2030-01-31T19:00:00+05:30", poll: asked.id }],
+        },
+        { type: "polls" },
+      ],
+    });
+    const { page } = await json<{ page: Page }>(made);
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const init = (who: { id: number; first_name: string }) =>
+      initData(who.id, param, { name: who.first_name });
+    const seenBy = async (who: { id: number; first_name: string }) =>
+      (await json<Live>(await open(await init(who)))).page;
+    let n = 0;
+    const pick = async (
+      who: { id: number; first_name: string },
+      message: string,
+      choice: number | null,
+      seq = ++n,
+    ) => call(`${APP}/pick`, { body: { init_data: await init(who), message, choice, seq } });
+    const stands = async (who = ANU) =>
+      (await seenBy(who)).blocks[2]!.polls![0]!.options.map((o) => [o.text, o.people, o.mine]);
+
+    // The page shows the post's choices (not its link, and not the page's own post), asked by its first line.
+    const first = (await seenBy(ANU)).blocks[2]!.polls!;
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({
+      id: asked.id,
+      question: "Meeting on Saturday, 10 am",
+      pick: true,
+      multiple: false,
+      answered: 0,
+      waiting_me: true,
+    });
+
+    // A tap in the chat shows on the page; an answer on the page shows in the chat, numbers and all.
+    await tap(chat, asked.tg, BIJU, "c:2");
+    expect(await stands()).toEqual([
+      ["Coming", [], false],
+      ["Not coming", ["Test Biju"], false],
+    ]);
+    const done = await pick(ANU, asked.id, 0);
+    expect(done.status).toBe(200);
+    expect((await json<Live>(done)).page.blocks[2]!.polls![0]).toMatchObject({
+      answered: 2,
+      waiting_me: false,
+    });
+    expect(await stands()).toEqual([
+      ["Coming", ["Test Anu"], true],
+      ["Not coming", ["Test Biju"], false],
+    ]);
+    const inChat = async () => (await lastFromId(asked.id)).choices!.map((c) => c.people);
+    const lastFromId = async (id: string) =>
+      (
+        await json<{ messages: WithButtons[] }>(
+          await call(`/api/telegram/groups/${group.id}/messages`, { cookie: me.cookie }),
+        )
+      ).messages.find((m) => m.id === id)!;
+    expect(await inChat()).toEqual([["Test Anu"], ["Test Biju"]]);
+    await vi.waitFor(() =>
+      expect(fakeEdits.at(-1)).toMatchObject({
+        messageId: asked.tg,
+        keyboard: [
+          [
+            { text: "Coming · 1", callback_data: "c:1" },
+            { text: "Not coming · 1", callback_data: "c:2" },
+          ],
+          [{ text: "Notice", url: "https://example.com/notice" }],
+        ],
+      }),
+    );
+    // The dated thing that names the post counts the same answers.
+    expect((await seenBy(BIJU)).blocks[1]!.items![0]!.answer).toEqual({ text: "Coming", n: 1, answered: 2 });
+
+    // The same answer again changes nothing (a page says what it wants; it is not a second tap).
+    await pick(ANU, asked.id, 0);
+    expect(await inChat()).toEqual([["Test Anu"], ["Test Biju"]]);
+    // Changed in the chat after answering on the page: the chat's tap moves the same answer.
+    await tap(chat, asked.tg, ANU, "c:2");
+    expect(await stands()).toEqual([
+      ["Coming", [], false],
+      ["Not coming", ["Test Biju", "Test Anu"], true],
+    ]);
+    // And back on the page; then taken back there.
+    await pick(ANU, asked.id, 0);
+    expect(await inChat()).toEqual([["Test Anu"], ["Test Biju"]]);
+    const before = n;
+    await pick(ANU, asked.id, null);
+    expect(await inChat()).toEqual([[], ["Test Biju"]]);
+    // A change that arrives late (an older number) or twice changes nothing.
+    expect((await pick(ANU, asked.id, 1, before)).status).toBe(200);
+    expect((await pick(ANU, asked.id, 1, n)).status).toBe(200);
+    expect(await inChat()).toEqual([[], ["Test Biju"]]);
+    // A tap from the chat that Telegram delivers again is still counted once.
+    await tap(chat, asked.tg, ANU, "c:1", "tap-pk-again");
+    await pick(ANU, asked.id, 1);
+    await tap(chat, asked.tg, ANU, "c:1", "tap-pk-again");
+    expect(await inChat()).toEqual([[], ["Test Biju", "Test Anu"]]);
+
+    // Only what the page shows: not a post of another topic, a choice that is not there, the link, or nothing.
+    expect((await pick(ANU, elsewhere.id, 0)).status).toBe(404);
+    expect((await pick(ANU, asked.id, 2)).status).toBe(404);
+    expect((await pick(ANU, "01ARZ3NDEKTSV4RRFFQ69G5FAV", 0)).status).toBe(404);
+    expect((await pick(ANU, asked.id, 0.5 as number)).status).toBe(404);
+    // Only people in the group, and only with Telegram's proof.
+    const CHITRA = { id: 603, first_name: "Test Chitra" };
+    expect((await pick(CHITRA, asked.id, 0)).status).toBe(404);
+    expect(
+      (
+        await call(`${APP}/pick`, {
+          body: {
+            init_data: await initData(ANU.id, param, { tamper: true }),
+            message: asked.id,
+            choice: 0,
+            seq: 999,
+          },
+        })
+      ).status,
+    ).toBe(404);
+    expect(await inChat()).toEqual([[], ["Test Biju", "Test Anu"]]);
+  });
+
+  it("takes Telegram's yes that someone is in the group as true for a minute, and never its silence as a no", async () => {
+    const me = await signUp("Test Tele Page Minute");
+    const { chat, group } = await link(me);
+    const made = await postPage(me.cookie, group.id, "tele-min-page", {
+      sections: undefined,
+      blocks: [{ type: "checklist", heading: "To bring", items: ["Plates", "Cups"] }],
+    });
+    const param = paramOf((await json<{ page: Page }>(made)).page.link);
+    let n = 0;
+    const tick = async (who: { id: number }, item: string) =>
+      call(`${APP}/mark`, {
+        body: { init_data: await initData(who.id, param), block: "To bring", item, on: true, seq: ++n },
+      });
+    forgetMembers();
+    // Telegram can't be asked and nothing is remembered: not a no, and nothing is shown on a guess.
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembersDown.on = true;
+    try {
+      expect((await tick(ANU, "Plates")).status).toBe(503);
+      fakeMembersDown.on = false;
+      expect((await tick(ANU, "Plates")).status).toBe(200);
+      // Within the minute, a tick saves though Telegram has stopped answering.
+      fakeMembersDown.on = true;
+      const second = await tick(ANU, "Cups");
+      expect(second.status).toBe(200);
+      const items = (await json<{ page: { blocks: { items: { done: boolean }[] }[] } }>(second)).page
+        .blocks[0]!.items;
+      expect(items.map((i) => i.done)).toEqual([true, true]);
+      // Someone never seen in the group gets no such benefit.
+      expect((await tick(BIJU, "Cups")).status).toBe(503);
+    } finally {
+      fakeMembersDown.on = false;
+    }
+    // Only a yes is remembered: a no is asked again, and a yes holds for the minute after they left.
+    expect((await tick(BIJU, "Cups")).status).toBe(404);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    expect((await tick(BIJU, "Cups")).status).toBe(200);
+    fakeMembers.delete(`${chat.id}:${BIJU.id}`);
+    expect((await tick(BIJU, "Cups")).status).toBe(200);
+    // The minute over, they are out.
+    forgetMembers();
+    expect((await tick(BIJU, "Cups")).status).toBe(404);
+    // A page taken down is gone at once, minute or no minute.
+    expect((await tick(ANU, "Cups")).status).toBe(200);
+    const page = (
+      await json<{ pages: Page[] }>(
+        await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+      )
+    ).pages[0]!;
+    await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+      idempotencyKey: "tele-min-del",
+    });
+    expect((await tick(ANU, "Cups")).status).toBe(404);
   });
 
   it("moves between the pages of one group, and never to another group's", async () => {
@@ -1081,6 +1307,7 @@ describe("Telegram groups: pages", () => {
     });
     expect(await readFileToken({ TELEGRAM_FAKE: "1" }, token, 1_000_000 + 301_000)).toBeNull();
     fakeMembers.delete(`${chat.id}:${ANU.id}`);
+    forgetMembers();
     expect((await call(path)).status).toBe(404);
 
     // Many rows go over several sheets rather than off the page.

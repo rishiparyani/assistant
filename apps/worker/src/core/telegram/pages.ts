@@ -225,12 +225,14 @@ export interface ListRights {
   undo: Map<string, { by: string; kind: string }>;
 }
 
-/** One of Telegram's polls as a page shows it. */
+/** Something people answer in the chat (choices under a post, or one of Telegram's polls) as a page shows it. */
 export interface PollSeen {
   /** The id of the poll's message. */
   id: string;
   question: string;
   multiple: boolean;
+  /** The person looking can answer it on the page (choices under a post); a poll is answered in the chat. */
+  pick: boolean;
   options: { text: string; people: string[]; mine: boolean }[];
   /** How many people answered. */
   answered: number;

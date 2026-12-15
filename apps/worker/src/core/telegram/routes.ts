@@ -458,6 +458,51 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone answers, from the page, a post with choices under it: the same answer a tap on
+  // those buttons in the chat gives. The same proof and check as reading the page.
+  .post(`${TELEGRAM_APP_PATH}/pick`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: {
+      init_data?: unknown;
+      page?: unknown;
+      message?: unknown;
+      choice?: unknown;
+      seq?: unknown;
+    } | null;
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { message, choice, seq } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      typeof message !== "string" ||
+      !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(message) ||
+      !(
+        choice === null ||
+        (typeof choice === "number" && Number.isInteger(choice) && choice >= 0 && choice < 100)
+      ) ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).pagePick(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { message, choice, seq },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // Someone marks something on the page they have open (a pick, a tick). The same proof and
   // the same check as reading it; the answer is the page as it now stands.
   .post(`${TELEGRAM_APP_PATH}/mark`, async (c) => {

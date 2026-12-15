@@ -47,6 +47,7 @@ const poll = (id: string, question: string, mine: boolean) => ({
   id,
   question,
   multiple: false,
+  pick: false,
   options: [
     { text: "Coming", people: mine ? ["Test Ada", "Test Bela"] : ["Test Bela"], mine },
     { text: "Can't make it", people: ["Test Dia"], mine: false },
@@ -258,6 +259,88 @@ test("a tick the app could not take just then is tried again by itself, and says
   await expect(bread).not.toContainText("Saved");
   await expect(bread).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("tab", { name: /To do/ })).toHaveAttribute("aria-selected", "true");
+});
+
+test("an answer under a post in the chat is given on the page: one tap, saved, and a late answer changes nothing", async ({
+  page,
+}) => {
+  await telegram(page);
+  // The post's choices as the app holds them: who picked which (Test Ada is the person looking).
+  const picked: Record<string, number> = { "Test Bela": 0 };
+  const question = () => {
+    const mine = picked["Test Ada"];
+    return {
+      id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      question: "Test weekend at the hall, Saturday",
+      multiple: false,
+      pick: true,
+      options: ["I'm in", "Can't make it"].map((text, k) => ({
+        text,
+        people: Object.keys(picked).filter((who) => picked[who] === k),
+        mine: mine === k,
+      })),
+      answered: Object.keys(picked).length,
+      waiting: ["Test Esha"],
+      waiting_me: mine === undefined,
+      link: null,
+    };
+  };
+  const shown = () => {
+    const p = big(new Set());
+    (p.blocks as unknown[])[3] = { type: "polls", tab: "Who is coming", polls: [question()] };
+    return p;
+  };
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: shown() } }));
+  const sent: Record<string, unknown>[] = [];
+  let hold: (() => void) | null = null;
+  let newest = 0;
+  await page.route("**/api/telegram/app/pick", async (route) => {
+    const body = asked(route);
+    sent.push(body);
+    if (sent.length === 2) await new Promise<void>((go) => (hold = go));
+    // As the app does: an answer older than the newest one taken changes nothing.
+    if ((body.seq as number) > newest) {
+      newest = body.seq as number;
+      if (body.choice === null) delete picked["Test Ada"];
+      else picked["Test Ada"] = body.choice as number;
+    }
+    await route.fulfill({ json: { page: shown() } });
+  });
+  await page.goto("/api/telegram/app");
+  // Not answered yet: the tab says one thing waits.
+  const tab = page.getByRole("tab", { name: /Who is coming/ });
+  await expect(tab).toContainText("1");
+  await tab.click();
+  await expect(page.getByText("1 of 3 answered")).toBeVisible();
+  await expect(page.getByText("Not answered yet: you, Test Esha")).toBeVisible();
+  const yes = page.getByRole("button", { name: /I'm in/ });
+  const no = page.getByRole("button", { name: /Can't make it/ });
+  await yes.click();
+  await expect(yes).toHaveAttribute("aria-pressed", "true");
+  await expect(yes).toContainText("Saved");
+  await expect(yes).toContainText("You, Test Bela");
+  await expect(page.getByText("2 of 3 answered")).toBeVisible();
+  expect(sent[0]).toMatchObject({ message: "01ARZ3NDEKTSV4RRFFQ69G5FAV", choice: 0 });
+  await expectNoSideways(page);
+
+  // A change of mind, twice quickly: the first answer comes back late and is not drawn over the second.
+  await no.click();
+  await yes.click();
+  await expect(yes).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[1]).toMatchObject({ choice: 1 });
+  expect(sent[2]).toMatchObject({ choice: 0 });
+  expect(sent[2]!.seq as number).toBeGreaterThan(sent[1]!.seq as number);
+  hold!();
+  await expect(yes).toContainText("Saved");
+  await expect(yes).toHaveAttribute("aria-pressed", "true");
+  await expect(no).toHaveAttribute("aria-pressed", "false");
+  // The same tap again takes the answer back.
+  await expect(yes).not.toContainText("Saved");
+  await yes.click();
+  await expect(yes).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("Not answered yet: you, Test Esha")).toBeVisible();
+  expect(sent[3]).toMatchObject({ choice: null });
 });
 
 test("moving to another of the group's pages: not while a tick is still saving, and nothing of one page lands on the other", async ({

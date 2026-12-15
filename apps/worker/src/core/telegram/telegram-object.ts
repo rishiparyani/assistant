@@ -420,6 +420,10 @@ const MIGRATIONS: Migrations = [
   `
   alter table form_runs add column made_text_tg_id integer;
   `,
+  // A page shows the choices under the posts of its topic: those posts are found by an index.
+  `
+  create index messages_buttons_idx on messages (topic, tg_id) where buttons is not null;
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -477,6 +481,13 @@ export const KEEP_MESSAGES = 5000;
 const TEXT_MAX = 4096;
 /** How long a counted tap is remembered, so the same one delivered again changes nothing. */
 const TAP_MEMORY_MS = 24 * 60 * 60 * 1000;
+/**
+ * A choice made on a page is kept among the taps as "it becomes this" rather than "tap this"
+ * (a tap on what is already picked takes it back; a page says what it wants): below zero,
+ * -1 for none and -2, -3… for the first choice, the second…
+ */
+const asSet = (choice: number | null) => (choice === null ? -1 : -choice - 2);
+const setTo = (kept: number) => (kept === -1 ? null : -kept - 2);
 /** How many times a failed drawing of a message's buttons is tried again before it is left. */
 const REDRAW_TRIES = 8;
 /** Votes held for a poll whose group isn't known yet: at most this many people. */
@@ -1369,7 +1380,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         choice: number;
       }>(`select tap_id, choice from taps where tg_id = ? and from_id = ? order by seq`, tgId, fromId)
       .toArray()) {
-      choice = choice === t.choice ? null : t.choice;
+      choice = t.choice < 0 ? setTo(t.choice) : choice === t.choice ? null : t.choice;
       noted.set(t.tap_id, choice !== null);
     }
     return { choice, noted };
@@ -1397,9 +1408,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       )
       .toArray()) {
       this.sql.exec(
-        `update answers set base = case when base is ? then null else ? end where tg_id = ? and from_id = ?`,
+        `update answers set base = case when ?1 < 0 then ?2 when base is ?1 then null else ?1 end
+         where tg_id = ?3 and from_id = ?4`,
         t.choice,
-        t.choice,
+        t.choice < 0 ? setTo(t.choice) : null,
         t.tg_id,
         t.from_id,
       );
@@ -2902,7 +2914,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
           item: string;
         }>(`select distinct block, item from page_mark_seen where page_id = ?`, input.pageId)
         .toArray())
-        if (!kept.has(m.block) || (m.item !== "" && !kept.get(m.block)!.has(m.item)))
+        // (What they answered under a post from here, "pick:…", is not a block's: it stays.)
+        if (
+          !m.block.startsWith("pick:") &&
+          (!kept.has(m.block) || (m.item !== "" && !kept.get(m.block)!.has(m.item)))
+        )
           this.sql.exec(
             `delete from page_mark_seen where page_id = ? and block = ? and item = ?`,
             input.pageId,
@@ -3062,10 +3078,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * The polls a page shows: those posted through here in the page's topic (newest first, at
-   * most twelve), and any one by its message's id. Each as it stands now, with the people
-   * known here who have not answered: whoever wrote in the group or voted in one of its polls
-   * (no list of members is kept, and Telegram gives a bot none).
+   * What people answer beside a page, in its topic: the posts made through here with choices
+   * to tap under them (the same record a tap in the chat changes, and one a page may change:
+   * `pagePick`), and Telegram's own polls (read only: Telegram lets nobody vote for someone).
+   * Newest first, at most twelve, and any one by its message's id. Each as it stands now,
+   * with the people known here who have not answered: whoever wrote in the group or answered
+   * one of these (no list of members is kept, and Telegram gives a bot none).
    */
   private pageLive(topic: number | null, viewer: string | null): PageLive {
     const known = new Map<string, string>();
@@ -3077,8 +3095,35 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .toArray())
       known.set(w.from_id, w.from_name);
     const chatId = getMeta(this.sql, "chat_id") ?? "";
-    type Row = { id: string; tg_id: number; text: string; topic: number | null };
+    type Row = { id: string; tg_id: number; text: string; topic: number | null; buttons: string | null };
+    type Option = { text: string; people: string[]; mine: boolean };
     const read = (r: Row) => {
+      const voted = new Set<string>();
+      const note = (o: Option | undefined, who: string, name: string) => {
+        // Someone who answered is someone in the group, whether or not they ever wrote there.
+        if (!known.has(who)) known.set(who, name);
+        if (!o) return;
+        voted.add(who);
+        o.people.push(name);
+        if (who === viewer) o.mine = true;
+      };
+      const choices = r.buttons
+        ? (JSON.parse(r.buttons) as ButtonInput[]).map((b, i) => ({ b, i })).filter((c) => !c.b.url)
+        : [];
+      if (choices.length) {
+        const options: Option[] = choices.map((c) => ({ text: c.b.text, people: [], mine: false }));
+        for (const a of this.sql
+          .exec<{
+            from_id: string;
+            from_name: string;
+            choice: number | null;
+          }>(`select from_id, from_name, choice from answers where tg_id = ? order by at, from_id`, r.tg_id)
+          .toArray())
+          note(options[choices.findIndex((c) => c.i === a.choice)], a.from_id, a.from_name);
+        // What is asked is the post's first line.
+        const question = (r.text.split("\n").find((l) => l.trim()) ?? "").trim().slice(0, 140);
+        return { r, question, multiple: false, pick: true, options, voted };
+      }
       const poll = this.sql
         .exec<{
           poll_id: string;
@@ -3087,12 +3132,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }>(`select poll_id, options, multiple from polls where tg_id = ?`, r.tg_id)
         .toArray()[0];
       if (!poll) return null;
-      const options = (JSON.parse(poll.options) as string[]).map((text) => ({
+      const options: Option[] = (JSON.parse(poll.options) as string[]).map((text) => ({
         text,
-        people: [] as string[],
+        people: [],
         mine: false,
       }));
-      const voted = new Set<string>();
       for (const v of this.sql
         .exec<{
           from_id: string;
@@ -3103,22 +3147,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
           poll.poll_id,
         )
         .toArray()) {
-        // Someone who voted is someone in the group, whether or not they ever wrote there.
-        if (!known.has(v.from_id)) known.set(v.from_id, v.from_name);
         const picked = (JSON.parse(v.options) as number[]).filter((i) => options[i]);
-        if (!picked.length) continue;
-        voted.add(v.from_id);
-        for (const i of picked) {
-          options[i]!.people.push(v.from_name);
-          if (v.from_id === viewer) options[i]!.mine = true;
-        }
+        if (!picked.length) note(undefined, v.from_id, v.from_name);
+        for (const i of picked) note(options[i], v.from_id, v.from_name);
       }
-      return { r, multiple: poll.multiple === 1, options, voted };
+      return { r, question: r.text, multiple: poll.multiple === 1, pick: false, options, voted };
     };
     const seen = (p: NonNullable<ReturnType<typeof read>>): PollSeen => ({
       id: p.r.id,
-      question: p.r.text,
+      question: p.question,
       multiple: p.multiple,
+      pick: p.pick,
       options: p.options,
       answered: p.voted.size,
       waiting: [...known]
@@ -3131,21 +3170,32 @@ export class TelegramGroupObject extends DurableObject<Env> {
         ? `https://t.me/c/${chatId.slice(4)}/${p.r.topic === null ? "" : `${p.r.topic}/`}${p.r.tg_id}`
         : null,
     });
-    // All of the topic's polls are read before any is shown, so everyone who voted in one is known for the others.
-    const polls = this.sql
-      .exec<Row>(
-        `select m.id, m.tg_id, m.text, m.topic from messages m join polls p on p.tg_id = m.tg_id
-         where m.topic is ?1 order by m.tg_id desc limit 12`,
-        topic,
-      )
-      .toArray()
+    // All of them are read before any is shown, so everyone who answered one is known for the others.
+    const rows = [
+      ...this.sql
+        .exec<Row>(
+          `select id, tg_id, text, topic, buttons from messages
+           where topic is ?1 and buttons is not null order by tg_id desc limit 30`,
+          topic,
+        )
+        .toArray(),
+      ...this.sql
+        .exec<Row>(
+          `select m.id, m.tg_id, m.text, m.topic, null as buttons from messages m join polls p on p.tg_id = m.tg_id
+           where m.topic is ?1 order by m.tg_id desc limit 12`,
+          topic,
+        )
+        .toArray(),
+    ].sort((x, y) => y.tg_id - x.tg_id);
+    const polls = rows
       .map(read)
-      .filter((p) => p !== null);
+      .filter((p) => p !== null)
+      .slice(0, 12);
     return {
       polls: polls.map(seen),
       poll: (id) => {
         const r = this.sql
-          .exec<Row>(`select id, tg_id, text, topic from messages where id = ? and kind = 'poll'`, id)
+          .exec<Row>(`select id, tg_id, text, topic, buttons from messages where id = ?`, id)
           .toArray()[0];
         const p = r ? read(r) : null;
         return p ? seen(p) : null;
@@ -3474,6 +3524,110 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // Like a tap on a button under a message, a mark is not written to the audit log: the
       // mark itself says who made it and when, and anyone in the group may make any number.
     });
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * Someone answers, from a page, one of the posts with choices under it: the same record a
+   * tap on those buttons in the chat changes (`tap`), so the chat and the page always show the
+   * same. `choice` is which choice it becomes (counted among the choices, as the page shows
+   * them), or null to take it back. The same check as reading the page; the post must be one
+   * the page shows (in its topic, or named by one of its dated things). `seq` grows with each
+   * change this person's phone makes: an older or repeated one changes nothing.
+   */
+  async pagePick(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    pick: { message: string; choice: number | null; seq: number },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.pagePick(pageId, viewer, pick);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    const page = this.pageRow(pageId)!;
+    const named = ((JSON.parse(page.body) as PageBody).blocks ?? []).some(
+      (b) => b.type === "events" && b.items.some((i) => i.poll === pick.message),
+    );
+    const post = this.sql
+      .exec<{
+        tg_id: number;
+        topic: number | null;
+        buttons: string | null;
+      }>(`select tg_id, topic, buttons from messages where id = ?`, pick.message)
+      .toArray()[0];
+    if (!post?.buttons || (post.topic !== page.topic && !named)) return null;
+    const choices = (JSON.parse(post.buttons) as ButtonInput[]).flatMap((b, i) => (b.url ? [] : [i]));
+    const index = pick.choice === null ? null : choices[pick.choice];
+    if (index === undefined) return null;
+    const tgId = post.tg_id;
+    const slot = `pick:${pick.message}`;
+    const changed = this.ctx.storage.transactionSync(() => {
+      const seen = this.sql
+        .exec<{
+          seq: number | null;
+        }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+          pageId,
+          slot,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= pick.seq) return false;
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
+         on conflict (page_id, block, item, who) do update set seq = ?4`,
+        pageId,
+        slot,
+        viewer.tgId,
+        pick.seq,
+      );
+      this.settleOldTaps();
+      const had = this.sql
+        .exec<{
+          choice: number | null;
+          base: number | null;
+        }>(`select choice, base from answers where tg_id = ? and from_id = ?`, tgId, viewer.tgId)
+        .toArray()[0];
+      // After every tap of theirs kept from the chat, and before any Telegram delivers later
+      // (its numbers are whole and only grow): halfway to the next whole number each time.
+      const last =
+        this.sql
+          .exec<{
+            seq: number | null;
+          }>(`select max(seq) as seq from taps where tg_id = ? and from_id = ?`, tgId, viewer.tgId)
+          .one().seq ?? 0;
+      const tapId = `page:${ulid()}`;
+      const at = nowIso();
+      this.sql.exec(
+        `insert into taps (tap_id, tg_id, from_id, choice, seq, at) values (?, ?, ?, ?, ?, ?)`,
+        tapId,
+        tgId,
+        viewer.tgId,
+        asSet(index),
+        last + (Math.floor(last) + 1 - last) / 2,
+        at,
+      );
+      const now = this.played(tgId, viewer.tgId, had?.base ?? null);
+      this.sql.exec(
+        `insert into answers (tg_id, from_id, from_name, choice, tap_id, at) values (?, ?, ?, ?, ?, ?)
+         on conflict (tg_id, from_id) do update set
+           choice = excluded.choice, from_name = excluded.from_name, tap_id = excluded.tap_id, at = excluded.at`,
+        tgId,
+        viewer.tgId,
+        viewer.name.slice(0, 200),
+        now.choice,
+        tapId,
+        at,
+      );
+      if (now.choice === (had?.choice ?? null)) return false;
+      this.sql.exec(`update messages set redraw = max(redraw, 1) where tg_id = ?`, tgId);
+      return true;
+      // Like a tap in the chat, not written to the audit log: the answer itself says who and when.
+    });
+    if (changed) {
+      // The numbers under the post in the chat follow; should that never finish, the alarm does it.
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 20_000);
+      this.ctx.waitUntil(this.redraw(tgId).catch(() => {}));
+    }
     return this.pageSeen(pageId, viewer.tgId);
   }
 

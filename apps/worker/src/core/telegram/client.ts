@@ -510,7 +510,37 @@ export async function setPinned(
  * never shown or hidden on a guess.
  */
 export async function isMember(env: TelegramClientEnv, chatId: string, userId: string): Promise<boolean> {
-  if (isFake(env)) return fakeMembers.has(`${chatId}:${userId}`);
+  const key = `${chatId}:${userId}`;
+  const now = Date.now();
+  if ((memberSeen.get(key) ?? 0) > now) return true;
+  const yes = await askMember(env, chatId, userId);
+  if (yes) {
+    // Kept small: the oldest go first (a Map keeps the order things were put in).
+    if (memberSeen.size >= 5000) for (const k of [...memberSeen.keys()].slice(0, 1000)) memberSeen.delete(k);
+    memberSeen.delete(key);
+    memberSeen.set(key, now + MEMBER_MEMORY_MS);
+  }
+  return yes;
+}
+
+/**
+ * How long Telegram's "yes, they are in the group" is taken as still true (decision "A page
+ * that is an app": the owner's OK for a minute). Several ticks in a row then don't each wait
+ * on Telegram, and one of its hiccups doesn't lose a tick. Only a yes is remembered, here in
+ * memory: someone removed from the group may read and mark its pages for up to this long.
+ */
+export const MEMBER_MEMORY_MS = 60_000;
+const memberSeen = new Map<string, number>();
+/** TESTS ONLY: forgets who was lately seen in a group, as if the minute had passed. */
+export const forgetMembers = () => memberSeen.clear();
+/** TESTS ONLY: Telegram can't be asked who is in a group. */
+export const fakeMembersDown = { on: false };
+
+async function askMember(env: TelegramClientEnv, chatId: string, userId: string): Promise<boolean> {
+  if (isFake(env)) {
+    if (fakeMembersDown.on) throw new TelegramError(0, "unreachable");
+    return fakeMembers.has(`${chatId}:${userId}`);
+  }
   try {
     const m = await post<{ status: string; is_member?: boolean }>(env, "getChatMember", {
       chat_id: chatId,
