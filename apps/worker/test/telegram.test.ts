@@ -1233,6 +1233,11 @@ describe("Telegram groups", () => {
     // A key that found a request already waiting is answered with that request afterwards too.
     const shed = await makeTopic("Shed");
     const askShed = (key: string) => ask(key, me.cookie, shed.topic.id);
+    // Something said in it, numbered above everything else the group will hold.
+    const hoses = fakeLastMessageId() + 50_000;
+    const inShed = said(chat, hoses, "Hoses coiled", { message_thread_id: shed.tg, is_topic_message: true });
+    await hook(inShed);
+    expect(await texts()).toContain("Hoses coiled");
     const h = (await json<Ask>(await askShed("tele-clear-shed-1"))).request;
     expect((await json<Ask>(await askShed("tele-clear-shed-2"))).request.id).toBe(h.id);
     // A post on its way into the topic while it is deleted keeps nothing when it lands.
@@ -1354,6 +1359,10 @@ describe("Telegram groups", () => {
     // What was said before the clearing, told again by Telegram, stays erased.
     await hook(said(chat, 42, "Outside any topic"));
     expect(await texts()).toEqual([]);
+    // A topic deleted before the clearings is still known as deleted after them.
+    await hook(inShed);
+    expect(await texts()).toEqual([]);
+    expect(await topicIds()).toEqual([]);
     // (Numbers above the bot's own: Telegram counts everyone's messages in one row.)
     await hook(said(chat, fakeLastMessageId() + 1000, "A fresh start"));
     expect(await texts()).toEqual(["A fresh start"]);

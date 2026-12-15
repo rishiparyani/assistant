@@ -2104,8 +2104,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const [messages, entries] = [count("messages"), count("form_runs")];
       // Never lower than the mark of a clearing before it (nothing may have been said since).
       const newest = Math.max(this.newestSeen(), Number(getMeta(this.sql, "cleared_upto") ?? "0"));
+      // Deleted topics stay known as deleted: one may have held a newer message than any left.
+      const gone = this.goneTopics();
       this.forgetMessages();
       setMeta(this.sql, "cleared_upto", String(newest));
+      if (gone.length) setMeta(this.sql, "gone_topics", JSON.stringify(gone));
       this.sql.exec(`delete from form_runs`);
       // The answers remembered for keyed posts hold the messages' words too: those go, and
       // each key stays taken, so a repeat neither tells them again nor posts again.
