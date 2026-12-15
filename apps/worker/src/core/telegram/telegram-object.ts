@@ -3783,17 +3783,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
     name: string,
     given: unknown,
     asked: { tgIds: number[]; topic: number | null },
+    still: () => boolean,
   ): Promise<string | null> {
     if (name !== "set_label") return null;
+    // Answering turned off, or the group taken off, while the model thought: nothing changes.
+    if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
     const pageId = typeof a.page === "string" ? a.page.trim().slice(0, 40) : "";
     const label = typeof a.label === "string" ? a.label.trim().slice(0, 24) : "";
-    const who = this.sql
-      .exec<{
-        from_id: string | null;
-        from_name: string;
-      }>(`select from_id, from_name from messages where tg_id = ?`, asked.tgIds[asked.tgIds.length - 1] ?? 0)
-      .toArray()[0];
+    // A change is made as the person who asked. With more than one person waiting on this
+    // answer, whose ask it was can't be known, and one must never act with another's right.
+    const askers = asked.tgIds.map(
+      (tg) =>
+        this.sql
+          .exec<{
+            from_id: string | null;
+            from_name: string;
+          }>(`select from_id, from_name from messages where tg_id = ?`, tg)
+          .toArray()[0],
+    );
+    if (new Set(askers.map((a) => a?.from_id ?? "")).size !== 1)
+      return "Not done: more than one person wrote to you at once, so it is not known who asked for this. Nothing changed. Ask them to send it again on its own.";
+    const who = askers[0];
     const chatId = getMeta(this.sql, "chat_id");
     if (!who?.from_id || !chatId) return "Not done: it is not known who asked.";
     const page = this.pageRow(pageId);
@@ -3802,6 +3813,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const inGroup = await isMember(this.env, chatId, who.from_id).catch(() => false);
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
+    if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const went = this.setLabel(pageId, { tgId: who.from_id, name: who.from_name }, label, Date.now());
     if (went.how === "done") {
       this.tellSoon();
@@ -5218,7 +5230,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
         max: LOOKUPS_MAX,
         // Read here, from what this group's object keeps: nothing else is in reach.
         // A change goes through the group's own rule, as the person who asked (`botAct`).
-        run: async (name, args) => lookedUp((await this.botAct(name, args, p)) ?? this.lookUp(name, args)),
+        run: async (name, args) =>
+          lookedUp(
+            (await this.botAct(
+              name,
+              args,
+              p,
+              () => getMeta(this.sql, "reply_user") === user && sameGroup(),
+            )) ?? this.lookUp(name, args),
+          ),
       });
       stopTyping();
       const content = asked.content;

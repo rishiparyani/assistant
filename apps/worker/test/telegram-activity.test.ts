@@ -519,6 +519,21 @@ describe("Telegram groups: what people did", () => {
       "no such page",
     );
     expect(await label()).toBe("Not confirmed");
+    // A guest's ask and a member's words waiting on the same answer: nobody's right is lent.
+    {
+      const before = fakeSent.length;
+      await hook(said(chat, ++n, `@fake_test_bot ${set("Confirmed")}`, { from: BIJU, entities: mention }));
+      await hook(said(chat, ++n, "@fake_test_bot and hello", { from: ANU, entities: mention }));
+      expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+      await vi.waitFor(() => expect(fakeSent.length).toBeGreaterThan(before));
+      expect(
+        fakeSent
+          .slice(before)
+          .map((m) => m.text)
+          .join(" "),
+      ).toContain("more than one person wrote");
+      expect(await label()).toBe("Not confirmed");
+    }
     // Someone who may: changed, the group told by the usual line, and kept with who asked.
     const said1 = await ask(ANU, set("Confirmed"));
     expect(said1.join(" ")).toContain(`Done: "Residents' meeting" now says Confirmed.`);
