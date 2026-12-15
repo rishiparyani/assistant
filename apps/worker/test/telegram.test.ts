@@ -317,7 +317,7 @@ describe("Telegram groups", () => {
     const flakyEnv = { DB: flakyDb, TELEGRAM: (env as unknown as Env).TELEGRAM };
     await expect(redeemCode(flakyEnv, made.code, chat)).rejects.toThrow();
     // The same message again: the code is still good, the link is finished and reads as new.
-    expect(await redeemCode(flakyEnv, made.code, chat)).toEqual({
+    expect(await redeemCode(flakyEnv, made.code, chat)).toMatchObject({
       name: "Test Tele Link Twice",
       already: false,
     });

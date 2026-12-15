@@ -5,6 +5,7 @@ import { ulid } from "@assistant/shared";
 import type { OpUserCtx } from "../operations.ts";
 import type { UserCtx } from "../context.ts";
 import { AppError } from "../errors.ts";
+import { toAppError } from "../objects/errors.ts";
 import { getSetting } from "../settings.ts";
 import { hashToken } from "../tokens.ts";
 import { telegramGroupOf, type ButtonInput, type PageBody, type TelegramChat } from "./telegram-object.ts";
@@ -196,7 +197,12 @@ export async function finishSetup(
     from && from.chat_id !== linked.key
       ? await telegramGroupOf(env, from.chat_id)
           .setup(linked.userId)
-          .catch(() => null)
+          // Only the group's own "no" (they took it off since) means nothing to copy; anything
+          // else fails here, so Telegram's next delivery finishes it while the code is still good.
+          .catch((err: unknown) => {
+            if (toAppError(err)?.code === "not_found") return null;
+            throw err;
+          })
       : null;
   if (copy) await group.applySetup(actor, copy, `setup:${linked.hash}`);
   if (!setup.memberPolls)
@@ -207,8 +213,10 @@ export async function finishSetup(
   await group.syncCommands().catch(() => false);
   try {
     await group.send(actor, { text: await group.welcomeText(linked.userId) }, `welcome:${linked.hash}`);
-  } catch {
-    // The group works without it ("/help" says the same).
+  } catch (err) {
+    // The group's own "no" (not posted, or maybe posted): it works without it, and "/help"
+    // says the same. Anything else is tried again with the next delivery.
+    if (!toAppError(err)) throw err;
   }
   await spendCode(env, linked.hash);
 }

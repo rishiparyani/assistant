@@ -14,7 +14,7 @@ import {
   webhookSecret,
 } from "../src/core/telegram/client.ts";
 import { startCommand } from "../src/core/telegram/routes.ts";
-import { finishSetup, readSetupParam } from "../src/core/telegram/service.ts";
+import { finishSetup, readSetupParam, redeemCode } from "../src/core/telegram/service.ts";
 import { setSetting } from "../src/core/settings.ts";
 
 const HOOK = "/api/telegram/webhook";
@@ -272,6 +272,42 @@ describe("A Telegram group set up from another with one link", () => {
     );
     // Once by the link itself, once by the repeated pair.
     expect(audits.n).toBe(2);
+  });
+
+  it("leaves the link good when the other group could not be read, so the next delivery finishes it", async () => {
+    const { me, chat: from, group } = await source("Test Setup Seven");
+    const made = await setupLink(me, group.id);
+    const how = readSetupParam(made.param)!;
+    const fresh = newChat("Test Setup Seven New");
+    const tg = { ...fresh, id: String(fresh.id), type: "supergroup" as const };
+    const real = env as unknown as Parameters<typeof finishSetup>[0] & Parameters<typeof redeemCode>[0];
+    let failed = false;
+    // The group copied from can't be reached the first time.
+    const flaky = {
+      ...real,
+      DB: real.DB,
+      TELEGRAM: {
+        getByName: (name: string) => {
+          const stub = real.TELEGRAM.getByName(name);
+          if (name !== `tg:${from.id}` || failed) return stub;
+          failed = true;
+          return { setup: () => Promise.reject(new Error("Network connection lost.")) };
+        },
+      },
+    } as unknown as typeof real;
+    const linked = (await redeemCode(real, how.code, tg, "801", true))!;
+    const before = fakeSent.length;
+    await expect(finishSetup(flaky, linked, tg, how)).rejects.toThrow();
+    expect(fakeSent.slice(before)).toHaveLength(0);
+    const next = (await groupsOf(me)).find((g) => g.title === fresh.title)!;
+    expect(await formsOf(me, next.id)).toEqual([]);
+    // Telegram delivers the same message again: the code is still good, and it finishes.
+    await say(fresh, 1, `/start ${made.param}`);
+    expect(await formsOf(me, next.id)).toHaveLength(2);
+    expect(fakeSent.slice(before).map((s) => s.text.split("\n")[0])).toEqual([
+      "Linked to Test Setup Seven's Gigspree. From now on, messages here are kept so Test Setup Seven's assistant can read them and post here. Remove this bot from the group to stop.",
+      "Hello everyone. This group is ready.",
+    ]);
   });
 
   it("still copies the setup when the group could not be told, and tells it with the next thing said", async () => {
