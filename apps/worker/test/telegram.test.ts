@@ -1189,10 +1189,35 @@ describe("Telegram groups", () => {
     expect(failed.request).toMatchObject({ state: "failed", reason: "topic_delete_unavailable" });
     expect(await topicIds()).toEqual([topic.id]);
 
-    // Approved, tapped twice: deleted once, in Telegram and here.
+    // A post made with a key inside the topic: its remembered answer holds its words.
+    const keyed = () =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "Buckets by the door", topic_id: topic.id },
+        idempotencyKey: "tele-clear-keyed",
+      });
+    expect((await keyed()).status).toBe(201);
+    expect(JSON.stringify(await json(await keyed()))).toContain("Buckets by the door");
+    const posted = fakeSent.length;
+    // Approved, and tapped again while Telegram is still answering: deleted once, in Telegram
+    // and here, and the second tap doesn't read the first one's unfinished work as a failure.
     const d = (await json<Ask>(await ask("tele-clear-8"))).request;
-    await Promise.all([press(d.id, true), press(d.id, true)]);
+    let letGo!: () => void;
+    fakeNext.hold = new Promise<void>((r) => (letGo = r));
+    const firstTap = press(d.id, true);
+    for (let i = 0; i < 50 && fakeNext.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.hold).toBeNull();
+    const secondTap = press(d.id, true);
+    await new Promise((r) => setTimeout(r, 100));
+    letGo();
+    await Promise.all([firstTap, secondTap]);
     await press(d.id, true);
+    // The keyed post's words are gone from what is remembered, and its repeat posts nothing.
+    const repeat = await keyed();
+    expect(repeat.status).toBe(409);
+    expect(JSON.stringify(await json(repeat))).not.toContain("Buckets by the door");
+    // (One more since then: the bot's private message asking for this approval.)
+    expect(fakeSent.length).toBe(posted + 1);
     expect(await state(d.id)).toBe("done");
     expect(fakeTopicsDeleted.slice(gone)).toEqual([{ chatId: String(chat.id), topic: tg }]);
     expect(await topicIds()).toEqual([]);
@@ -1248,12 +1273,27 @@ describe("Telegram groups", () => {
     });
     for (let i = 0; i < 50 && fakeNext.hold; i++) await new Promise((r) => setTimeout(r, 20));
     expect(fakeNext.hold).toBeNull();
+    const outside = () =>
+      call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text: "Kept with a key" },
+        idempotencyKey: "tele-clear-keyed-2",
+      });
+    expect((await outside()).status).toBe(201);
     const g = (await json<Ask>(await clear("tele-clear-12"))).request;
     await press(g.id, true);
     expect(await state(g.id)).toBe("done");
     release();
     expect((await sending).status).toBe(409);
     expect(await texts()).toEqual([]);
+    const sentSoFar = fakeSent.length;
+    const again = await outside();
+    expect(await json(again)).toMatchObject({ error: { details: { reason: "erased" } } });
+    expect(fakeSent.length).toBe(sentSoFar);
+    const remembered = await runInDurableObject(stub, (_o, s) =>
+      s.storage.sql.exec<{ response_json: string | null }>(`select response_json from sends`).toArray(),
+    );
+    expect(JSON.stringify(remembered)).not.toContain("Kept with a key");
     // The link and the form are still there, and the group goes on as before.
     const forms = await json<{ forms: { command: string }[] }>(
       await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),

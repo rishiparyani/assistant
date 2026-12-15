@@ -45,6 +45,8 @@ import {
   stepShown,
   calendarDay,
   calendarMonth,
+  clockAnswer,
+  hourPicked,
   todayIn,
   createdText,
   createdTopic,
@@ -1628,6 +1630,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
             reason: "idempotency_key_reused",
           });
         if (taken.state === "sent" && taken.response_json) return JSON.parse(taken.response_json) as T;
+        // Done, and what was kept of it was since erased: its words are not told again, and it
+        // is never done a second time for this key.
+        if (taken.state === "erased")
+          throw new ObjectError(
+            "conflict",
+            `This ${thing} was ${done}, and what was kept of it has since been erased. To do it again, send it as a new request.`,
+            { reason: "erased" },
+          );
         // Still "sending": on its way right now, or its outcome was never learnt (Telegram's
         // answer was lost, or this object stopped mid-way). Either way it is never sent again
         // for this key: a second copy in front of the whole group is worse than a missing one.
@@ -2009,6 +2019,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
             for (const table of ["answers", "taps", "polls"])
               this.sql.exec(`delete from ${table} where tg_id in (${mine})`, topic);
             this.sql.exec(`delete from messages where topic = ?`, topic);
+            // The answers remembered for keyed posts hold those messages' words too.
+            this.sql.exec(
+              `update sends set state = 'erased', response_json = null
+               where state = 'sent' and instr(response_json, ?) > 0`,
+              `"topic_id":${JSON.stringify(input.topicId)}`,
+            );
             this.sql.exec(`delete from topics where tg_id = ?`, topic);
             // What forms made there is still told, without the topic it pointed at.
             this.sql.exec(`update form_runs set made_topic = null where made_topic = ?`, topic);
@@ -2056,6 +2072,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const [messages, entries] = [count("messages"), count("form_runs")];
       this.forgetMessages();
       this.sql.exec(`delete from form_runs`);
+      // The answers remembered for keyed posts hold the messages' words too: those go, and
+      // each key stays taken, so a repeat neither tells them again nor posts again.
+      this.sql.exec(`update sends set state = 'erased', response_json = null where state = 'sent'`);
       // Whatever is on its way to Telegram right now (a post, a form's Create, a reply) finds
       // this changed when it comes back, and keeps nothing: what was erased stays erased.
       setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
@@ -2264,9 +2283,36 @@ export class TelegramGroupObject extends DurableObject<Env> {
     );
     const row = step.row;
     if (!row) return { toast: step.toast };
-    let end = step.end;
-    let toast = step.toast;
-    if (!end) {
+    if (step.end) return this.endDeleteTap(row, step.end, step.toast);
+    // Approve tapped again while the deleting is under way waits for that one: two of them
+    // would each read the other's unfinished work as a failure.
+    const under = this.deleteWork.get(id);
+    if (under) return under.then(() => ({ toast: "Approved" }));
+    const work = this.deleteNow(row);
+    this.deleteWork.set(id, work);
+    try {
+      return await work;
+    } finally {
+      this.deleteWork.delete(id);
+    }
+  }
+
+  private deleteWork = new Map<string, Promise<{ toast: string }>>();
+
+  /** The buttons go, and the private message says how it ended. Not reaching Telegram changes nothing. */
+  private async endDeleteTap(row: DeleteRequestRow, end: string, toast: string): Promise<{ toast: string }> {
+    if (row.dm_chat && row.dm_tg_id !== null)
+      await editMessage(this.env, row.dm_chat, row.dm_tg_id, `${row.summary}\n\n${end}`, []).catch(
+        () => false,
+      );
+    return { toast };
+  }
+
+  private async deleteNow(row: DeleteRequestRow): Promise<{ toast: string }> {
+    const id = row.id;
+    let end: string;
+    let toast: string;
+    {
       const actor: Actor = { userId: row.user_id, source: row.source as Actor["source"] };
       let reason: string | null = null;
       try {
@@ -2294,12 +2340,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           : "Approved: what was kept is erased.";
       toast = reason ? "It couldn't be done." : "Done";
     }
-    // The buttons go, and the message says how it ended. Not reaching Telegram changes nothing.
-    if (row.dm_chat && row.dm_tg_id !== null)
-      await editMessage(this.env, row.dm_chat, row.dm_tg_id, `${row.summary}\n\n${end}`, []).catch(
-        () => false,
-      );
-    return { toast };
+    return this.endDeleteTap(row, end, toast);
   }
 
   /** Pins a kept message in the group, or takes its pin off. The bot must be an admin who may pin. */
@@ -3883,6 +3924,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
           const into = (JSON.parse(r.option_topics) as number[])[Number(index)];
           if (step.kind === "topic" && into === undefined) return stale;
           this.answerRun(r, options[Number(index)]!, step.kind === "topic" ? { into_topic: into } : {});
+        } else if ((step.kind === "duration" || step.kind === "time") && r.awaiting === 0) {
+          // Hours first, then the rest: the hour picked is remembered until the answer is whole.
+          const arg = action.slice(1);
+          const hour = action.startsWith("h") && !r.cal ? hourPicked(step, arg) : null;
+          const whole =
+            action.startsWith(step.kind === "duration" ? "u" : "t") && r.cal
+              ? clockAnswer(step, r.cal, arg)
+              : null;
+          if (hour) this.moveRun(r.id, { cal: hour });
+          else if (action === "q" && r.cal) this.moveRun(r.id, { cal: "" });
+          else if (whole) this.answerRun(r, whole);
+          else return stale;
         } else if (step.kind === "date" && r.awaiting === 0) {
           // The calendar: opened, moved by a month, a day picked, or closed again.
           const today = todayIn(spec.timezone, new Date());
