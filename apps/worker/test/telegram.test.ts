@@ -439,6 +439,29 @@ describe("Telegram groups", () => {
     ).toBe(201);
   });
 
+  it("knows the bot is back from something said in the group after it left, not from an old message arriving late", async () => {
+    const me = await signUp("Test Tele Bot Swapped");
+    const { chat, group } = await link(me);
+    const inGroup = async () =>
+      (
+        await json<{ groups: { id: string; bot_in_group: boolean }[] }>(
+          await call("/api/telegram/groups", { cookie: me.cookie }),
+        )
+      ).groups.find((g) => g.id === group.id)?.bot_in_group;
+    const send = (text: string) =>
+      call(`/api/telegram/groups/${group.id}/messages`, { cookie: me.cookie, body: { text } });
+    await hook({ my_chat_member: { chat, new_chat_member: { status: "left" } } });
+    // A message from before it left, delivered late, says nothing about now.
+    await hook({ message: { ...said(chat, 31, "From last year").message, date: 1_600_000_000 } });
+    expect(await inGroup()).toBe(false);
+    expect((await send("Anyone there?")).status).toBe(409);
+    // Another bot was put in its place and its notice of joining never came: what is said
+    // in the group now reaches here, so the bot is there.
+    await hook(said(chat, 32, "Is the new one working?"));
+    expect(await inGroup()).toBe(true);
+    expect((await send("It is")).status).toBe(201);
+  });
+
   it("erases the kept messages when the last person takes the group off", async () => {
     const me = await signUp("Test Tele Six");
     const { chat, group } = await link(me);

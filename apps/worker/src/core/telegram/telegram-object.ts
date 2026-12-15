@@ -826,6 +826,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (ev.type === "title") return setMeta(this.sql, "title", ev.title);
       if (ev.type === "topic") return this.seeTopic(ev.topic, ev);
       const m = ev.message;
+      // Something said after the bot was last known to have left: it is plainly there again
+      // (a bot put in its place, whose own notice of joining never reached here).
+      const left = getMeta(this.sql, "left_at");
+      if (left !== null && m.at > left) this.sql.exec(`delete from _meta where key = 'left_at'`);
       const seen = this.sql.exec(`select 1 from messages where tg_id = ?`, m.tgId).toArray().length > 0;
       // A topic is known from the first thing said in it (its name may come later).
       if (m.topic != null) this.seeTopic(m.topic, { found: m.topicName ?? "" });
