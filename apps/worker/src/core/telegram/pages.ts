@@ -127,6 +127,30 @@ export const ListBlockSchema = z.object({
 });
 export type ListBlock = z.infer<typeof ListBlockSchema>;
 
+/** What a change to a list came to: the rows it put in, took out and changed (as they were, and as they are), and whether the order moved. */
+export interface ListDiff {
+  added: ListRow[];
+  removed: ListRow[];
+  changed: { from: ListRow; to: ListRow }[];
+  moved: boolean;
+}
+
+export function listDiff(before: ListRow[], after: ListRow[]): ListDiff {
+  const was = new Map(before.map((r) => [r.id, r]));
+  const is = new Map(after.map((r) => [r.id, r]));
+  const kept = (rows: ListRow[], other: Map<string, ListRow>) =>
+    rows.filter((r) => other.has(r.id)).map((r) => r.id);
+  return {
+    added: after.filter((r) => !was.has(r.id)),
+    removed: before.filter((r) => !is.has(r.id)),
+    changed: after.flatMap((to) => {
+      const from = was.get(to.id);
+      return from && JSON.stringify(from) !== JSON.stringify(to) ? [{ from, to }] : [];
+    }),
+    moved: kept(before, is).join() !== kept(after, was).join(),
+  };
+}
+
 /** One change to a list, as the page sends it. Rows are named by id, so changes made at once by two people both land. */
 export const ListEditSchema = z.discriminatedUnion("kind", [
   /** Put the row after another (null: first). */

@@ -467,6 +467,19 @@ export async function readTelegramPage(ctx: UserCtx, i: { group_id: string; page
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+export async function telegramActivity(
+  ctx: UserCtx,
+  i: { group_id: string; page_id?: string; before?: number; limit?: number },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).activity(ctx.user.id, {
+    pageId: i.page_id,
+    before: i.before,
+    limit: i.limit,
+  });
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 export async function postTelegramPage(
   ctx: OpUserCtx,
   i: {

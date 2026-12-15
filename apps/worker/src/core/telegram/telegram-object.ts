@@ -91,6 +91,8 @@ import {
   blockItems,
   blockKey,
   applyListEdit,
+  listDiff,
+  type ListDiff,
   blocksView,
   plainSections,
   type BlockView,
@@ -448,6 +450,27 @@ const MIGRATIONS: Migrations = [
   create index messages_at_idx on messages (at);
   create index delete_requests_state_idx on delete_requests (state, what);
   `,
+  // Everything people in the group do that changes something (decision "Everything is kept"):
+  // a row of a list put in, changed, moved or taken out, a tick, a pick, an answer under a
+  // post, a vote. Who, what (as it was and as it is, in `what`), when. Never cut short: it
+  // goes only when the thing itself is deleted (a post, a topic) or the group is unlinked.
+  // `n` only grows, and is the order.
+  `
+  create table activity (
+    id text primary key,
+    n integer not null,
+    at text not null,
+    who text not null,
+    name text not null,
+    kind text not null,
+    page_id text,
+    tg_id integer,
+    what text not null
+  ) without rowid;
+  create unique index activity_n_idx on activity (n);
+  create index activity_page_idx on activity (page_id, n);
+  create index activity_tg_idx on activity (tg_id);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -680,6 +703,28 @@ export interface PageSeen {
 const CHANGES_KEPT = 20;
 /** Changes to lists a group may make from its pages in a day (each leaves an audit line). */
 const EDITS_A_DAY = 500;
+/** The kinds of thing people do that are kept (decision "Everything is kept"). */
+export type ActivityKind = "list" | "tick" | "untick" | "pick" | "answer" | "vote";
+/** One thing someone in the group did: who, what, when. `what` holds how it was and how it is. */
+export interface ActivityView {
+  id: string;
+  at: string;
+  by: string;
+  kind: ActivityKind;
+  page_id?: string;
+  /** The post it was done under (null once the group's older messages have been let go). */
+  message_id?: string | null;
+  what: ActivityWhat;
+}
+/** A list: its rows put in, taken out, changed, moved. A tick: the `item`. A pick, an answer, a vote: `from` and `to`. */
+export type ActivityWhat = Partial<ListDiff> & {
+  block?: string;
+  change?: string;
+  item?: string;
+  from?: string | null | string[];
+  to?: string | null | string[];
+  in?: "chat" | "page";
+};
 /** Who may change a page's lists, and what was changed lately (never the words: who, what kind, when). */
 export interface PageChangeView {
   by: string;
@@ -1198,6 +1243,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from notes`);
         this.sql.exec(`delete from page_changes`);
         this.sql.exec(`delete from page_edit_keys`);
+        this.sql.exec(`delete from activity`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
@@ -1570,7 +1616,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
         at,
       );
       const changed = now.choice !== (had?.choice ?? null);
-      if (changed) this.sql.exec(`update messages set redraw = max(redraw, 1) where tg_id = ?`, tgId);
+      if (changed) {
+        this.sql.exec(`update messages set redraw = max(redraw, 1) where tg_id = ?`, tgId);
+        const words = this.choiceWords(tgId);
+        this.note(
+          from,
+          "answer",
+          { tgId },
+          { from: words(had?.choice ?? null), to: words(now.choice), in: "chat" },
+        );
+      }
       return { toast: words(now.noted.get(tapId) ?? false), changed };
     });
     // Should the drawing that follows never be asked for, the alarm does it.
@@ -1596,11 +1651,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!this.owners().length) return;
     this.ctx.storage.transactionSync(() => {
       const poll = this.sql
-        .exec<{ options: string }>(`select options from polls where poll_id = ?`, pollId)
+        .exec<{ options: string; tg_id: number }>(
+          `select options, tg_id from polls where poll_id = ?`,
+          pollId,
+        )
         .toArray()[0];
       if (!poll) return;
-      const count = (JSON.parse(poll.options) as string[]).length;
+      const all = JSON.parse(poll.options) as string[];
+      const count = all.length;
       const picked = [...new Set(options)].filter((i) => Number.isInteger(i) && i >= 0 && i < count);
+      const had = this.sql
+        .exec<{
+          options: string;
+          seq: number;
+        }>(`select options, seq from poll_votes where poll_id = ? and from_id = ?`, pollId, from.id)
+        .toArray()[0];
+      const was = had ? (JSON.parse(had.options) as number[]) : [];
+      // The vote that stands changes only with a newer delivery, and only then is it kept.
+      if ((!had || seq > had.seq) && [...was].sort().join() !== [...picked].sort().join()) {
+        const words = (o: number[]) => o.map((i) => all[i] ?? "");
+        this.note(from, "vote", { tgId: poll.tg_id }, { from: words(was), to: words(picked) });
+      }
       this.sql.exec(
         `insert into poll_votes (poll_id, from_id, from_name, options, at, seq) values (?, ?, ?, ?, ?, ?)
          on conflict (poll_id, from_id) do update set
@@ -2223,7 +2294,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
               `delete from poll_votes where poll_id in (select poll_id from polls where tg_id in (${mine}))`,
               topic,
             );
-            for (const table of ["answers", "taps", "polls"])
+            for (const table of ["answers", "taps", "polls", "activity"])
               this.sql.exec(`delete from ${table} where tg_id in (${mine})`, topic);
             this.sql.exec(`delete from messages where topic = ?`, topic);
             setMeta(this.sql, "gone_topics", JSON.stringify([...this.goneTopics(), topic].slice(-200)));
@@ -2473,7 +2544,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         `"id":${JSON.stringify(kept.id)}`,
       );
     this.sql.exec(`delete from poll_votes where poll_id in (select poll_id from polls where tg_id = ?)`, tg);
-    for (const table of ["answers", "taps", "polls", "messages", "erased_ids"])
+    for (const table of ["answers", "taps", "polls", "messages", "erased_ids", "activity"])
       this.sql.exec(`delete from ${table} where tg_id = ?`, tg);
     this.sql.exec(
       `insert into gone_messages (tg_id, at) values (?, ?) on conflict (tg_id) do nothing`,
@@ -3379,6 +3450,91 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * Whether this person may change pages' lists. Called only after `pageFor` has asked
    * Telegram that they are in the group right now: everyone in it may, except its guests.
    */
+  /**
+   * Keeps one thing someone in the group did (decision "Everything is kept"). Called inside
+   * the change's own transaction, and only when something did change: a tap delivered twice
+   * or a change arriving late leaves no line.
+   */
+  private note(
+    by: { id: string; name: string },
+    kind: ActivityKind,
+    at: { pageId?: string; tgId?: number },
+    what: ActivityWhat,
+  ) {
+    const n = Number(getMeta(this.sql, "activity_n") ?? "0") + 1;
+    setMeta(this.sql, "activity_n", String(n));
+    this.sql.exec(
+      `insert into activity (id, n, at, who, name, kind, page_id, tg_id, what) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ulid(),
+      n,
+      nowIso(),
+      by.id,
+      by.name.slice(0, 200),
+      kind,
+      at.pageId ?? null,
+      at.tgId ?? null,
+      JSON.stringify(what),
+    );
+  }
+
+  /** The words on the choices under a post, by their place among its buttons. */
+  private choiceWords(tgId: number): (choice: number | null) => string | null {
+    const row = this.sql
+      .exec<{ buttons: string | null }>(`select buttons from messages where tg_id = ?`, tgId)
+      .toArray()[0];
+    const buttons = row?.buttons ? (JSON.parse(row.buttons) as ButtonInput[]) : [];
+    return (choice) => (choice === null ? null : (buttons[choice]?.text ?? null));
+  }
+
+  /**
+   * What people in the group did, newest first, for someone who has the group linked: all of
+   * it, or what was done on one page. `before` is the `next` of the page before this one.
+   */
+  async activity(
+    userId: string,
+    input: { pageId?: string; before?: number; limit?: number },
+  ): Promise<{ activity: ActivityView[]; next: number | null }> {
+    this.need(userId);
+    const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+    const rows = this.sql
+      .exec<{
+        id: string;
+        n: number;
+        at: string;
+        name: string;
+        kind: string;
+        page_id: string | null;
+        tg_id: number | null;
+        what: string;
+      }>(
+        `select a.id, a.n, a.at, a.name, a.kind, a.page_id, a.tg_id, a.what from activity as a
+         where a.n < ?1 and (?2 is null or a.page_id = ?2) order by a.n desc limit ?3`,
+        input.before ?? Number.MAX_SAFE_INTEGER,
+        input.pageId ?? null,
+        limit + 1,
+      )
+      .toArray();
+    const shown = rows.slice(0, limit);
+    return {
+      activity: shown.map((r) => ({
+        id: r.id,
+        at: r.at,
+        by: r.name,
+        kind: r.kind as ActivityKind,
+        ...(r.page_id ? { page_id: r.page_id } : {}),
+        ...(r.tg_id !== null
+          ? {
+              message_id:
+                this.sql.exec<{ id: string }>(`select id from messages where tg_id = ?`, r.tg_id).toArray()[0]
+                  ?.id ?? null,
+            }
+          : {}),
+        what: JSON.parse(r.what) as ActivityWhat,
+      })),
+      next: rows.length > limit ? shown[shown.length - 1]!.n : null,
+    };
+  }
+
   private mayEdit(tgId: string): boolean {
     return this.sql.exec(`select 1 from guests where who = ?`, tgId).toArray().length === 0;
   }
@@ -3568,6 +3724,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         n,
       );
       if (undoing) this.sql.exec(`update page_changes set undone = 1 where id = ?`, undoing);
+      this.note(
+        { id: viewer.tgId, name: viewer.name },
+        "list",
+        { pageId },
+        { block: input.block, change: edit.kind, ...listDiff(block.rows, rows) },
+      );
       block.rows = rows;
       this.sql.exec(
         `update pages set body = ?, updated_at = ? where id = ?`,
@@ -3686,6 +3848,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
         viewer.tgId,
         mark.seq,
       );
+      const mine = block.type === "checklist" ? "" : viewer.tgId;
+      const standing = () =>
+        this.sql
+          .exec<{
+            item: string;
+          }>(
+            `select item from page_marks where page_id = ? and block = ? and who = ? and "on" = 1 order by item`,
+            pageId,
+            mark.block,
+            mine,
+          )
+          .toArray()
+          .map((r) => r.item);
+      const from = standing();
       if (block.type === "checklist") set(mark.item, "", mark.on);
       else {
         set(mark.item, viewer.tgId, mark.on);
@@ -3693,8 +3869,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (mark.on && single)
           for (const other of block.options) if (other !== mark.item) set(other, viewer.tgId, false);
       }
-      // Like a tap on a button under a message, a mark is not written to the audit log: the
-      // mark itself says who made it and when, and anyone in the group may make any number.
+      const to = standing();
+      if (from.join("\n") !== to.join("\n")) {
+        const by = { id: viewer.tgId, name: viewer.name };
+        if (block.type === "checklist")
+          this.note(by, mark.on ? "tick" : "untick", { pageId }, { block: mark.block, item: mark.item });
+        else this.note(by, "pick", { pageId }, { block: mark.block, from, to });
+      }
+      // Like a tap on a button under a message, a mark is not written to the audit log (which
+      // never holds words): it is kept, with the words, in the group's own record of what
+      // people did (`note`).
     });
     return this.pageSeen(pageId, viewer.tgId);
   }
@@ -3792,8 +3976,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       if (now.choice === (had?.choice ?? null)) return false;
       this.sql.exec(`update messages set redraw = max(redraw, 1) where tg_id = ?`, tgId);
+      const words = this.choiceWords(tgId);
+      this.note(
+        { id: viewer.tgId, name: viewer.name },
+        "answer",
+        { pageId, tgId },
+        { from: words(had?.choice ?? null), to: words(now.choice), in: "page" },
+      );
       return true;
-      // Like a tap in the chat, not written to the audit log: the answer itself says who and when.
+      // Like a tap in the chat, not written to the audit log: kept in the group's own record.
     });
     if (changed) {
       // The numbers under the post in the chat follow; should that never finish, the alarm does it.
@@ -5745,6 +5936,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from notes`);
         this.sql.exec(`delete from page_changes`);
         this.sql.exec(`delete from page_edit_keys`);
+        this.sql.exec(`delete from activity`);
         this.sql.exec(REPLY_OFF);
         this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg', 'notes_day')`);
         this.sql.exec(`delete from forms`);

@@ -931,6 +931,7 @@ describe("Telegram groups", () => {
       "telegram_page_update",
       "telegram_pages",
       "telegram_page_read",
+      "telegram_activity",
       "telegram_guests",
       "telegram_guests_set",
       "telegram_page_remove",
