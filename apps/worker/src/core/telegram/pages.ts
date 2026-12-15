@@ -359,7 +359,7 @@ export function blocksView(
 export function plainSections(body: PageBody, marks: MarkRow[] = []): PageBody["sections"] {
   const out = [...body.sections];
   for (const b of blocksView(body.blocks ?? [], marks, null)) {
-    // The polls are in the chat itself, where the bot already reads them.
+    // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
     if (b.type === "events") {
       out.push({

@@ -142,6 +142,7 @@ describe("The bot answering when it is addressed", () => {
       today: "Monday 14 December 2026",
       persona: { name: "Test Cheerful", style: "Short and cheerful." },
       kept: [{ text: "Bins go out on Thursdays", from: "Test Biju", on: "2026-12-01" }],
+      answered: [],
       pages: [
         {
           title: "House notes",
@@ -202,6 +203,7 @@ describe("The bot answering when it is addressed", () => {
       today: "Monday",
       persona: null,
       kept: [{ text: "Test the gate code is on the notice board", from: "Test Anu", on: "2030-01-01" }],
+      answered: [],
       pages: [
         { title: "Test rota", sections: [{ items: Array.from({ length: 50 }, () => "x".repeat(200)) }] },
       ],
@@ -223,6 +225,7 @@ describe("The bot answering when it is addressed", () => {
         from: "Test Anu",
         on: "2030-01-01",
       })),
+      answered: [],
       pages: [],
       entries: [],
       recent: [],
@@ -239,6 +242,7 @@ describe("The bot answering when it is addressed", () => {
         today: "t",
         persona: null,
         kept: [],
+        answered: [],
         pages: [],
         entries: [],
         recent: [],
@@ -467,6 +471,113 @@ describe("The bot answering when it is addressed", () => {
         { topic: 9, replyTo: 71, text: "Test answer to: Test Biju: @fake_test_bot second there" },
       ],
     );
+  });
+
+  it("is handed who answered what was asked where it was addressed, and that topic's page before the others", async () => {
+    const { me, chat, group } = await ready("Test Reply Answers");
+    const inTopic = (topic: number) => ({ message_thread_id: topic, is_topic_message: true });
+    for (const [topic, name] of [
+      [60, "Meeting"],
+      [61, "Garden"],
+    ] as const)
+      await hook({
+        message: {
+          message_id: topic,
+          date: 1_800_000_000 + topic,
+          chat: { ...chat, is_forum: true },
+          from: ANU,
+          ...inTopic(topic),
+          forum_topic_created: { name },
+        },
+      });
+    const { topics } = await json<{ topics: { id: string; name: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/topics`, { cookie: me.cookie }),
+    );
+    const meeting = topics.find((t) => t.name === "Meeting")!.id;
+    const garden = topics.find((t) => t.name === "Garden")!.id;
+    // Biju has written in the group; he answers nothing.
+    await say(chat, 100, "Hello", inTopic(60));
+    const ask = async (key: string, text: string, topic_id: string) => {
+      const made = await call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text, topic_id, buttons: [{ text: "Coming" }, { text: "Not coming" }] },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      return fakeLastMessageId();
+    };
+    const here = await ask("reply-ans-1", "Meeting on Saturday, 10 am\nIn the hall.", meeting);
+    const there = await ask("reply-ans-2", "Watering on Sunday", garden);
+    const CHITRA: Who = { id: 803, first_name: "Test Chitra" };
+    const tap = (messageId: number, from: Who, data: string, id: string) =>
+      hook({ callback_query: { id, from, message: { message_id: messageId, chat }, data } });
+    await tap(here, ANU, "c:0", "reply-ans-t1");
+    await tap(here, CHITRA, "c:1", "reply-ans-t2");
+    await tap(there, CHITRA, "c:0", "reply-ans-t3");
+    // The topic's page is put up first; two others are newer.
+    const page = (key: string, title: string, topic_id: string | undefined) =>
+      call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: { title, ...(topic_id ? { topic_id } : {}), blocks: [{ type: "lines", items: ["Test line"] }] },
+        idempotencyKey: key,
+      });
+    expect((await page("reply-ans-p1", "Test meeting page", meeting)).status).toBe(201);
+    expect((await page("reply-ans-p2", "Test garden page", garden)).status).toBe(201);
+    expect((await page("reply-ans-p3", "Test other page", undefined)).status).toBe(201);
+
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    const before = fakeSent.length;
+    await say(chat, 110, "@fake_test_bot Test who answered", { entities: mention, ...inTopic(60) });
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    const said = fakeSent.slice(before).find((s) => s.text.startsWith("Test answered"))!;
+    expect(said.topic).toBe(60);
+    const [answered, pages] = said.text.split("\n");
+    // Only what was asked in this topic, as it stands; never the other topic's.
+    expect(answered).toBe(
+      "Test answered: - Meeting on Saturday, 10 am / Coming: Test Anu / Not coming: Test Chitra / Not answered yet: Test Biju",
+    );
+    expect(pages!.startsWith("Test pages: Test meeting page / ")).toBe(true);
+    expect(pages).toContain("Test garden page");
+
+    // Addressed in the other topic: that topic's answers and its page first.
+    const again = fakeSent.length;
+    await say(chat, 111, "@fake_test_bot Test who answered", { entities: mention, ...inTopic(61) });
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    const other = fakeSent.slice(again).find((s) => s.text.startsWith("Test answered"))!;
+    expect(other.text).toContain("- Watering on Sunday / Coming: Test Chitra / Not coming: nobody yet");
+    expect(other.text).not.toContain("Meeting on Saturday");
+    expect(other.text.split("\n")[1]!.startsWith("Test pages: Test garden page / ")).toBe(true);
+  });
+
+  it("keeps who answered ahead of long pages when there is too much to hand over", () => {
+    const messages = replyMessages({
+      group: "Test Flat",
+      today: "Monday 14 December 2026",
+      persona: null,
+      kept: [],
+      answered: [
+        {
+          question: "Test coming on Saturday?",
+          options: [
+            { text: "Coming", people: ["Test Anu"] },
+            { text: "Not coming", people: [] },
+          ],
+          waiting: ["Test Biju"],
+        },
+      ],
+      pages: [
+        { title: "Test long page", sections: [{ items: Array.from({ length: 400 }, () => "x".repeat(60)) }] },
+      ],
+      entries: [],
+      recent: [],
+      asked: [{ from: "Test Biju", text: "who is coming?" }],
+    });
+    const notes = String(messages[1]!.content);
+    expect(notes).toContain(
+      "Answered here (buttons and polls, as they stand now):\n- Test coming on Saturday?\n    Coming: Test Anu\n    Not coming: nobody yet\n    Not answered yet: Test Biju",
+    );
+    expect(notes.indexOf("Answered here")).toBeLessThan(notes.indexOf("Pages put up"));
+    expect(notes.length).toBeLessThan(9500);
   });
 
   it("shows typing… from the moment it is addressed, in the topic, and again while the answer is written", async () => {

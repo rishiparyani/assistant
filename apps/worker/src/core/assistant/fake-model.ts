@@ -128,6 +128,18 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
       const kept = /Kept for the group:\n((?:- [^\n]*\n?)+)/.exec(text)?.[1] ?? "";
       return say(`Test kept: ${kept.trim().replace(/\n/g, " / ") || "nothing"}`);
     }
+    // "Test who answered" says back the answers it was handed and the pages in their order.
+    if (asked.includes("Test who answered")) {
+      const part = /Answered here[^\n]*\n((?:(?:- | {4})[^\n]*\n?)+)/.exec(text)?.[1] ?? "";
+      const lines = part
+        .trim()
+        .split("\n")
+        .map((l) => l.trim());
+      const titles = [...text.matchAll(/^Page: (.*)$/gm)].map((m) => m[1]);
+      return say(
+        `Test answered: ${lines.join(" / ") || "nothing"}\nTest pages: ${titles.join(" / ") || "none"}`,
+      );
+    }
     const voice = /\nVoice: [^:]+: (.*)$/s.exec(String(messages[0]?.content ?? ""))?.[1];
     return say(`Test answer${voice ? ` (${voice})` : ""} to: ${asked.replace(/\n/g, " / ")}`);
   }

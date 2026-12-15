@@ -1689,3 +1689,11 @@ The first build showed Telegram's polls on the page, read only, with a link to a
 Every reading and every change of a page asked Telegram whether the person is in the group, and when Telegram did not answer the change was not taken (the likely cause of "a tick may not save"). Asked whether a yes may be remembered for about a minute, with the catch that someone removed from the group could still read and tick for up to that minute, the owner said: "Minute is ok".
 
 Telegram's yes is kept in memory for 60 seconds per person and group (`MEMBER_MEMORY_MS` in `client.ts`); nothing is written anywhere. Only a yes: a no is asked again each time, and when Telegram can't be asked and nothing is remembered the answer is still "try again", never a guess. A page taken down or a group unlinked is gone at once, as before: those are the app's own facts, checked on every call.
+
+## 2026-12-15: The bot knows who answered, and the topic's page first
+
+Asked "who's in for Sunday?", the bot could not say: it was handed the last things said and the pages, never the taps on the choices under a post nor a poll's votes. And the pages came newest first, whatever topic they were for, so with much to hand over the page of the very topic it was asked in could be the one cut. Offered both changes, the owner: "Yes, add both".
+
+- What was asked with choices or a poll in the part of the chat the bot was addressed in (the newest six) is handed over as it stands: who answered what, and who of the people known here has not (`ReplyContext.answered`, read by the same `pageLive` a page uses). It goes before the pages and has room of its own (2,500 characters).
+- The pages of that part of the chat come first, then the others, newest first (still eight in all).
+- Still no tools, and nothing from outside the group.

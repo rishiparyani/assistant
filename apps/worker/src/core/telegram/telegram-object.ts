@@ -4064,7 +4064,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
         id: string;
         title: string;
         body: string;
-      }>(`select id, title, body from pages where deleted_at is null order by updated_at desc limit 8`)
+      }>(
+        // The pages of the part of the chat the bot was addressed in come first, so they are
+        // the last to be cut when there is much to hand over.
+        `select id, title, body from pages where deleted_at is null
+         order by (topic is ?) desc, updated_at desc limit 8`,
+        p.topic,
+      )
       .toArray();
     const entries = this.sql
       .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 12`)
@@ -4081,6 +4087,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }).format(new Date()),
       persona: this.personaNow(),
       kept: this.noteRows().map((n) => ({ text: n.text, from: n.name, on: n.at.slice(0, 10) })),
+      answered: this.pageLive(p.topic, null)
+        .polls.slice(0, 6)
+        .map((a) => ({
+          question: a.question,
+          options: a.options.map((o) => ({ text: o.text, people: o.people })),
+          waiting: a.waiting,
+        })),
       pages: pages.map((r) => ({
         title: r.title,
         sections: plainSections(JSON.parse(r.body) as PageBody, this.pageMarks(r.id)),
