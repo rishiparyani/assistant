@@ -906,6 +906,40 @@ describe("Guided forms in a Telegram group", () => {
     ]);
   });
 
+  it("posts the words again, with the poll, when the topic they were in was deleted before the poll was made", async () => {
+    const POLL = { ...DINNER, poll: true };
+    const { me, chat, group, msg } = await toSummary("Test Form Poll Topic Gone", POLL);
+    fakePollDown.on = true;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(shown(msg).text).toContain("didn't take the poll");
+    const made = fakeTopics.at(-1)!;
+    // The new topic is deleted (asked, and approved in the bot's private chat).
+    const { topics: known } = await json<{ topics: { id: string; name: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/topics`, { cookie: me.cookie }),
+    );
+    const asked = await call(
+      `/api/telegram/groups/${group.id}/topics/${known.find((t) => t.name === made.name)!.id}/delete-request`,
+      { cookie: me.cookie, body: {} },
+    );
+    expect(asked.status).toBe(201);
+    await tap(
+      { id: ANU.id, type: "private" } as unknown as Chat,
+      1,
+      ANU,
+      button(fakeSent.at(-1)!.keyboard!, "Approve"),
+    );
+    // Create again: a topic, the words in it, then the poll. Never a poll on its own.
+    const posts = fakeSent.length;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    const again = fakeTopics.at(-1)!;
+    expect(again.topic).not.toBe(made.topic);
+    const since = fakeSent.slice(posts).filter((p) => p.topic === again.topic);
+    expect(since).toHaveLength(2);
+    expect(since[0]!.text).toContain("From Test Anu");
+    expect(since[1]!.poll).toEqual({ options: ["I'm in", "Can't make it"], multiple: false });
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "created" });
+  });
+
   // Decision 2026-12-15 "The group's commands are suggested".
   it("has Telegram suggest the group's form commands, and keeps the list right when it can't be told", async () => {
     const me = await signUp("Test Form Hints");

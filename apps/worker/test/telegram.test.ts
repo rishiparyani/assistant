@@ -1114,6 +1114,8 @@ describe("Telegram groups", () => {
     // Someone else's group, and a message that isn't there: nothing is asked.
     expect((await ask("tele-sweep-1", {}, other.cookie)).status).toBe(404);
     expect((await ask("tele-sweep-2", { message_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"] })).status).toBe(404);
+    // An empty list of messages is not "everything": nothing is asked.
+    expect((await ask("tele-sweep-2b", { message_ids: [] })).status).toBe(400);
 
     // Everything outside topics: asking deletes nothing, and says how many it is for.
     const first = await ask("tele-sweep-3");

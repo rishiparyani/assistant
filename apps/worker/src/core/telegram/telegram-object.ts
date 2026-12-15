@@ -2103,6 +2103,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
               `"topic_id":${JSON.stringify(input.topicId)}`,
             );
             this.sql.exec(`delete from topics where tg_id = ?`, topic);
+            // A run whose words were posted there, its poll still to come, starts over: Create
+            // then posts the words again where it makes the poll, never a poll on its own.
+            this.sql.exec(
+              `update form_runs set made_text_tg_id = null where made_topic = ? or into_topic = ?`,
+              topic,
+              topic,
+            );
             // What forms made there is still told, without the topic it pointed at.
             this.sql.exec(`update form_runs set made_topic = null where made_topic = ?`, topic);
             // A form still being filled in keeps its pick: Create then says the topic is gone,
@@ -2254,6 +2261,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           // The answer remembered for a keyed post holds that message's words too: it goes,
           // and its key stays taken, so a repeat neither tells them again nor posts again.
           // Other keyed posts keep their answers.
+          // So does a form's run whose words these were, its poll still to come.
+          this.sql.exec(`update form_runs set made_text_tg_id = null where made_text_tg_id = ?`, tg);
           const kept = this.sql
             .exec<{ id: string }>(`select id from messages where tg_id = ?`, tg)
             .toArray()[0];

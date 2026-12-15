@@ -574,7 +574,7 @@ export const telegramOperations = [
       "Ask to delete messages in a linked Telegram group: in Telegram itself, for everyone, and what was kept of them here; it can't be brought back. Give `message_ids` (from telegram_read, up to 100) for those messages, or leave it out for everything kept that is not in any topic (the newest 1,000). This call deletes nothing. The bot writes to me privately in Telegram with Approve and Decline, and the messages are deleted only when I tap Approve there within 30 minutes; the request is for the messages as they stood when it was asked. Telegram skips messages it can't delete (ones older than 48 hours, for example) without saying which, so some may stay in the group. The bot must be an admin there who may delete messages. It returns the request: read how it stands with telegram_delete_request. Ask only when the person asked for these messages to be deleted.",
     kind: "write",
     http: { method: "POST", path: "/telegram/groups/:group_id/messages/delete-request", status: 201 },
-    input: GroupRef.extend({ message_ids: z.array(Id).max(100).optional() }),
+    input: GroupRef.extend({ message_ids: z.array(Id).min(1).max(100).optional() }),
     handler: (ctx, i) => askTelegramDelete(ctx, i, "messages"),
   }),
   defineOperation({
