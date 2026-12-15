@@ -1727,3 +1727,12 @@ A page's Open button sits under one message, which scrolls away; and each new th
 - **Who.** The page is posted as the form's owner, as the form's own post is; reading and changing it follow the page's rules (people in the group).
 - **"/app"** in the group answers with a link button for each page of the part of the chat it was sent in, or, where that part has none, the group's newest six. At most once in ten seconds; with no pages it says so. It is suggested when someone types "/" and listed by "/help". A form can't be named `app`.
 - **Not done.** The starting page itself is each form's own setting, to be set with `telegram_form_set`; a block that starts empty must still be valid (a checklist needs one item).
+
+## 2026-12-15: A page that looks made
+
+The owner, on opening the rebuilt page in Telegram: "The mini app is not looking good. Nothing like the previous web apps that Claude has made for me". The page drew itself in Telegram's theme colours with the system's letters: rounded blue cards like any settings screen. The pages made for him before (the list page whose features the list block keeps) have a look of their own, and the page now has that look everywhere, not only in the list.
+
+- **Paper and ink.** A warm paper background, near-black ink, one blue for things to tap, a tape colour for a label and a pause; a dark set of the same. The colours are the page's own, no longer Telegram's theme; light or dark still follows Telegram, and Telegram's bars around the page are set to the paper.
+- **Letters.** Names, numbers and headings in Barlow Condensed (the title large, the countdown as one big number on an ink block), words in Archivo, a row's boxed tag in JetBrains Mono. All three are under the SIL Open Font License; the Latin files (about 100 KB in all) are kept in the Worker (`page-fonts.ts`) and served at `GET /api/telegram/app/font/:name`, cached for good. The page's policy gains `font-src 'self'` and nothing else: no other site is asked for anything, and with no font loaded the page falls back to the phone's own narrow and plain letters.
+- **Rules, not cards.** Sections are set off by an ink rule and a spaced heading; tabs are a strip on that rule with the open one inked in; counts, dates and tiles are small boxes with square corners.
+- **Nothing else changed.** The same blocks, words, taps and sizes to tap (44 px); only how it is drawn. The journeys pass as they were.
