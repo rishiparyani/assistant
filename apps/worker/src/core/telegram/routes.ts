@@ -235,8 +235,17 @@ const ourName = (env: Env) =>
     .then((n) => n.toLowerCase())
     .catch(() => "");
 
+const APPROVAL = /^a:(-?\d{1,20}):([0-9A-HJKMNP-TV-Z]{26}):([yn])$/;
+
 async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, seq: number): Promise<void> {
   const m = tap.message;
+  // Approve or Decline under the bot's private message about a request to delete: the group
+  // it is about is named in the button, and that group decides whether this tap counts.
+  const ask = m?.chat.type === "private" && typeof tap.data === "string" ? APPROVAL.exec(tap.data) : null;
+  if (ask) {
+    const done = await telegramGroupOf(env, ask[1]!).deleteTap(String(tap.from.id), ask[2]!, ask[3] === "y");
+    return answerTap(env, tap.id, done.toast);
+  }
   if (!m || !isGroup(m.chat) || typeof tap.data !== "string") return answerTap(env, tap.id, "");
   const group = telegramGroupOf(env, String(m.chat.id));
   // A button of a guided form: the person is told, then the form carries on.

@@ -1616,3 +1616,17 @@ Left out for that scope: the other packages' tests, the other worker tests and t
 ## 2026-12-15: Pins are the assistant's to manage
 
 The owner: "there are too many pins", then "if the assistant can unpin it, then I think we can have multiple pins, and the gigs that are over, we can remove them from the pin." The app could pin (a page posted with `pin`) but never unpin. Two tools, `telegram_pin` and `telegram_unpin`, act on one kept message by id. Which pins should go, and when something is over, is for the person's assistant to decide from what it reads (rule 15: no workflow in code; and a date in a form's answer is the person's words, which the app does not read for meaning). The app keeps no list of pins: Telegram and people pin too.
+
+## 2026-12-15: Deleting waits for an Approve tap in Telegram
+
+The owner, after a morning of trying forms in his group: "Let's clear all the test data and start afresh." Nothing could erase what the app keeps of a group short of taking the group off the account, and nothing could delete a topic. On being offered delete tools for his assistant: "You can have delete tools, but the delete tools will only be accessible by you by my permission." A preview and a confirm token (rule 9) cannot promise that: the caller that got the token is the one that sends it back, so the code cannot tell whether the person said yes. The owner chose: "Use an Approve button".
+
+- `telegram_topic_delete` asks to delete one topic in Telegram itself, for everyone, with what was kept of it. `telegram_clear` asks to erase what the app keeps of the group (messages with taps and votes, the topics known, every form entry); the link, the forms, the voices, the notes and the pages stay, and Telegram itself is untouched.
+- Neither deletes. Each keeps a request in the group's object and has the bot write privately to the person in Telegram (the account that sent their link code) with what would go and two buttons. Only that account's tap on Approve, within 30 minutes, deletes; whoever holds the person's token (an assistant over MCP, the in-app assistant, the website) can ask and read how the request stands (`telegram_delete_request`), never approve. This stands in for rule 9's preview and confirm for these two, and is stronger: the yes comes from the person, on another channel.
+- The bot in the group and the model behind its answers have no tools at all, so they cannot ask either.
+- They are hard deletes, like taking a group off the account: these are copies of a Telegram group's own messages, kept only so the assistant can read them, not records people made in the app (rule 13 is about those). The request keeps the words of its private message inside the group's object, with the names it mentions, for a week; the audit keeps ids and counts, never words.
+- Agents do not run them on real data from a coding session.
+
+## 2026-12-15: Duration and time steps
+
+A form asked how long something lasts, and people had to type "5.5 hours". The owner: "Can we have something easier to do this, like a UI way to do this? Like 5.5 hours we know is 5 hours 30 minutes, but people are generally comfortable with 30 minutes instead of 5.5 hours." Two generic step kinds, in the same one message as every other step: `duration` asks the hours, then the minutes (quarters), and answers in words ("5 hrs 30 min"); `time` asks the hour, then the minutes with AM or PM ("7:30 PM"). Both are buttons only unless the step also allows typing (`other`). They know nothing of what the form is for (rule 15).

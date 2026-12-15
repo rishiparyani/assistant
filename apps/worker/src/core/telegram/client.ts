@@ -328,6 +328,19 @@ export async function createTopic(
   return { topic: made.message_thread_id };
 }
 
+/** TESTS ONLY: the topics the stand-in "deleted", newest last. */
+export const fakeTopicsDeleted: { chatId: string; topic: number }[] = [];
+
+/** Deletes a topic in Telegram, with everything said in it; throws what Telegram said when it refuses. */
+export async function deleteTopic(env: TelegramClientEnv, chatId: string, topic: number): Promise<void> {
+  if (isFake(env))
+    return fakeCall(
+      () => void fakeTopicsDeleted.push({ chatId, topic }),
+      () => undefined,
+    );
+  await post(env, "deleteForumTopic", { chat_id: chatId, message_thread_id: topic });
+}
+
 /** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
 export const fakeBot = { miniApp: true, admin: true };
 export const fakeMembers = new Set<string>();

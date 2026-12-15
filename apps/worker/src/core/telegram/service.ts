@@ -440,6 +440,27 @@ export async function createTelegramTopic(ctx: OpUserCtx, i: { group_id: string;
   return { group: { id: link.id, title: link.title }, topic };
 }
 
+/** Asks to delete: the person's own tap in Telegram is what deletes (see `askDelete`). */
+export async function askTelegramDelete(
+  ctx: OpUserCtx,
+  i: { group_id: string; topic_id?: string },
+  what: "topic" | "kept",
+) {
+  const link = await myLink(ctx, i.group_id);
+  const request = await telegramGroupOf(ctx.objects, link.chat_id).askDelete(
+    { userId: ctx.user.id, source: ctx.source },
+    what === "topic" ? { what, topicId: i.topic_id ?? "" } : { what },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, request };
+}
+
+export async function telegramDeleteRequest(ctx: OpUserCtx, i: { group_id: string; request_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const request = await telegramGroupOf(ctx.objects, link.chat_id).deleteRequest(ctx.user.id, i.request_id);
+  return { group: { id: link.id, title: link.title }, request };
+}
+
 export async function pinTelegramMessage(
   ctx: OpUserCtx,
   i: { group_id: string; message_id: string },

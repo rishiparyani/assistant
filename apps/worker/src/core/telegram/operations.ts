@@ -4,7 +4,9 @@
 import { z } from "zod";
 import { defineOperation } from "../operations.ts";
 import {
+  telegramDeleteRequest,
   createTelegramTopic,
+  askTelegramDelete,
   pinTelegramMessage,
   telegramTopics,
   linkCode,
@@ -111,10 +113,11 @@ const StepIs = z.object({ step: Short, is: z.array(Short).min(1).max(8) });
 const FormStep = z
   .object({
     label: Short,
-    kind: z.enum(["choice", "date", "text", "topic"]),
+    kind: z.enum(["choice", "date", "text", "topic", "duration", "time"]),
     choices: z.array(Short).max(8).nullish(),
     other: z.boolean().nullish(),
     weekdays: z.array(z.number().int().min(0).max(6)).max(7).nullish(),
+    hours: z.number().int().min(1).max(12).nullish(),
     optional: z.boolean().nullish(),
     when: StepIs.nullish(),
     of: StepIs.nullish(),
@@ -350,7 +353,7 @@ export const telegramOperations = [
     id: "core.telegram_form_set",
     tool: "telegram_form_set",
     description:
-      "Set up a guided form in a linked Telegram group (or replace the one with the same command): people in the group send /command and the bot asks them the steps one at a time, in one message, with buttons. A step is `choice` (up to 8 buttons; `other` also lets them type), `date` (the coming days as buttons, only the given `weekdays` 0 Sunday to 6 Saturday when set, and always a calendar to pick any day in the next two years; `other` also lets them type) `text` (they type a line) or `topic` (the open topics this group's forms made, newest first, as buttons, and None; when one is picked the post goes in that topic and no new one is made; `of: {step, is}` offers only the topics made by a run, of this form or another, with one of those answers to the step with that label; one per form). A step with `when: {step, is}` is asked only when the answer to that earlier step (its label) is one of `is`, so one form can ask different things for different kinds; a step that is not asked has no answer and {Label} of it is empty. They see a summary with Create and Change. On Create the bot posts the answers: `text` is what it posts and `topic` the name of a new topic to post it in (both can hold {Label} for a step's answer; leave `topic` out for no new topic, which needs topics turned on and the bot as an admin who may manage them), `buttons` are choices under that post for everyone to tap, and `mention` names the people who have written in the group so they are told. Anyone in the group can run it, so use only what the person asked for, and nothing private in the choices. What people fill in is read with telegram_form_entries.",
+      'Set up a guided form in a linked Telegram group (or replace the one with the same command): people in the group send /command and the bot asks them the steps one at a time, in one message, with buttons. A step is `choice` (up to 8 buttons; `other` also lets them type), `date` (the coming days as buttons, only the given `weekdays` 0 Sunday to 6 Saturday when set, and always a calendar to pick any day in the next two years; `other` also lets them type), `text` (they type a line), `duration` (how long: the hours as buttons, 0 up to `hours`, 8 unless set and 12 at most, then the minutes 0, 15, 30 or 45; the answer reads like "5 hrs 30 min"; `other` also lets them type), `time` (a time of day: the hour as buttons, then the minutes and AM or PM; the answer reads like "7:30 PM"; `other` also lets them type) or `topic` (the open topics this group\'s forms made, newest first, as buttons, and None; when one is picked the post goes in that topic and no new one is made; `of: {step, is}` offers only the topics made by a run, of this form or another, with one of those answers to the step with that label; one per form). A step with `when: {step, is}` is asked only when the answer to that earlier step (its label) is one of `is`, so one form can ask different things for different kinds; a step that is not asked has no answer and {Label} of it is empty. They see a summary with Create and Change. On Create the bot posts the answers: `text` is what it posts and `topic` the name of a new topic to post it in (both can hold {Label} for a step\'s answer; leave `topic` out for no new topic, which needs topics turned on and the bot as an admin who may manage them), `buttons` are choices under that post for everyone to tap, and `mention` names the people who have written in the group so they are told. Anyone in the group can run it, so use only what the person asked for, and nothing private in the choices. What people fill in is read with telegram_form_entries.',
     kind: "write",
     http: { method: "PUT", path: "/telegram/groups/:group_id/forms/:command" },
     input: FormInput,
@@ -367,6 +370,7 @@ export const telegramOperations = [
             ...(s.kind === "choice" ? { choices: s.choices ?? [] } : {}),
             ...(s.kind !== "text" && s.other ? { other: true } : {}),
             ...(s.kind === "date" && s.weekdays?.length ? { weekdays: s.weekdays } : {}),
+            ...(s.kind === "duration" && s.hours ? { hours: s.hours } : {}),
             ...(s.optional ? { optional: true } : {}),
             ...(s.when ? { when: s.when } : {}),
             ...(s.kind === "topic" && s.of ? { of: s.of } : {}),
@@ -527,6 +531,36 @@ export const telegramOperations = [
     http: { method: "POST", path: "/telegram/groups/:group_id/topics", status: 201 },
     input: GroupRef.extend({ name: z.string().trim().min(1).max(128) }),
     handler: (ctx, i) => createTelegramTopic(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_topic_delete",
+    tool: "telegram_topic_delete",
+    description:
+      "Ask to delete one topic in a linked Telegram group: in Telegram itself, with everything said in it, for everyone; what was kept of it here goes too, and it can't be brought back. This call deletes nothing. The bot writes to me privately in Telegram with Approve and Decline, and the topic is deleted only when I tap Approve there within 30 minutes. It returns the request: read how it stands with telegram_delete_request, and never say something is deleted before its state is \"done\". If the bot can't write to me, I must open the bot's own chat in Telegram and press Start first. Ask only for the topic the person named.",
+    kind: "write",
+    http: { method: "POST", path: "/telegram/groups/:group_id/topics/:topic_id/delete-request", status: 201 },
+    input: GroupRef.extend({ topic_id: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => askTelegramDelete(ctx, i, "topic"),
+  }),
+  defineOperation({
+    id: "core.telegram_clear",
+    tool: "telegram_clear",
+    description:
+      "Ask to erase what is kept here of a linked Telegram group, to start afresh: its messages (with who tapped and voted), the topics known, and everything people filled in through its forms. The link, the forms, the voices, the notes and the pages stay, and nothing changes in Telegram itself (delete topics there first with telegram_topic_delete, while their ids are still known). It can't be brought back, and it is erased for everyone who linked the group. This call erases nothing: the bot writes to me privately in Telegram with Approve and Decline, and it is erased only when I tap Approve there within 30 minutes. Read how the request stands with telegram_delete_request.",
+    kind: "write",
+    http: { method: "POST", path: "/telegram/groups/:group_id/kept/delete-request", status: 201 },
+    input: GroupRef,
+    handler: (ctx, i) => askTelegramDelete(ctx, i, "kept"),
+  }),
+  defineOperation({
+    id: "core.telegram_delete_request",
+    tool: "telegram_delete_request",
+    description:
+      "How a request made with telegram_topic_delete or telegram_clear stands: waiting (for my tap in Telegram), done, declined, expired (not answered in 30 minutes), failed (approved, but it couldn't be done; `reason` says why) or unsent.",
+    kind: "read",
+    http: { method: "GET", path: "/telegram/groups/:group_id/delete-requests/:request_id" },
+    input: GroupRef.extend({ request_id: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => telegramDeleteRequest(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_pin",
