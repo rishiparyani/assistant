@@ -363,6 +363,15 @@ describe("The bot answering when it is addressed", () => {
     await Promise.all([slow, quick]);
     expect(await now()).toBe("Test Formal");
     expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    // Telegram not reached while the list is redrawn: the pick stands, and the alarm draws it.
+    fakeNext.editDown = 1;
+    const shownBefore = fakeRewrites.length;
+    await tapOn(menuId, "v:0");
+    expect(await now()).toBe("Test Cheerful");
+    expect(fakeRewrites).toHaveLength(shownBefore);
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    await tapOn(menuId, "v:1");
     await naming(chat, 32, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");

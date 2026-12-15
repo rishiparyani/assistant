@@ -1280,7 +1280,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // counts its messages from one again), and so does the voices list "/persona" posted: its
     // buttons do nothing from here on.
     this.sql.exec(
-      `delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics', 'voices_menu', 'voice_taps')`,
+      `delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics', 'voices_menu', 'voice_taps', 'voices_redraw')`,
     );
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
@@ -1692,6 +1692,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .toArray())
       await this.formContinue(id).catch(() => undefined);
     await this.replyNow().catch(() => undefined);
+    // The voices list owed a drawing after a pick that Telegram didn't take.
+    if (getMeta(this.sql, "voices_redraw") !== null) {
+      const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as { tg: number } | null;
+      if (shown) await this.redrawVoices(shown.tg).catch(() => undefined);
+      else this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+    }
     // An approved delete of messages with more left to delete carries on.
     for (const row of this.sql
       .exec<DeleteRequestRow>(`select * from delete_requests where state = 'approved' and what = 'messages'`)
@@ -4055,7 +4061,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
           redraw: false,
         };
       const picked = this.pickVoice(messageId, fromId, data);
-      if (picked.redraw) setMeta(this.sql, "voice_seq", String(seq));
+      if (picked.redraw) {
+        setMeta(this.sql, "voice_seq", String(seq));
+        // Owed until Telegram has it: should this drawing fail, the alarm draws it.
+        setMeta(this.sql, "voices_redraw", "0");
+      }
       setMeta(
         this.sql,
         "voice_taps",
@@ -4101,7 +4111,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
   /**
    * Draws the voices list again after a pick (the tick moves). One drawing at a time, each
    * reading the voice in use when its turn comes, so a slow one never lands an older tick
-   * over a newer pick. Not shown is not a failure.
+   * over a newer pick. Telegram not reached or busy: tried again by the alarm (five times at
+   * most); Telegram saying no (the message gone) ends it.
    */
   async redrawVoices(messageId: number): Promise<void> {
     const home = this.home();
@@ -4112,14 +4123,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
         tg: number;
         names: string[];
       } | null;
+      const owed = getMeta(this.sql, "voices_redraw");
       if (!chatId || shown?.tg !== messageId) return;
-      await editMessage(
-        this.env,
-        chatId,
-        messageId,
-        this.voicesText(),
-        this.voicesKeyboard(shown.names),
-      ).catch(() => false);
+      try {
+        await editMessage(this.env, chatId, messageId, this.voicesText(), this.voicesKeyboard(shown.names));
+        if (getMeta(this.sql, "voices_redraw") === owed)
+          this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+      } catch {
+        const tries = Number(getMeta(this.sql, "voices_redraw") ?? "0") + 1;
+        if (tries >= 5) this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+        else {
+          setMeta(this.sql, "voices_redraw", String(tries));
+          await this.wakeBy(Date.now() + 30_000);
+        }
+      }
     });
     this.voicesDrawing = run.catch(() => undefined);
     await run;
