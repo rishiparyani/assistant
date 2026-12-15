@@ -523,6 +523,32 @@ export async function setTelegramReplies(
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+export async function telegramNotes(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).notes(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function addTelegramNote(ctx: OpUserCtx, i: { group_id: string; text: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).addNote(
+    { userId: ctx.user.id, source: ctx.source },
+    { text: i.text },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function removeTelegramNotes(ctx: OpUserCtx, i: { group_id: string; note_id?: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).removeNotes(
+    { userId: ctx.user.id, source: ctx.source },
+    { noteId: i.note_id ?? null },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 export async function setTelegramPersona(
   ctx: OpUserCtx,
   i: { group_id: string; name: string; style: string | null; emoji?: string | null; also?: string[] | null },
