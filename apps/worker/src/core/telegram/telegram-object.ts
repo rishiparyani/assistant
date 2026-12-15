@@ -3563,7 +3563,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     key: string | null,
   ): Promise<{ forms: number; voices: number; left_out: number }> {
     const userId = actor.userId ?? "";
-    return idempotent(this.ctx.storage, key, await hashOf({ setup: input }), () => {
+    // The key alone names the copy (one link): the other group may have changed by the time
+    // the same link is delivered again, and the first copy then stands.
+    return idempotent(this.ctx.storage, key, await hashOf({ setup: "once" }), () => {
       this.need(userId);
       const now = nowIso();
       let forms = 0;

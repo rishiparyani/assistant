@@ -310,6 +310,33 @@ describe("A Telegram group set up from another with one link", () => {
     ]);
   });
 
+  it("finishes a repeated link with the first copy when the other group changed in between", async () => {
+    const { me, chat: from, group } = await source("Test Setup Eight");
+    const made = await setupLink(me, group.id, { member_polls: false });
+    const how = readSetupParam(made.param)!;
+    const fresh = newChat("Test Setup Eight New");
+    const tg = { ...fresh, id: String(fresh.id), type: "supergroup" as const };
+    const real = env as unknown as Parameters<typeof finishSetup>[0] & Parameters<typeof redeemCode>[0];
+    const linked = (await redeemCode(real, how.code, tg, "801", true))!;
+    // The copy was made, but its answer never arrived: nothing after it was done.
+    const copied = await real.TELEGRAM.getByName(`tg:${from.id}`).setup(linked.userId);
+    await real.TELEGRAM.getByName(`tg:${fresh.id}`).applySetup(
+      { userId: linked.userId, source: "system" },
+      copied,
+      `setup:${linked.hash}`,
+    );
+    // Meanwhile a form is changed in the group copied from.
+    await setForm(me, group.id, "walk", { ...WALK, title: "Walk plan, changed" });
+    const before = fakeSent.length;
+    await say(fresh, 1, `/start ${made.param}`);
+    const next = (await groupsOf(me)).find((g) => g.title === fresh.title)!;
+    expect((await formsOf(me, next.id)).map((f) => f.title)).toEqual(["Lunch plan", "Walk plan"]);
+    expect(fakeMemberPolls.get(String(fresh.id))).toBe(false);
+    expect(fakeSent.slice(before).map((s) => s.text.split("\n")[0])).toContain(
+      "Hello everyone. This group is ready.",
+    );
+  });
+
   it("still copies the setup when the group could not be told, and tells it with the next thing said", async () => {
     const { me, group } = await source("Test Setup Five");
     const made = await setupLink(me, group.id);
