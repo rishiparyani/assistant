@@ -275,6 +275,31 @@ describe("Telegram groups: topics and deleting", () => {
   });
 
   // Owner, 2026-12-15: a delete said "done" and the messages were still there.
+  it("looks up what a clear keeps by its time, never by reading every message", async () => {
+    const plans = await runInDurableObject(env.TELEGRAM.getByName("tg:-1009990001"), (_o, s) =>
+      [
+        `select tg_id, topic, at from messages where at > ?
+         union select tg_id, topic, at from erased_ids where at > ?`,
+        `select tg_id from erased_ids where topic is null and at > ?`,
+      ].map((q) =>
+        s.storage.sql
+          .exec<{ detail: string }>(
+            `explain query plan ${q}`,
+            ...q
+              .split("?")
+              .slice(1)
+              .map(() => "x"),
+          )
+          .toArray()
+          .map((r) => r.detail),
+      ),
+    );
+    for (const plan of plans) {
+      expect(plan.some((d) => /^SCAN (messages|erased_ids)\b(?! USING)/.test(d))).toBe(false);
+      expect(plan.some((d) => /^SEARCH (messages|erased_ids)/.test(d))).toBe(true);
+    }
+  });
+
   it("tells how many Telegram deleted, carries a long list on, and still reaches messages after a clear", async () => {
     const me = await signUp("Test Tele Sweep Count");
     const { chat, group } = await link(me, forum("Test Sweep Count"));

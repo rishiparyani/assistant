@@ -378,6 +378,52 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeSent.at(-1)!.text).not.toMatch(/Test Anu\s*\n\s*\nTest Anu/);
   });
 
+  it("keeps the time of a form whose words are out, even once that time has gone by", async () => {
+    const me = await signUp("Test Form Past Posted");
+    const chat = newChat("Test Form Past Posted");
+    const group = await link(me, chat);
+    const meet = {
+      title: "Meet",
+      steps: [
+        { label: "Day", kind: "date" },
+        { label: "Start", kind: "time" },
+      ],
+      buttons: ["I'm in", "Can't make it"],
+      poll: true,
+    };
+    expect((await setForm(me.cookie, group.id, meet, "meet")).status).toBe(200);
+    await say(chat, 10, ANU, "/meet");
+    const msg = fakeLastMessageId();
+    const press = (text: string) => tap(chat, msg, ANU, button(shown(msg).keyboard, text));
+    const days = shown(msg)
+      .keyboard.flat()
+      .map((b) => b.text);
+    await press(days[1]!);
+    await press("12 AM");
+    await press("12:00");
+    // The words go out, the poll is refused; then the day is today and its time has gone by.
+    fakePollDown.on = true;
+    await press("Create");
+    expect(shown(msg).text).toContain("didn't take the poll");
+    const posted = fakeSent.at(-1)!.text;
+    const answers = JSON.stringify([days[0], "12:00 AM"]);
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(`update form_runs set answers = ?`, answers);
+    });
+    // Create again posts the poll for the answers the words were made from: never asked again.
+    const posts = fakeSent.length;
+    await press("Create");
+    expect(shown(msg).text).not.toContain("That time has passed");
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(fakeSent.at(-1)!.poll).toBeDefined();
+    expect(fakeSent.slice(0, posts).at(-1)!.text).toBe(posted);
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      expect(state.storage.sql.exec<{ answers: string }>(`select answers from form_runs`).one().answers).toBe(
+        answers,
+      );
+    });
+  });
+
   it("makes one thing however often Create is tapped or delivered", async () => {
     const { chat, msg } = await toSummary("Test Form Twice");
     const create = button(shown(msg).keyboard, "Create");

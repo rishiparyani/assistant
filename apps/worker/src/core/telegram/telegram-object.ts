@@ -439,6 +439,8 @@ const MIGRATIONS: Migrations = [
     at text not null
   ) without rowid;
   create index erased_ids_topic_idx on erased_ids (topic, at);
+  create index erased_ids_at_idx on erased_ids (at);
+  create index messages_at_idx on messages (at);
   create index delete_requests_state_idx on delete_requests (state, what);
   `,
 ];
@@ -4926,8 +4928,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         return { toast: "", run: r.id };
       }
       if (action !== "ok") return stale;
-      // A time picked for today that has gone by meanwhile: picked again, never made.
-      const past = pastTime(spec, JSON.parse(r.answers) as (string | null)[], new Date());
+      // A time picked for today that has gone by meanwhile: picked again, never made. Once part
+      // of it is out (its words posted, its poll refused), the answers stand: the rest follows them.
+      const past =
+        r.made_topic === null && r.made_text_tg_id === null
+          ? pastTime(spec, JSON.parse(r.answers) as (string | null)[], new Date())
+          : null;
       if (past !== null) {
         this.moveRun(r.id, {
           ...this.atStep(spec, past),
