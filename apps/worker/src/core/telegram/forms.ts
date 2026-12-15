@@ -8,14 +8,27 @@ import type { Keyboard } from "./client.ts";
 
 export interface FormStep {
   label: string;
-  /** `choice`: buttons; `date`: the coming days as buttons; `text`: a typed line. */
-  kind: "choice" | "date" | "text";
+  /**
+   * `choice`: buttons; `date`: the coming days as buttons; `text`: a typed line; `topic`: the
+   * open topics this group's forms made, as buttons (or none): what is made is then posted in
+   * the topic picked instead of a new one.
+   */
+  kind: "choice" | "date" | "text" | "topic";
   choices?: string[];
   /** A choice or date step also takes a typed answer. */
   other?: boolean;
   /** For a date step: the days of the week offered (0 Sunday … 6 Saturday); none: every day. */
   weekdays?: number[];
   optional?: boolean;
+  /** Asked only when the answer to that earlier step (its label) is one of these. */
+  when?: StepIs;
+  /** For a topic step: only topics made by a run whose answer to that step is one of these. */
+  of?: StepIs;
+}
+
+export interface StepIs {
+  step: string;
+  is: string[];
 }
 
 export interface FormSpec {
@@ -59,6 +72,48 @@ export interface FormRun {
 }
 
 export const ANSWER_MAX = 200;
+export const TOPIC_OPTIONS = 6;
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const stepNamed = (spec: FormSpec, label: string) => spec.steps.findIndex((s) => same(s.label, label));
+
+/** Whether these answers have one of the wanted answers to the step named. */
+export function answerIs(spec: FormSpec, answers: (string | null)[], want: StepIs): boolean {
+  const answer = answers[stepNamed(spec, want.step)];
+  return typeof answer === "string" && want.is.some((v) => same(v, answer));
+}
+
+/** Whether a step is asked, given the answers so far: a step with `when` only for those answers. */
+export function stepShown(spec: FormSpec, answers: (string | null)[], step: number): boolean {
+  const when = spec.steps[step]?.when;
+  if (!when) return true;
+  const on = stepNamed(spec, when.step);
+  // A step can only hang on an earlier one (a form is refused otherwise); anything else is asked.
+  if (on < 0 || on >= step) return true;
+  return stepShown(spec, answers, on) && answerIs(spec, answers, when);
+}
+
+/** The answers with those of steps that are not asked (any more) taken out. */
+export function shownAnswers(spec: FormSpec, answers: (string | null)[]): (string | null)[] {
+  const out: (string | null)[] = [];
+  spec.steps.forEach((_, i) => out.push(stepShown(spec, out, i) ? (answers[i] ?? null) : null));
+  return out;
+}
+
+/**
+ * The step to ask after `after`: the next one that is asked, or the summary. With `unanswered`
+ * (a changed answer brought new questions), the next one asked that has no answer yet.
+ */
+export function nextStep(
+  spec: FormSpec,
+  answers: (string | null)[],
+  after: number,
+  unanswered = false,
+): number {
+  for (let i = after + 1; i < spec.steps.length; i++)
+    if (stepShown(spec, answers, i) && !(unanswered && answers[i])) return i;
+  return spec.steps.length;
+}
 const DATE_OPTIONS = 6;
 
 /** Whether a time zone name is one the runtime knows. */
@@ -152,7 +207,7 @@ function calendarRows(run: FormRun, month: { y: number; m: number }, today: Day)
     return calendarMonth(to, today) ? to.replace("-", "") : null;
   };
   const [back, on] = [shift(-1), shift(1)];
-  const name = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" }).format(
+  const name = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", year: "numeric" }).format(
     new Date(Date.UTC(month.y, month.m - 1, 1)),
   );
   const rows: Keyboard = [
@@ -195,17 +250,22 @@ export const typedOnly = (spec: FormSpec, step: number) => spec.steps[step]?.kin
 
 /** A line with each {Label} replaced by that step's answer (nothing, when it has none). */
 export function fill(template: string, spec: FormSpec, answers: (string | null)[]): string {
-  return template
-    .replace(/\{([^{}]{1,40})\}/g, (whole, name: string) => {
-      const i = spec.steps.findIndex((s) => s.label.toLowerCase() === name.trim().toLowerCase());
-      return i < 0 ? whole : (answers[i] ?? "");
-    })
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
+  return (
+    template
+      // A step with no answer leaves no gap where it stood ("{Kind} {Type}: {Day}" reads "Trip: Sat").
+      .replace(/([ \t]*)\{([^{}]{1,40})\}/g, (whole, gap: string, name: string) => {
+        const i = spec.steps.findIndex((s) => s.label.toLowerCase() === name.trim().toLowerCase());
+        return i < 0 ? whole : answers[i] ? gap + answers[i] : "";
+      })
+      .replace(/[ \t]{2,}/g, " ")
+      .trim()
+  );
 }
 
 const answered = (spec: FormSpec, answers: (string | null)[]) =>
-  spec.steps.flatMap((s, i) => (answers[i] ? [`${s.label}: ${answers[i]}`] : []));
+  spec.steps.flatMap((s, i) =>
+    answers[i] && stepShown(spec, answers, i) ? [`${s.label}: ${answers[i]}`] : [],
+  );
 
 /** What the bot posts once a form is filled in. */
 export function createdText(run: FormRun): string {
@@ -235,7 +295,7 @@ export function drawRun(run: FormRun, now = new Date()): { text: string; keyboar
   const n = spec.steps.length;
   const head = `${spec.title} · ${run.fromName}`;
   const lines = spec.steps.flatMap((s, i) =>
-    i === run.step && run.state === "open"
+    (i === run.step && run.state === "open") || !stepShown(spec, answers, i)
       ? []
       : answers[i]
         ? [`✓ ${s.label}: ${answers[i]}`]
@@ -256,7 +316,11 @@ export function drawRun(run: FormRun, now = new Date()): { text: string; keyboar
       return {
         text: text("", "Which one do you want to change?"),
         keyboard: [
-          ...rows(spec.steps.map((s, i) => ({ text: s.label, callback_data: data(run, `e${i}`) }))),
+          ...rows(
+            spec.steps.flatMap((s, i) =>
+              stepShown(spec, answers, i) ? [{ text: s.label, callback_data: data(run, `e${i}`) }] : [],
+            ),
+          ),
           [{ text: "Back", callback_data: data(run, "b") }],
         ],
       };
@@ -273,7 +337,8 @@ export function drawRun(run: FormRun, now = new Date()): { text: string; keyboar
   }
   const step = spec.steps[run.step]!;
   const last: Keyboard[number] = [];
-  if (step.optional) last.push({ text: "Skip", callback_data: data(run, "k") });
+  if (step.kind === "topic") last.push({ text: "None", callback_data: data(run, "k") });
+  else if (step.optional) last.push({ text: "Skip", callback_data: data(run, "k") });
   last.push(stop);
   if (run.awaiting)
     return {
@@ -285,13 +350,21 @@ export function drawRun(run: FormRun, now = new Date()): { text: string; keyboar
     const month = calendarMonth(run.cal, today) ?? today;
     return {
       text: text("", `▸ ${step.label}? Pick a day.`),
-      keyboard: [...calendarRows(run, month, today), [{ text: "Back", callback_data: data(run, "q") }, stop]],
+      keyboard: [
+        ...calendarRows(run, month, today),
+        [
+          { text: "Back", callback_data: data(run, "q") },
+          { text: "Today", callback_data: data(run, `m${today.y}${two(today.m)}`) },
+          stop,
+        ],
+      ],
     };
   }
   const picks = run.options.map((o, i) => ({ text: o, callback_data: data(run, `c${i}`) }));
   if (step.kind === "date") picks.push({ text: "📅 Another day", callback_data: data(run, "p") });
   if (step.other) picks.push({ text: "Something else", callback_data: data(run, "o") });
-  return { text: text("", `▸ ${step.label}?`), keyboard: [...rows(picks), last] };
+  const none = step.kind === "topic" && !picks.length ? " There is none to pick yet." : "";
+  return { text: text("", `▸ ${step.label}?${none}`), keyboard: [...rows(picks), last] };
 }
 
 /** A tap on one of a run's buttons, read from the button's own data; null for anything else. */

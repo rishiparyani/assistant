@@ -11,6 +11,9 @@ export const isFake = (env: TelegramClientEnv) => env.TELEGRAM_FAKE === "1";
 const tokenOf = (env: TelegramClientEnv) => (isFake(env) ? FAKE_TOKEN : env.TELEGRAM_BOT_TOKEN || null);
 
 export const telegramConfigured = (env: TelegramClientEnv) => !!tokenOf(env);
+/** Which bot the token is for: the number before its colon (not a secret; the rest is). */
+export const botIdOf = (env: TelegramClientEnv) =>
+  /^(\d+):/.exec(env.TELEGRAM_BOT_TOKEN || tokenOf(env) || "")?.[1] ?? "";
 
 const api = (token: string, method: string) => `https://api.telegram.org/bot${token}/${method}`;
 

@@ -12,7 +12,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What changed decides what runs (decision 2026-12-15 "Checks by what changed"): a change to
+  # the Telegram groups feature alone runs its own tests and journey, not the whole app's.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: echo "scope=$(scripts/ci-scope.sh "$BASE")" | tee -a "$GITHUB_OUTPUT"
   check:
+    needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,12 +45,15 @@ jobs:
           pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
-      - run: pnpm -r --filter '!@assistant/worker' --if-present test
+      - if: needs.scope.outputs.scope != 'telegram'
+        run: pnpm -r --filter '!@assistant/worker' --if-present test
       # The whole site: the app's web build first, then the old site's and the Worker.
-      - run: pnpm build
+      - if: needs.scope.outputs.scope != 'telegram'
+        run: pnpm build
   # The worker's tests are the slow part, so they run in three parts at once (decision
   # 2026-10-22 "A quicker pipeline").
   worker-tests:
+    needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -51,10 +71,15 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-      - run: pnpm --filter @assistant/worker test -- --shard=${{ matrix.part }}/3
+      - if: needs.scope.outputs.scope != 'telegram'
+        run: pnpm --filter @assistant/worker exec vitest run --shard=${{ matrix.part }}/3
+      # The feature's own tests, and the ones that read every tool and table.
+      - if: needs.scope.outputs.scope == 'telegram'
+        run: pnpm --filter @assistant/worker exec vitest run test/telegram test/mcp.test.ts test/admin.test.ts test/schema.test.ts --shard=${{ matrix.part }}/3 --passWithNoTests
   # The journeys (decision 2026-10-31 "Journeys guard every change"): the built site run on the
   # local test server with made-up accounts, used by a robot browser at phone size. Fake data only.
   journeys:
+    needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -82,7 +107,11 @@ jobs:
           for i in $(seq 1 90); do curl -sf http://localhost:8787/api/health > /dev/null && exit 0; sleep 2; done
           tail -50 "$RUNNER_TEMP/site.log"; exit 1
       - name: Journeys
+        if: needs.scope.outputs.scope != 'telegram'
         run: pnpm --filter @assistant/e2e e2e
+      - name: Journeys (the Telegram page only)
+        if: needs.scope.outputs.scope == 'telegram'
+        run: pnpm --filter @assistant/e2e exec playwright test telegram-
       - name: The test server's log (on failure)
         if: failure()
         run: tail -80 "$RUNNER_TEMP/site.log"

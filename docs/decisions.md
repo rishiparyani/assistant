@@ -1581,3 +1581,34 @@ The owner, about starting something new in the group when he isn't around (2026-
 **Changes.** Rows are named by id and a change says what to do to a row (`move` after another, `set`, `add`, `remove`), so two people's changes both land; each carries the page's own name for it, and the same one sent again changes nothing. Each is kept with who made it and the rows as they were (`page_changes`, the last 20 per page); Undo takes back the newest still standing. `telegram_page_read` shows who may change the page and the last changes (who, what kind, when). The audit line carries no words, and a group may make 500 such changes a day. `telegram_page_update` replaces the whole page, so the assistant reads first; changes made before it can no longer be undone.
 
 **Not built.** Export as a PDF: a page inside Telegram cannot print or save a file; Copy gives the list as text.
+
+## 2026-12-15: Form steps that depend on an answer
+
+**Why.** The owner wanted one command for several kinds of thing ("inside the slash command, we should have gig, rehearsal and something else. Inside gig we can have the types"), and one kind posted with another ("associate rehearsal to gigs and have them in the same topic"). A form per kind would mean a command per kind; code that knows the kinds would break "workflow logic belongs in user setups".
+
+**What.** Two generic parts of a form's data, nothing that knows what a form is for:
+
+- A step may have `when: {step, is}`: it is asked only when the answer to that earlier step is one of `is`. A step not asked has no answer, is left out of the summary and of the post, and its {Label} is empty. Changing an answer from the summary drops the answers of steps no longer asked and asks the ones it brought before the summary returns. A form is refused when `when` names no earlier step, or an answer that step cannot have.
+- A step kind `topic`: buttons for the open topics this group's forms made (newest first, at most six; `of: {step, is}` keeps only those made with one of those answers), and None. With a topic picked, what the form makes is posted there and no new topic is made. The pick is kept by the topic's number, not its name. A topic closed or gone by the time of Create makes nothing: the person is asked to pick again. One topic step per form.
+
+**Also.** The calendar's month is short ("Dec 2026": the long name was cut off in its button) and its last row has Today.
+
+**Not done.** Topics made by hand or by another tool are not offered (only what forms made is known to belong to something). Past ones stay offered until their topic is closed.
+
+## 2026-12-15: Checks by what changed
+
+**Why.** The owner (2026-12-15): "the reason why Assistant is working slow is because it's running the entire pipeline which was there for Gigspree, which is not needed for this. Can we make this one quicker? I'm not saying to skip tests and stuff, but I think we are testing things which are not required for this purpose." A change to the Telegram groups feature took about ten minutes of checks on its pull request and eleven more on `main` before it was live.
+
+**Found on the way.** The worker's tests were meant to run in three parts at once (decision "A quicker pipeline"), but the part number never reached the test runner (`pnpm … test -- --shard=1/3` hands it over as a word, not an option), so each part ran every test file: the whole suite three times over, on every pull request and again on `main`. The parts now call the runner directly (`exec vitest run --shard=…`).
+
+**What.** `scripts/ci-scope.sh` names a change's scope from the files it touches. When every file is the Telegram feature's own (`apps/worker/src/core/telegram/`, `apps/worker/test/telegram*`, `apps/e2e/journeys/telegram-*`) or only words (docs, tasks, Markdown), the scope is `telegram` and the checks are:
+
+- typecheck and lint of the whole repository, as before;
+- the worker's Telegram tests, plus the tests that read every tool and table (`mcp`, `admin`, `schema`);
+- the Telegram page's journeys on the built site.
+
+Left out for that scope: the other packages' tests, the other worker tests and the other journeys, none of which read those files. Anything else, and any change the script can't work out, runs everything. A change to a workflow or to the script itself runs everything. The same rule decides the checks on `main` before a deploy.
+
+**Not done.** No other scopes yet; add one the same way when another self-contained part of the app is worked on for a while.
+
+**A replaced bot (same day).** The owner deleted the Telegram bot and made a new one; the app never pointed the new bot at itself, because it remembered the webhook as set by address alone. What is remembered now includes which bot it was set for (the number at the start of the token, which is not secret), so a token for another bot is registered on the timer's next run. Groups, forms and voices are kept by the group's own number and carry over.
