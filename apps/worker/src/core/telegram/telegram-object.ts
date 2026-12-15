@@ -3251,14 +3251,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
-  /** The open topics this group's forms made, newest first, that a topic step offers. */
+  /**
+   * The open topics this group's forms made, newest first, that a topic step offers. Every
+   * kept run is looked at (there are at most RUNS_KEPT): the ones it is for may be old ones.
+   */
   private topicOptions(spec: FormSpec, step: FormStep): { name: string; topic: number }[] {
     const rows = this.sql
       .exec<{ spec: string; answers: string; topic: number; name: string }>(
         `select r.spec, r.answers, r.made_topic as topic, t.name from form_runs r
            join topics t on t.tg_id = r.made_topic
           where r.state = 'done' and r.made_topic is not null and t.closed = 0
-          order by r.id desc limit 100`,
+          order by r.id desc`,
       )
       .toArray();
     const out: { name: string; topic: number }[] = [];

@@ -875,6 +875,31 @@ describe("Guided forms in a Telegram group", () => {
     expect(entries[0]!.topic_id).toBeTruthy();
     expect(entries[0]!.topic_id).toBe(entries[3]!.topic_id);
 
+    // However many other things were made since, the trips are still found.
+    await runInDurableObject(stubOf(chat), (_obj, state) => {
+      const spec = JSON.stringify({ ...PLAN, timezone: "Asia/Kolkata", create: {} });
+      for (let i = 0; i < 120; i++) {
+        const n = String(i).padStart(3, "0");
+        state.storage.sql.exec(
+          `insert into topics (tg_id, id, name, closed, created_at) values (?, ?, ?, 0, ?)`,
+          900_000 + i,
+          `7TESTTOPIC${n}`,
+          `Test other ${n}`,
+          "2030-01-01T00:00:00.000Z",
+        );
+        state.storage.sql.exec(
+          `insert into form_runs (id, form_id, command, spec, from_id, from_name, step, options, answers,
+             state, made_topic, created_at, updated_at)
+           values (?, 'made-up', 'plan', ?, '701', 'Test Anu', 4, '[]', ?, 'done', ?, ?, ?)`,
+          `7TESTRUN${n}`,
+          spec,
+          JSON.stringify(["Other", null, "Sat 5 Jan", null]),
+          900_000 + i,
+          "2030-01-01T00:00:00.000Z",
+          "2030-01-01T00:00:00.000Z",
+        );
+      }
+    });
     // A form may open with the topic step: its buttons stand for the topics from the first showing.
     const first = {
       title: "Add to a trip",
