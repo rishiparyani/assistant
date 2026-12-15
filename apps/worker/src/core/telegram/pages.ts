@@ -7,19 +7,41 @@
 
 import { z } from "zod";
 
+/**
+ * Every block may name a `tab`: blocks with the same name are shown together under it, and a
+ * page with tabs gets a bar to move between them. Blocks with none are the page's first view.
+ */
+type Tab = { tab?: string };
+
+/** One thing with a moment of its own on a page (`poll`: the id of a poll's message, for how many answered). */
+export interface EventItem {
+  title: string;
+  at: string;
+  minutes?: number;
+  place?: string;
+  poll?: string;
+}
+
 export type PageBlock =
   /** A heading and plain lines. */
-  | { type: "lines"; heading?: string; items: string[] }
-  /** The top of the page: a line under the title, a moment counted down to, a place, a picture. */
-  | { type: "header"; subtitle?: string; at?: string; place?: string; image_url?: string }
+  | ({ type: "lines"; heading?: string; items: string[] } & Tab)
+  /** The top of the page: a line under the title, a moment counted down to, a place, a picture, a short label. */
+  | { type: "header"; subtitle?: string; at?: string; place?: string; image_url?: string; label?: string }
   /** A button that opens a link (a map, a document). */
-  | { type: "button"; text: string; url: string }
+  | ({ type: "button"; text: string; url: string } & Tab)
   /** Options people pick from (one each, or several with `multiple`), with who picked what. */
-  | { type: "choices"; id?: string; heading: string; options: string[]; multiple?: boolean }
+  | ({ type: "choices"; id?: string; heading: string; options: string[]; multiple?: boolean } & Tab)
   /** Things to tick off; anyone in the group ticks, and it shows who did. */
-  | { type: "checklist"; id?: string; heading: string; items: string[] }
+  | ({ type: "checklist"; id?: string; heading: string; items: string[] } & Tab)
+  /** Telegram's own polls posted in the page's topic through here, with who voted for what, as they stand. */
+  | ({ type: "polls"; heading?: string } & Tab)
+  /** Things with a moment of their own, in order of time; the next one is counted down to. */
+  | ({ type: "events"; heading: string; items: EventItem[] } & Tab)
   /** A numbered list in a set order, which people with the right may change from the page. */
   | ListBlock;
+
+/** A block's `tab`, as every kind takes it. */
+export const TabName = z.string().trim().min(1).max(24);
 
 const Short = z.string().trim().max(120);
 const Https = z
@@ -68,6 +90,10 @@ export const ListRowSchema = z.union([
               .optional(),
             note: z.string().trim().max(200).optional(),
             url: Https.optional(),
+            links: z
+              .array(z.object({ text: z.string().trim().min(1).max(30), url: Https }))
+              .max(3)
+              .optional(),
           }),
         )
         .max(12)
@@ -94,6 +120,9 @@ export const ListBlockSchema = z.object({
     )
     .max(12)
     .optional(),
+  /** What the group of `spare` rows at the end is called ("Spare" when not given); they are numbered with its first letter. */
+  spare_heading: z.string().trim().min(1).max(40).optional(),
+  tab: TabName.optional(),
   rows: z.array(ListRowSchema).max(ROWS_MAX),
 });
 export type ListBlock = z.infer<typeof ListBlockSchema>;
@@ -155,6 +184,8 @@ export type MarkRow = {
   who: string;
   name: string;
   on: number;
+  /** When it was last changed. */
+  at?: string;
 };
 
 /** The name a block's marks (or a list's changes) are kept under: its `id`, or its heading. */
@@ -178,7 +209,13 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
     }
     if (b.type === "header" && b.at && Number.isNaN(Date.parse(b.at)))
       return "`at` must be a date and time like 2030-01-31T19:00:00+05:30";
+    if (b.type === "events" && b.items.some((i) => Number.isNaN(Date.parse(i.at))))
+      return `Every item of "${b.heading}" needs an \`at\` like 2030-01-31T19:00:00+05:30`;
   }
+  if (blocks.filter((b) => b.type === "header").length > 1) return "A page has one header";
+  if (blocks.filter((b) => b.type === "polls").length > 1) return "A page has one polls block";
+  if (new Set(blocks.map((b) => ("tab" in b ? b.tab : undefined)).filter(Boolean)).size > 5)
+    return "A page has at most five tabs";
   return null;
 }
 
@@ -188,22 +225,58 @@ export interface ListRights {
   undo: Map<string, { by: string; kind: string }>;
 }
 
+/** Something people answer in the chat (choices under a post, or one of Telegram's polls) as a page shows it. */
+export interface PollSeen {
+  /** The id of the poll's message. */
+  id: string;
+  question: string;
+  multiple: boolean;
+  /** The person looking can answer it on the page (choices under a post); a poll is answered in the chat. */
+  pick: boolean;
+  options: { text: string; people: string[]; mine: boolean }[];
+  /** How many people answered. */
+  answered: number;
+  /** People known to be in the group who have not answered (those who wrote or voted there). */
+  waiting: string[];
+  /** Whether the person looking is among those. */
+  waiting_me: boolean;
+  /** Where the poll is in the chat, when Telegram has a link for it. */
+  link: string | null;
+}
+
+/** What a page shows that lives beside it in the group: the polls of its topic, and any poll by its message's id. */
+export interface PageLive {
+  polls: PollSeen[];
+  poll: (messageId: string) => PollSeen | null;
+}
+const NO_LIVE: PageLive = { polls: [], poll: () => null };
+
 export type BlockView =
-  | Exclude<PageBlock, { type: "choices" } | { type: "checklist" } | { type: "list" }>
+  | Exclude<
+      PageBlock,
+      { type: "choices" } | { type: "checklist" } | { type: "list" } | { type: "polls" } | { type: "events" }
+    >
   | (Omit<ListBlock, "id"> & { key: string; can_edit: boolean; undo: { by: string; kind: string } | null })
-  | {
+  | ({
       type: "choices";
       key: string;
       heading: string;
       multiple: boolean;
       options: { text: string; people: string[]; mine: boolean }[];
-    }
-  | {
+    } & Tab)
+  | ({
       type: "checklist";
       key: string;
       heading: string;
-      items: { text: string; done: boolean; by: string | null }[];
-    };
+      items: { text: string; done: boolean; by: string | null; at: string | null }[];
+    } & Tab)
+  | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
+  | ({
+      type: "events";
+      heading: string;
+      /** In order of time. `answer` is the poll's first option and how many picked it. */
+      items: (Omit<EventItem, "poll"> & { answer?: { text: string; n: number; answered: number } })[];
+    } & Tab);
 
 /** The blocks as someone sees them: each markable one with what people have marked. */
 export function blocksView(
@@ -211,9 +284,28 @@ export function blocksView(
   marks: MarkRow[],
   viewer: string | null,
   rights: ListRights = { canEdit: false, undo: new Map() },
+  live: PageLive = NO_LIVE,
 ): BlockView[] {
   const on = marks.filter((m) => m.on);
+  const tab = (b: PageBlock) => ("tab" in b && b.tab ? { tab: b.tab } : {});
   return blocks.map((b): BlockView => {
+    if (b.type === "polls")
+      return { type: "polls", ...(b.heading ? { heading: b.heading } : {}), ...tab(b), polls: live.polls };
+    if (b.type === "events")
+      return {
+        type: "events",
+        heading: b.heading,
+        ...tab(b),
+        items: b.items
+          .map(({ poll, ...rest }) => {
+            const p = poll ? live.poll(poll) : null;
+            const first = p?.options[0];
+            return first
+              ? { ...rest, answer: { text: first.text, n: first.people.length, answered: p.answered } }
+              : rest;
+          })
+          .sort((x, y) => Date.parse(x.at) - Date.parse(y.at)),
+      };
     if (b.type === "list") {
       const key = blockKey(b)!;
       return {
@@ -221,6 +313,8 @@ export function blocksView(
         key,
         heading: b.heading,
         ...(b.people ? { people: b.people } : {}),
+        ...(b.spare_heading ? { spare_heading: b.spare_heading } : {}),
+        ...tab(b),
         rows: b.rows,
         can_edit: rights.canEdit,
         undo: rights.canEdit ? (rights.undo.get(key) ?? null) : null,
@@ -232,6 +326,7 @@ export function blocksView(
         type: "choices",
         key,
         heading: b.heading,
+        ...tab(b),
         multiple: b.multiple === true,
         options: b.options.map((text) => {
           const picked = on.filter((m) => m.block === key && m.item === text && m.who !== "");
@@ -249,9 +344,10 @@ export function blocksView(
         type: "checklist",
         key,
         heading: b.heading,
+        ...tab(b),
         items: b.items.map((text) => {
           const tick = on.find((m) => m.block === key && m.item === text && m.who === "");
-          return { text, done: !!tick, by: tick ? tick.name : null };
+          return { text, done: !!tick, by: tick ? tick.name : null, at: tick?.at ?? null };
         }),
       };
     }
@@ -263,11 +359,23 @@ export function blocksView(
 export function plainSections(body: PageBody, marks: MarkRow[] = []): PageBody["sections"] {
   const out = [...body.sections];
   for (const b of blocksView(body.blocks ?? [], marks, null)) {
+    // The polls are in the chat itself, where the bot already reads them.
+    if (b.type === "polls") continue;
+    if (b.type === "events") {
+      out.push({
+        heading: b.heading,
+        items: b.items.map((i) => [i.title, i.at, i.place].filter(Boolean).join(" · ")),
+      });
+      continue;
+    }
     if (b.type === "lines") out.push(b.heading ? { heading: b.heading, items: b.items } : { items: b.items });
     else if (b.type === "header") {
-      const items = [b.subtitle, b.at ? `When: ${b.at}` : null, b.place ? `Where: ${b.place}` : null].filter(
-        (x): x is string => !!x,
-      );
+      const items = [
+        b.subtitle,
+        b.label,
+        b.at ? `When: ${b.at}` : null,
+        b.place ? `Where: ${b.place}` : null,
+      ].filter((x): x is string => !!x);
       if (items.length) out.push({ items });
     } else if (b.type === "choices")
       out.push({

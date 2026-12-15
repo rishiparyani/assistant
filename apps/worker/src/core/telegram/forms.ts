@@ -256,8 +256,8 @@ export function timeFloor(
   step: number,
   now: Date,
 ): number | null {
-  for (let i = step - 1; i >= 0; i--) {
-    if (spec.steps[i]?.kind !== "date" || !stepShown(spec, answers, i) || !answers[i]) continue;
+  const i = dayStep(spec, answers, step);
+  if (i !== null) {
     const today = dateOptions({ label: "", kind: "date" }, now, spec.timezone)[0];
     if (answers[i] !== today) return null;
     const parts = new Intl.DateTimeFormat("en-GB", {
@@ -269,6 +269,13 @@ export function timeFloor(
     const num = (t: string) => Number(parts.find((p) => p.type === t)?.value);
     return num("hour") * 60 + num("minute");
   }
+  return null;
+}
+
+/** The nearest date step before this one that was asked and answered; null when there is none. */
+export function dayStep(spec: FormSpec, answers: (string | null)[], step: number): number | null {
+  for (let i = step - 1; i >= 0; i--)
+    if (spec.steps[i]?.kind === "date" && stepShown(spec, answers, i) && answers[i]) return i;
   return null;
 }
 
@@ -330,7 +337,7 @@ function clockRows(run: FormRun, step: FormStep, now: Date): { ask: string; keyb
     // An hour with a quarter still to come today (every hour on another day).
     const hours = Array.from({ length: 24 }, (_, h) => h).filter((h) => toCome(h * 60 + 45));
     return {
-      ask: hours.length ? "Pick the hour." : "No time is left today.",
+      ask: hours.length ? "Pick the hour." : "No time is left today. Pick another day.",
       keyboard: inRows(
         hours.map((h) => button(hourText(h), `h${h}`)),
         4,
@@ -525,6 +532,9 @@ export function drawRun(run: FormRun, now = new Date()): { text: string; keyboar
     const clock = clockRows(run, step, now);
     const more: Keyboard[number] = [];
     if (run.cal) more.push({ text: "Back", callback_data: data(run, "q") });
+    // Nothing left to pick today: the day can be picked again, without starting over.
+    else if (!clock.keyboard.flat().length && dayStep(spec, run.answers, run.step) !== null)
+      more.push({ text: "Another day", callback_data: data(run, "dd") });
     if (step.other) more.push({ text: "Something else", callback_data: data(run, "o") });
     return {
       text: text("", `▸ ${step.label}? ${clock.ask}`),

@@ -11,6 +11,8 @@ import {
   answerTap,
   botIdOf,
   botUsername,
+  fileToken,
+  readFileToken,
   readInitData,
   sendMessage,
   setWebhook,
@@ -19,6 +21,7 @@ import {
 } from "./client.ts";
 import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "./service.ts";
 import { pageHtml } from "./page-html.ts";
+import { listPdf } from "./page-pdf.ts";
 import { ListEditSchema } from "./pages.ts";
 import {
   TELEGRAM_APP_PATH,
@@ -435,13 +438,16 @@ export const telegramRoutes = new Hono<AppEnv>()
   .post(`${TELEGRAM_APP_PATH}/page`, async (c) => {
     const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
     let raw: unknown;
+    let other: unknown;
     try {
-      raw = ((await c.req.json()) as { init_data?: unknown } | null)?.init_data;
+      const body = (await c.req.json()) as { init_data?: unknown; page?: unknown } | null;
+      raw = body?.init_data;
+      other = body?.page;
     } catch {
       return none();
     }
     const who = typeof raw === "string" ? await readInitData(c.env, raw) : null;
-    const where = readPageParam(who?.startParam ?? null);
+    const where = pageAsked(who?.startParam ?? null, other);
     if (!who || !where) return none();
     let page;
     try {
@@ -452,18 +458,70 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone answers, from the page, a post with choices under it: the same answer a tap on
+  // those buttons in the chat gives. The same proof and check as reading the page.
+  .post(`${TELEGRAM_APP_PATH}/pick`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: {
+      init_data?: unknown;
+      page?: unknown;
+      message?: unknown;
+      choice?: unknown;
+      seq?: unknown;
+    } | null;
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { message, choice, seq } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      typeof message !== "string" ||
+      !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(message) ||
+      !(
+        choice === null ||
+        (typeof choice === "number" && Number.isInteger(choice) && choice >= 0 && choice < 100)
+      ) ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).pagePick(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { message, choice, seq },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // Someone marks something on the page they have open (a pick, a tick). The same proof and
   // the same check as reading it; the answer is the page as it now stands.
   .post(`${TELEGRAM_APP_PATH}/mark`, async (c) => {
     const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
-    let body: { init_data?: unknown; block?: unknown; item?: unknown; on?: unknown; seq?: unknown } | null;
+    let body: {
+      init_data?: unknown;
+      page?: unknown;
+      block?: unknown;
+      item?: unknown;
+      on?: unknown;
+      seq?: unknown;
+    } | null;
     try {
       body = await c.req.json();
     } catch {
       return none();
     }
     const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
-    const where = readPageParam(who?.startParam ?? null);
+    const where = pageAsked(who?.startParam ?? null, body?.page);
     const { block, item, on, seq } = body ?? {};
     if (
       !who ||
@@ -494,14 +552,14 @@ export const telegramRoutes = new Hono<AppEnv>()
   // it, and the object checks their right to change it; the answer is the page as it now stands.
   .post(`${TELEGRAM_APP_PATH}/edit`, async (c) => {
     const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
-    let body: { init_data?: unknown; block?: unknown; key?: unknown; edit?: unknown } | null;
+    let body: { init_data?: unknown; page?: unknown; block?: unknown; key?: unknown; edit?: unknown } | null;
     try {
       body = await c.req.json();
     } catch {
       return none();
     }
     const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
-    const where = readPageParam(who?.startParam ?? null);
+    const where = pageAsked(who?.startParam ?? null, body?.page);
     const edit = ListEditSchema.safeParse(body?.edit);
     const { block, key } = body ?? {};
     if (!who || !where || typeof block !== "string" || block.length > 200) return none();
@@ -524,7 +582,79 @@ export const telegramRoutes = new Hono<AppEnv>()
     if (page === "full")
       return c.json({ error: { code: "rate_limited", message: "That's enough changes for one day." } }, 429);
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // A list on the page as a sheet to print. Telegram fetches a file itself, with no proof of
+  // who asks, so the page first asks here (with the same proof as reading) for a link that
+  // works for five minutes and names the person; the link is checked like a reading.
+  .post(`${TELEGRAM_APP_PATH}/pdf`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown; block?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const block = body?.block;
+    if (!who || !where || typeof block !== "string" || block.length > 200) return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).viewPage(where.pageId, who.userId);
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    if (!page?.blocks.some((b) => b.type === "list" && b.key === block)) return none();
+    const token = await fileToken(c.env, { key: where.key, page: where.pageId, block, who: who.userId });
+    if (!token) return none();
+    const name = `${
+      page.title
+        .replace(/[^\p{L}\p{N} ._-]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 60) || "List"
+    }.pdf`;
+    return c.json({ url: `${c.env.BASE_URL}${TELEGRAM_APP_PATH}/file/${token}`, name }, 200, {
+      "cache-control": "no-store",
+    });
+  })
+  .get(`${TELEGRAM_APP_PATH}/file/:token`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This link no longer works." } }, 404);
+    const what = await readFileToken(c.env, c.req.param("token"));
+    if (!what) return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, what.key).viewPage(what.page, what.who);
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    const list = page?.blocks.find((b) => b.type === "list" && b.key === what.block);
+    if (!page || !list || list.type !== "list") return none();
+    const head = page.blocks.find((b) => b.type === "header");
+    const under = [page.group, head?.type === "header" ? head.place : null]
+      .filter(Boolean)
+      .join("  \u00b7  ");
+    const pdf = listPdf(page.title, under, list);
+    return c.body(pdf.buffer as ArrayBuffer, 200, {
+      "content-type": "application/pdf",
+      "content-disposition": 'attachment; filename="list.pdf"',
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
   });
+
+/**
+ * The page a request is about: the group is always the one in the link Telegram signed; the
+ * page is the link's own, or another of that group's the person moved to (the group's object
+ * checks it is one of its pages, and that they are in the group, like any reading).
+ */
+function pageAsked(startParam: string | null, other: unknown): { key: string; pageId: string } | null {
+  const where = readPageParam(startParam);
+  if (!where || other === undefined || other === null) return where;
+  return typeof other === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(other)
+    ? { key: where.key, pageId: other }
+    : null;
+}
 
 /** Bump when what the webhook is registered with changes (its address, the updates asked for). */
 const WEBHOOK_VERSION = "2";

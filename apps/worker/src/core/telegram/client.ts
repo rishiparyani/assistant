@@ -403,6 +403,8 @@ export const fakeMessagesDeleted: { chatId: string; messageIds: number[] }[] = [
 
 /** TESTS ONLY: messages the stand-in won't delete (as for one older than 48 hours), and the ones it deleted. */
 export const fakeUndeletable = new Set<number>();
+/** TESTS ONLY: the stand-in waits on `hold` before answering for message `id`. */
+export const fakeDeleteHold: { id: number | null; hold: Promise<void> | null } = { id: null, hold: null };
 const fakeDeleted = new Set<string>();
 
 /**
@@ -421,7 +423,12 @@ export async function deleteOne(
     if (isFake(env))
       return await fakeCall(
         () => void fakeMessagesDeleted.push({ chatId, messageIds: [messageId] }),
-        () => {
+        async () => {
+          if (fakeDeleteHold.id === messageId && fakeDeleteHold.hold) {
+            const hold = fakeDeleteHold.hold;
+            fakeDeleteHold.hold = null;
+            await hold;
+          }
           if (fakeUndeletable.has(messageId)) return "refused" as const;
           const key = `${chatId}:${messageId}`;
           if (fakeDeleted.has(key)) return "missing" as const;
@@ -536,7 +543,37 @@ export async function setPinned(
  * never shown or hidden on a guess.
  */
 export async function isMember(env: TelegramClientEnv, chatId: string, userId: string): Promise<boolean> {
-  if (isFake(env)) return fakeMembers.has(`${chatId}:${userId}`);
+  const key = `${chatId}:${userId}`;
+  const now = Date.now();
+  if ((memberSeen.get(key) ?? 0) > now) return true;
+  const yes = await askMember(env, chatId, userId);
+  if (yes) {
+    // Kept small: the oldest go first (a Map keeps the order things were put in).
+    if (memberSeen.size >= 5000) for (const k of [...memberSeen.keys()].slice(0, 1000)) memberSeen.delete(k);
+    memberSeen.delete(key);
+    memberSeen.set(key, now + MEMBER_MEMORY_MS);
+  }
+  return yes;
+}
+
+/**
+ * How long Telegram's "yes, they are in the group" is taken as still true (decision "A page
+ * that is an app": the owner's OK for a minute). Several ticks in a row then don't each wait
+ * on Telegram, and one of its hiccups doesn't lose a tick. Only a yes is remembered, here in
+ * memory: someone removed from the group may read and mark its pages for up to this long.
+ */
+export const MEMBER_MEMORY_MS = 60_000;
+const memberSeen = new Map<string, number>();
+/** TESTS ONLY: forgets who was lately seen in a group, as if the minute had passed. */
+export const forgetMembers = () => memberSeen.clear();
+/** TESTS ONLY: Telegram can't be asked who is in a group. */
+export const fakeMembersDown = { on: false };
+
+async function askMember(env: TelegramClientEnv, chatId: string, userId: string): Promise<boolean> {
+  if (isFake(env)) {
+    if (fakeMembersDown.on) throw new TelegramError(0, "unreachable");
+    return fakeMembers.has(`${chatId}:${userId}`);
+  }
   try {
     const m = await post<{ status: string; is_member?: boolean }>(env, "getChatMember", {
       chat_id: chatId,
@@ -625,4 +662,57 @@ export async function setWebhook(env: TelegramClientEnv, url: string): Promise<v
     allowed_updates: ["message", "edited_message", "my_chat_member", "callback_query", "poll_answer"],
     max_connections: 4,
   });
+}
+
+/** How long a link to a file made for a page (a list as a PDF) works. */
+const FILE_LINK_S = 300;
+
+/**
+ * A short-lived name for a file made for someone looking at a page: who they are, which
+ * group, page and list, and until when, signed with a key of the bot's own. Telegram fetches
+ * the file itself, with no proof of who asks, so the link carries it; the group's object
+ * still asks Telegram whether that person is in the group when the link is used.
+ */
+export async function fileToken(
+  env: TelegramClientEnv,
+  what: { key: string; page: string; block: string; who: string },
+  now = Date.now(),
+): Promise<string | null> {
+  const token = tokenOf(env);
+  if (!token) return null;
+  const body = btoa(
+    String.fromCharCode(
+      ...new TextEncoder().encode(JSON.stringify({ ...what, until: Math.floor(now / 1000) + FILE_LINK_S })),
+    ),
+  )
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+  return `${body}.${hex(await hmac(new TextEncoder().encode(`page-file:${token}`), body))}`;
+}
+
+export async function readFileToken(
+  env: TelegramClientEnv,
+  given: string,
+  now = Date.now(),
+): Promise<{ key: string; page: string; block: string; who: string } | null> {
+  const token = tokenOf(env);
+  const [body, sig, ...rest] = given.split(".");
+  if (!token || !body || !sig || rest.length || given.length > 2000) return null;
+  const expected = hex(await hmac(new TextEncoder().encode(`page-file:${token}`), body));
+  if (sig.length !== expected.length) return null;
+  let diff = 0;
+  for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
+  if (diff !== 0) return null;
+  try {
+    const bytes = Uint8Array.from(atob(body.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
+      c.charCodeAt(0),
+    );
+    const v = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    if (typeof v.until !== "number" || v.until < now / 1000) return null;
+    if ([v.key, v.page, v.block, v.who].some((x) => typeof x !== "string")) return null;
+    return { key: v.key as string, page: v.page as string, block: v.block as string, who: v.who as string };
+  } catch {
+    return null;
+  }
 }

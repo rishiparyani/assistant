@@ -358,6 +358,10 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeSent).toHaveLength(posts);
     expect(shown(msg).text).toContain("That time has passed. Pick another.");
     expect(shown(msg).text).toContain("▸ Start?");
+    // The day can be picked again from here, without starting over (what "Another day" sends
+    // when no time is left today).
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Stop").replace(/:x$/, ":dd"));
+    expect(shown(msg).text).toContain("▸ Day?");
     // Another day, then Create: posted, and with only its maker having written, no names under it.
     await runInDurableObject(stubOf(chat), (_o, state) => {
       state.storage.sql.exec(
@@ -1482,6 +1486,11 @@ describe("Guided forms in a Telegram group", () => {
       "10:30",
       "10:45",
     ]);
+    // Late at night nothing is left today: the day can be picked again, not only Stop.
+    const late = new Date("2026-12-15T18:20:00Z");
+    const empty = drawRun(run, late);
+    expect(empty.text).toContain("No time is left today. Pick another day.");
+    expect(labels(empty.keyboard)).toEqual([["Another day", "Stop"]]);
     // A tap for a time that has gone by answers nothing.
     expect(clockAnswer(spec.steps[1]!, "h20", "2030", 20 * 60 + 43)).toBeNull();
     expect(clockAnswer(spec.steps[1]!, "h20", "2045", 20 * 60 + 43)).toBe("8:45 PM");
