@@ -382,6 +382,18 @@ describe("The bot answering when it is addressed", () => {
     expect(await now()).toBe("Test Formal");
     expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
     expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    // One pick's drawing slow, and a newer pick whose drawing is never asked for: the slow one
+    // finishing doesn't settle the newer one's, so the alarm still draws it.
+    let letGo = () => {};
+    fakeNext.editHold = new Promise<void>((done) => (letGo = done));
+    const held = tapOn(menuId, "v:0");
+    for (let i = 0; i < 200 && fakeNext.editHold; i++) await new Promise((w) => setTimeout(w, 5));
+    await group0.voiceTap(cut, menuId, String(BIJU.id), "v:1", "vtap-cut-2", ++updateSeq);
+    letGo();
+    await held;
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
     await tapOn(menuId, "v:1");
     await naming(chat, 32, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));

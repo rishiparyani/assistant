@@ -4064,7 +4064,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (picked.redraw) {
         setMeta(this.sql, "voice_seq", String(seq));
         // Owed until Telegram has it: should this drawing fail, the alarm draws it.
-        setMeta(this.sql, "voices_redraw", "0");
+        // Owed for this pick (its update's number), so a drawing of an earlier pick that
+        // finishes later never settles it.
+        setMeta(this.sql, "voices_redraw", JSON.stringify({ gen: seq, tries: 0 }));
       }
       setMeta(
         this.sql,
@@ -4126,17 +4128,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
         tg: number;
         names: string[];
       } | null;
-      const owed = getMeta(this.sql, "voices_redraw");
+      const owedNow = () =>
+        JSON.parse(getMeta(this.sql, "voices_redraw") ?? "null") as { gen: number; tries: number } | null;
+      const owed = owedNow();
       if (!chatId || shown?.tg !== messageId) return;
       try {
         await editMessage(this.env, chatId, messageId, this.voicesText(), this.voicesKeyboard(shown.names));
-        if (getMeta(this.sql, "voices_redraw") === owed)
+        // Drawn as it stood when this began: only the pick owed then is settled.
+        if (owed && owedNow()?.gen === owed.gen)
           this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
       } catch {
-        const tries = Number(getMeta(this.sql, "voices_redraw") ?? "0") + 1;
-        if (tries >= 5) this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+        const now = owedNow();
+        if (!now) return;
+        if (now.tries + 1 >= 5) this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
         else {
-          setMeta(this.sql, "voices_redraw", String(tries));
+          setMeta(this.sql, "voices_redraw", JSON.stringify({ gen: now.gen, tries: now.tries + 1 }));
           await this.wakeBy(Date.now() + 30_000);
         }
       }
