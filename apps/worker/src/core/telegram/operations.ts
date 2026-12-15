@@ -131,7 +131,7 @@ const FormInput = GroupRef.extend({
     .trim()
     .toLowerCase()
     .regex(/^[a-z][a-z0-9_]{0,31}$/, "A command is letters, digits and _ (no slash), starting with a letter")
-    .refine((c) => c !== "link" && c !== "start" && c !== "persona", {
+    .refine((c) => !["link", "start", "persona", "help"].includes(c), {
       message: "This command is already used by the bot",
     }),
   title: z.string().trim().min(1).max(60),

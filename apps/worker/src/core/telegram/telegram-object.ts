@@ -460,6 +460,7 @@ const REPLY_WAIT_MS = 4000;
 /** How many topics can have an answer waiting at once; more are not answered. */
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
+const HELP_GAP_MS = 10_000;
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
 type ReplyPending = { tgIds: number[]; topic: number | null };
 type RunRow = {
@@ -951,6 +952,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const forForm = forms.start !== null || forms.draw.length > 0;
       if (m.addressed && !seen && !m.editedAt && !forForm) told = this.noteAddressed(m.tgId, m.topic ?? null);
       if (m.persona !== undefined && !m.editedAt && !seen) voice = this.personaCommand(m);
+      // "/help", unless a form made before it was the bot's own goes by that name.
+      if (m.command === "help" && !seen && !m.editedAt && m.fromId && forms.start === null)
+        voice = this.helpCommand(m.at);
     });
     // Should the drawing be cut short (the object stopping mid-way), the alarm draws it.
     if (forms.draw.length && (await this.ctx.storage.getAlarm()) === null)
@@ -3291,6 +3295,40 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return `Answering as ${hit.name} from now on.`;
   }
 
+  /**
+   * "/help" in the group: what can be sent here (the group's forms, by their titles), and that
+   * the bot answers when it is addressed, if that is turned on. Anyone may ask; asked again
+   * within a few seconds it stays quiet. In `receive`'s transaction.
+   */
+  private helpCommand(at: string): string | null {
+    const last = getMeta(this.sql, "help_at");
+    if (last !== null && Math.abs(Date.parse(at) - Date.parse(last)) < HELP_GAP_MS) return null;
+    setMeta(this.sql, "help_at", at);
+    const forms = this.formCommands();
+    const lines = [...forms.map((f) => `/${f.command}: ${f.description}`), "/help: this list"];
+    const user = getMeta(this.sql, "reply_user");
+    return [
+      "You can send these here:",
+      ...lines,
+      ...(user && this.owners().includes(user)
+        ? ["", "Write to me with @ and my name to ask me something."]
+        : []),
+    ].join("\n");
+  }
+
+  /** The group's form commands with what each is for (the form's title). */
+  private formCommands(): { command: string; description: string }[] {
+    return this.sql
+      .exec<{ command: string; spec: string }>(
+        `select command, spec from forms where deleted_at is null order by command`,
+      )
+      .toArray()
+      .map((r) => ({
+        command: r.command,
+        description: (JSON.parse(r.spec) as FormSpec).title.slice(0, 256) || r.command,
+      }));
+  }
+
   /** Notes which Telegram account sent a person's link code (for "/persona"). */
   async noteLinker(userId: string, tgUserId: string): Promise<void> {
     const home = this.home();
@@ -3662,20 +3700,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const run = this.commandsQueue.then(async () => {
       const chatId = getMeta(this.sql, "chat_id");
       if (!chatId) return false;
-      const rows = this.sql
-        .exec<{ command: string; spec: string }>(
-          `select command, spec from forms where deleted_at is null order by command`,
-        )
-        .toArray();
+      // While someone has the group linked, "/help" is there too (unless a form has the name).
+      const forms = this.formCommands();
+      const list =
+        this.owners().length === 0
+          ? []
+          : [
+              ...forms,
+              ...(forms.some((f) => f.command === "help")
+                ? []
+                : [{ command: "help", description: "What you can send here" }]),
+            ];
       try {
-        await setCommands(
-          this.env,
-          chatId,
-          rows.map((r) => ({
-            command: r.command,
-            description: (JSON.parse(r.spec) as FormSpec).title.slice(0, 256) || r.command,
-          })),
-        );
+        await setCommands(this.env, chatId, list);
         return true;
       } catch (err) {
         if (err instanceof TelegramError) return false;
@@ -3684,6 +3721,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
     this.commandsQueue = run.catch(() => undefined);
     return run;
+  }
+
+  /** After the group was linked: Telegram is told its commands ("/help" at least). */
+  async syncCommands(): Promise<boolean> {
+    const home = this.home();
+    if (home) return home.stub.syncCommands();
+    return this.showCommands();
   }
 
   /** After a form was set or removed: whether Telegram now suggests the group's commands. */

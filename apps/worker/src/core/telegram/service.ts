@@ -107,6 +107,10 @@ export async function redeemCode(
     return null;
   }
   if (fromTgId) await telegramGroupOf(env, chat.id).noteLinker(row.user_id, fromTgId);
+  // Telegram suggests the group's commands from here on (it works without, so never held up).
+  await telegramGroupOf(env, chat.id)
+    .syncCommands()
+    .catch(() => false);
   // A group that got a new id from Telegram is still listed under the one it was linked with.
   const key = linked.key ?? chat.id;
   const listed = await env.DB.prepare(
