@@ -377,6 +377,28 @@ export async function pinMessage(
     .catch(() => false);
 }
 
+/** TESTS ONLY: the messages the stand-in "unpinned", newest last. */
+export const fakeUnpins: { chatId: string; messageId: number }[] = [];
+
+/** Pins or unpins one message; throws what Telegram said when it refuses. */
+export async function setPinned(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageId: number,
+  pinned: boolean,
+): Promise<void> {
+  if (isFake(env))
+    return fakeCall(
+      () => void (pinned ? fakePins : fakeUnpins).push({ chatId, messageId }),
+      () => undefined,
+    );
+  await post(env, pinned ? "pinChatMessage" : "unpinChatMessage", {
+    chat_id: chatId,
+    message_id: messageId,
+    ...(pinned ? { disable_notification: true } : {}),
+  });
+}
+
 /**
  * Whether this Telegram person is in the chat right now, by Telegram's word. A refusal (they
  * were never there, or the bot can't see) is a no; no answer at all is an error, so a page is

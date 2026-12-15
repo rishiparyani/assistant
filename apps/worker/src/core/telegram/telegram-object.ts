@@ -28,6 +28,7 @@ import {
   editMessage,
   isMember,
   pinMessage,
+  setPinned,
   sendMessage,
   sendPoll,
   type Keyboard,
@@ -1912,6 +1913,48 @@ export class TelegramGroupObject extends DurableObject<Env> {
       throw err;
     } finally {
       if (reserved) this.topicsBeingMade.delete(name.toLowerCase());
+    }
+  }
+
+  /** Pins a kept message in the group, or takes its pin off. The bot must be an admin who may pin. */
+  async setPin(
+    actor: Actor,
+    input: { messageId: string; pinned: boolean },
+    key: string | null,
+  ): Promise<{ message_id: string; pinned: boolean }> {
+    try {
+      return await this.outward({
+        userId: actor.userId ?? "",
+        key,
+        hash: await hashOf({ pin: input }),
+        thing: "pin",
+        done: "changed",
+        prepare: () => {
+          const row = this.sql
+            .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, input.messageId)
+            .toArray()[0];
+          if (!row) throw new ObjectError("not_found", "No such message in this group");
+          return row.tg_id;
+        },
+        call: (chatId, tgId) => setPinned(this.env, chatId, tgId, input.pinned),
+        keep: (_s, tgId) => {
+          audit(this.sql, actor, {
+            action: input.pinned ? "telegram.pin" : "telegram.unpin",
+            entityType: "telegram_message",
+            entityId: input.messageId,
+            after: { tg_id: tgId },
+          });
+          return { message_id: input.messageId, pinned: input.pinned };
+        },
+      });
+    } catch (err) {
+      if (err instanceof TelegramError)
+        throw new ObjectError(
+          "conflict",
+          "Telegram didn't change the pin. The bot must be an admin in the group who may pin messages, and the message must still be there.",
+          { reason: "pin_unavailable" },
+        );
+      throw err;
     }
   }
 
