@@ -136,7 +136,12 @@ describe("A Telegram group set up from another with one link", () => {
     expect(replies.persona).toBe("Test Cheerful");
     expect(replies.personas.map((p) => p.name)).toEqual(["Test Cheerful"]);
     // Telegram suggests the copied commands, and members' own polls are off.
-    expect(fakeCommands.get(String(fresh.id))?.map((c) => c.command)).toEqual(["lunch", "walk", "help"]);
+    expect(fakeCommands.get(String(fresh.id))?.map((c) => c.command)).toEqual([
+      "lunch",
+      "walk",
+      "app",
+      "help",
+    ]);
     expect(fakeMemberPolls.get(String(fresh.id))).toBe(false);
     // The group is told it is linked first, then what it can send.
     const posts = fakeSent
@@ -146,7 +151,7 @@ describe("A Telegram group set up from another with one link", () => {
     expect(posts).toHaveLength(2);
     expect(posts[0]).toContain("Linked to Test Setup One's Gigspree");
     expect(posts[1]).toBe(
-      "Hello everyone. This group is ready.\n\nYou can send these here:\n/lunch: Lunch plan\n/walk: Walk plan\n/help: this list\n\nWrite to me with @ and my name to ask me something.",
+      "Hello everyone. This group is ready.\n\nYou can send these here:\n/lunch: Lunch plan\n/walk: Walk plan\n/app: open this group's pages\n/help: this list\n\nWrite to me with @ and my name to ask me something.",
     );
     // The line with the code is never kept; the bot's own welcome is.
     const kept = await json<{ messages: { text: string; from_bot: boolean }[] }>(

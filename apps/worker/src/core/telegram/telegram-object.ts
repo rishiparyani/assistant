@@ -75,13 +75,18 @@ import {
   personaCalled,
   personaKeys,
   voiced,
+  LOOKUPS_MAX,
   REPLY_MAX_OUTPUT,
+  REPLY_TOOLS,
+  SAID_MAX,
+  lookedUp,
   personaKey,
   replyMessages,
   type Persona,
   type ReplyContext,
 } from "./replies.ts";
 import { systemAsk } from "../assistant/system-call.ts";
+import { formPage } from "./form-page.ts";
 import {
   blockItems,
   blockKey,
@@ -1021,6 +1026,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     /** The topics where the bot was addressed and will answer. */
     const told = new Set<number | null>();
     let voice: string | null = null;
+    let app: { text: string; links: ButtonInput[] } | null = null;
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
       if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
@@ -1072,6 +1078,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // "/help", unless a form made before it was the bot's own goes by that name.
       if (m.command === "help" && !seen && !m.editedAt && m.fromId && forms.start === null)
         voice = this.helpCommand(m.at);
+      // "/app", the same way.
+      if (m.command === "app" && !seen && !m.editedAt && m.fromId && forms.start === null)
+        app = this.appCommand(m);
     });
     // Should the drawing be cut short (the object stopping mid-way), the alarm draws it.
     if (forms.draw.length && (await this.ctx.storage.getAlarm()) === null)
@@ -1086,6 +1095,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (chatId && this.replyRoom()) for (const topic of told) await sendTyping(this.env, chatId, topic);
     }
     if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
+    const opened = app as { text: string; links: ButtonInput[] } | null;
+    if (opened) await this.sayLinks(opened.text, opened.links, m0?.topic ?? null).catch(() => undefined);
     return "kept";
   }
 
@@ -3940,7 +3951,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   private helpText(): string {
     const forms = this.formCommands();
-    const lines = [...forms.map((f) => `/${f.command}: ${f.description}`), "/help: this list"];
+    const lines = [
+      ...forms.map((f) => `/${f.command}: ${f.description}`),
+      ...(forms.some((f) => f.command === "app") ? [] : ["/app: open this group's pages"]),
+      "/help: this list",
+    ];
     const user = getMeta(this.sql, "reply_user");
     return [
       "You can send these here:",
@@ -4185,10 +4200,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!asked.length) return null;
     const recent = this.sql
       .exec<{
+        id: string;
         from_name: string;
         text: string;
       }>(
-        `select from_name, text from messages where topic is ? and tg_id < ? and text <> ''
+        `select id, from_name, text from messages where topic is ? and tg_id < ? and text <> ''
          order by tg_id desc limit 25`,
         p.topic,
         p.tgIds[0]!,
@@ -4200,7 +4216,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
         id: string;
         title: string;
         body: string;
-      }>(`select id, title, body from pages where deleted_at is null order by updated_at desc limit 8`)
+      }>(
+        // The pages of the part of the chat the bot was addressed in come first, so they are
+        // the last to be cut when there is much to hand over.
+        `select id, title, body from pages where deleted_at is null
+         order by (topic is ?) desc, updated_at desc limit 8`,
+        p.topic,
+      )
       .toArray();
     const entries = this.sql
       .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 12`)
@@ -4217,7 +4239,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }).format(new Date()),
       persona: this.personaNow(),
       kept: this.noteRows().map((n) => ({ text: n.text, from: n.name, on: n.at.slice(0, 10) })),
+      answered: this.pageLive(p.topic, null)
+        .polls.slice(0, 6)
+        .map((a) => ({
+          question: a.question,
+          options: a.options.map((o) => ({ text: o.text, people: o.people })),
+          waiting: a.waiting,
+        })),
       pages: pages.map((r) => ({
+        id: r.id,
         title: r.title,
         sections: plainSections(JSON.parse(r.body) as PageBody, this.pageMarks(r.id)),
       })),
@@ -4230,15 +4260,107 @@ export class TelegramGroupObject extends DurableObject<Env> {
           answers: spec.steps.map((s, i) => ({ label: s.label, value: answers[i] ?? null })),
         };
       }),
-      recent: recent.map((m) => ({ from: m.from_name, text: m.text })),
+      recent: recent.map((m) => ({ id: m.id, from: m.from_name, text: m.text })),
       asked,
     };
   }
 
   /**
+   * What the bot may look up before it answers (`REPLY_TOOLS` in replies.ts): reading only,
+   * from this group's own messages, pages and form entries. What the model asks for is taken
+   * as plain values (an id, some words); anything else finds nothing.
+   */
+  private lookUp(name: string, given: unknown): string {
+    const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
+    const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+    const cut = (m: { id: string; text: string }) =>
+      m.text.length > SAID_MAX
+        ? `${m.text.slice(0, SAID_MAX)} [cut: ${m.text.length - SAID_MAX} more characters, message ${m.id}]`
+        : m.text;
+    const entryTimezone = () => {
+      const r = this.sql
+        .exec<{ spec: string }>(`select spec from form_runs where state = 'done' order by id desc limit 1`)
+        .toArray()[0];
+      return r ? (JSON.parse(r.spec) as FormSpec).timezone : "Asia/Kolkata";
+    };
+    if (name === "find_messages") {
+      const words = text(a.words, 100);
+      const from = text(a.from, 60);
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(text(a.day, 10)) ? text(a.day, 10) : "";
+      if (!words && !from && !day) return "Say what to look for: words, who said it, or the day.";
+      const like = (s: string) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const zone = entryTimezone();
+      const dayOf = (at: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date(at));
+      // The newest few thousand only: a search never reads the whole of a long chat.
+      const hits = this.sql
+        .exec<{
+          id: string;
+          at: string;
+          from_name: string;
+          text: string;
+        }>(
+          `select id, at, from_name, text from (
+             select id, tg_id, at, from_name, text from messages order by tg_id desc limit 3000
+           ) where text <> '' and text like ?1 escape '\\' and from_name like ?2 escape '\\'
+           order by tg_id desc limit 400`,
+          like(words),
+          like(from),
+        )
+        .toArray()
+        .filter((m) => !day || dayOf(m.at) === day)
+        .slice(0, 15);
+      return hits.length
+        ? hits.map((m) => `[message ${m.id}] ${dayOf(m.at)}, ${m.from_name}: ${cut(m)}`).join("\n")
+        : "Nothing found.";
+    }
+    if (name === "read_message") {
+      const m = this.sql
+        .exec<{
+          at: string;
+          from_name: string;
+          text: string;
+        }>(`select at, from_name, text from messages where id = ?`, text(a.id, 40))
+        .toArray()[0];
+      return m ? `${m.at.slice(0, 10)}, ${m.from_name}: ${m.text}` : "No such message in this group.";
+    }
+    if (name === "read_page") {
+      const id = text(a.id, 40);
+      const page = this.pageRow(id);
+      if (!page) return "No such page in this group.";
+      return [
+        `Page: ${page.title}`,
+        ...plainSections(JSON.parse(page.body) as PageBody, this.pageMarks(id), true).flatMap((s) => [
+          ...(s.heading ? [`  ${s.heading}`] : []),
+          ...s.items.map((i) => `  - ${i}`),
+        ]),
+      ].join("\n");
+    }
+    if (name === "read_entries") {
+      const skip =
+        typeof a.skip === "number" && Number.isInteger(a.skip) && a.skip > 0 ? Math.min(a.skip, 5000) : 0;
+      const rows = this.sql
+        .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 20 offset ?`, skip)
+        .toArray();
+      return rows.length
+        ? rows
+            .map((r) => {
+              const spec = JSON.parse(r.spec) as FormSpec;
+              const answers = JSON.parse(r.answers) as (string | null)[];
+              return `${spec.title} (from ${r.from_name}): ${spec.steps
+                .map((s, i) => (answers[i] ? `${s.label}: ${answers[i]}` : ""))
+                .filter(Boolean)
+                .join("; ")}`;
+            })
+            .join("\n")
+        : "No more entries.";
+    }
+    return "There is no such lookup.";
+  }
+
+  /**
    * Answers what is waiting, once: it is taken off the list before the model is asked, so a
    * model or a Telegram that doesn't answer never becomes two replies in front of the group.
-   * The model has no tools; what it says is posted as plain words.
+   * The model may only look things up in this group (`lookUp`); what it says is posted as plain words.
    */
   private async replyNow(): Promise<void> {
     const [p, ...rest] = this.repliesWaiting();
@@ -4272,7 +4394,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!context) return;
       outcome = "no_model";
       stopTyping = this.keepTyping(chatId, p.topic);
-      const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT, {
+        tools: REPLY_TOOLS,
+        max: LOOKUPS_MAX,
+        // Read here, from what this group's object keeps: nothing else is in reach.
+        run: (name, args) => Promise.resolve(lookedUp(this.lookUp(name, args))),
+      });
       stopTyping();
       const content = asked.content;
       why = content === null ? asked.why : "";
@@ -4478,6 +4605,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ? []
           : [
               ...forms,
+              ...(forms.some((f) => f.command === "app")
+                ? []
+                : [{ command: "app", description: "Open this group's pages" }]),
               ...(forms.some((f) => f.command === "help")
                 ? []
                 : [{ command: "help", description: "What you can send here" }]),
@@ -5241,6 +5371,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       });
       await this.pointPolls();
+      await this.formPageAfter(id, where);
       return;
     }
     if (!stillHere()) return;
@@ -5278,6 +5409,92 @@ export class TelegramGroupObject extends DurableObject<Env> {
         },
       );
     });
+    await this.formPageAfter(id, where);
+  }
+
+  /**
+   * After a form made its post: the page its form asks for (`create.page`, form-page.ts) is
+   * put up in the same topic, for the account that set the form up, once per run. A page
+   * that can't be posted just then (the bot's page not turned on, Telegram not answering)
+   * is left out: what the form made stands without it.
+   */
+  private async formPageAfter(runId: string, topicTg: number | null): Promise<void> {
+    const r = this.sql
+      .exec<RunRow>(`select * from form_runs where id = ? and state = 'done'`, runId)
+      .toArray()[0];
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!r || !chatId) return;
+    const page = formPage(this.runOf(r), new Date());
+    if (!page) return;
+    const owner = this.sql
+      .exec<{ by_user_id: string }>(`select by_user_id from forms where id = ?`, r.form_id)
+      .toArray()[0]?.by_user_id;
+    const topic =
+      topicTg === null
+        ? undefined
+        : this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, topicTg).toArray()[0]?.id;
+    if (!owner || (topicTg !== null && !topic)) return;
+    await this.postPage(
+      { userId: owner, source: "system" },
+      {
+        title: page.title,
+        body: { sections: [], blocks: page.blocks },
+        pin: page.pin,
+        ...(topic ? { topic } : {}),
+      },
+      `form-page:${runId}`,
+      chatId,
+    ).catch(() => undefined);
+  }
+
+  /**
+   * "/app" in the group: the way into its pages, one tap away. Where it was sent has pages of
+   * its own (its topic's): those; otherwise the group's newest. Each is a button that opens
+   * the page. Anyone may ask; asked again within a few seconds it stays quiet. In `receive`'s
+   * transaction.
+   */
+  private appCommand(m: IncomingMessage): { text: string; links: ButtonInput[] } | null {
+    const last = getMeta(this.sql, "app_at");
+    if (last !== null && Math.abs(Date.parse(m.at) - Date.parse(last)) < HELP_GAP_MS) return null;
+    setMeta(this.sql, "app_at", m.at);
+    const chatId = getMeta(this.sql, "chat_id");
+    const bot = getMeta(this.sql, "bot");
+    const pages = (where: string, ...args: (number | null)[]) =>
+      this.sql
+        .exec<{
+          id: string;
+          title: string;
+        }>(`select id, title from pages where deleted_at is null ${where} order by id desc limit 6`, ...args)
+        .toArray();
+    const here = pages("and topic is ?", m.topic ?? null);
+    const shown = here.length ? here : pages("");
+    if (!chatId || !bot || !shown.length) return { text: "No pages have been put up here yet.", links: [] };
+    const base = pageLinkBase(bot, chatId);
+    return {
+      text: here.length ? "Open:" : "The pages of this group:",
+      links: shown.map((p) => ({ text: p.title.slice(0, 60), url: `${base}${p.id}` })),
+    };
+  }
+
+  /** Says something in the group with links under it (a command's answer), and keeps it like any post. */
+  private async sayLinks(text: string, links: ButtonInput[], topic: number | null): Promise<void> {
+    if (!links.length) return this.sayPlain(text, topic);
+    const chatId = getMeta(this.sql, "chat_id");
+    const user = this.owners()[0];
+    if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
+    const sent = await sendMessage(this.env, chatId, text, null, topic, keyboardOf(links, new Map()));
+    if (getMeta(this.sql, "chat_id") !== chatId) return;
+    this.sql.exec(
+      `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
+       values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
+      ulid(),
+      sent.messageId,
+      sent.at,
+      text,
+      user,
+      topic,
+      JSON.stringify(links),
+    );
   }
 
   async unlink(

@@ -7,8 +7,10 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
   fakeCommands,
+  fakeBot,
   fakeCommandsDown,
   fakeLastMessageId,
+  fakePins,
   fakePollDown,
   fakeNext,
   fakeRewrites,
@@ -19,6 +21,7 @@ import {
   type Keyboard,
 } from "../src/core/telegram/client.ts";
 import { commandOf } from "../src/core/telegram/routes.ts";
+import { formPage, whenOf } from "../src/core/telegram/form-page.ts";
 import {
   calendarDay,
   calendarMonth,
@@ -1051,19 +1054,156 @@ describe("Guided forms in a Telegram group", () => {
   });
 
   // Decision 2026-12-15 "The group's commands are suggested".
+  it("puts up a pinned page with what the form made, filled in from the answers, once", async () => {
+    const PAGE = {
+      ...DINNER,
+      page: {
+        title: "{Meal} at {Place}",
+        blocks: [
+          { type: "header", subtitle: "{Note}", at: "{when}", place: "{Place}" },
+          { type: "polls", tab: "Who is coming" },
+          { type: "lines", heading: "Plan", items: ["{Meal} on {Day}", "{Note}"] },
+          { type: "list", heading: "Dishes", tab: "Dishes", rows: [] },
+        ],
+      },
+    };
+    const { me, chat, group, msg } = await toSummary("Test Form Page", PAGE);
+    const before = fakeSent.length;
+    const create = button(shown(msg).keyboard, "Create");
+    await tap(chat, msg, ANU, create);
+    // The form's post, then the page's post with its Open button, in the topic the form made, pinned.
+    const made = fakeSent.slice(before);
+    const topic = fakeTopics.at(-1)!.topic;
+    const post = made.find((m) => m.keyboard?.flat().some((b) => b.text === "I'm in"))!;
+    const open = made.find((m) => m.keyboard?.flat().some((b) => b.text === "Open"))!;
+    expect(post.topic).toBe(topic);
+    expect(open).toMatchObject({ topic, text: "Dinner at Test Cafe" });
+    expect(fakePins.at(-1)).toMatchObject({ chatId: String(chat.id) });
+    const { pages } = await json<{ pages: { id: string; title: string; topic_id: string | null }[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+    );
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toMatchObject({ title: "Dinner at Test Cafe" });
+    expect(pages[0]!.topic_id).not.toBeNull();
+    const read = await json<{ page: { blocks: Record<string, unknown>[] } }>(
+      await call(`/api/telegram/groups/${group.id}/pages/${pages[0]!.id}`, { cookie: me.cookie }),
+    );
+    const blocks = read.page.blocks;
+    // The note was skipped: its lines are left out. The day was tapped: the page counts down to it.
+    expect(blocks.map((b) => b.type)).toEqual(["header", "polls", "lines", "list"]);
+    expect(blocks[0]).toMatchObject({ place: "Test Cafe" });
+    expect(blocks[0]!.subtitle).toBeUndefined();
+    expect(String(blocks[0]!.at)).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00\+05:30$/);
+    expect((blocks[2] as { items: string[] }).items).toHaveLength(1);
+    // Create delivered again, and the object waking again: still one page.
+    await tap(chat, msg, ANU, create);
+    await runDurableObjectAlarm(stubOf(chat));
+    const after = await json<{ pages: unknown[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+    );
+    expect(after.pages).toHaveLength(1);
+
+    // "/app" in that topic gives its page; elsewhere, the group's pages; asked again at once, nothing.
+    const link = open.keyboard!.flat().find((b) => b.text === "Open") as { url: string };
+    await say(chat, 500, BIJU, "/app", { message_thread_id: topic, is_topic_message: true });
+    expect(fakeSent.at(-1)).toMatchObject({ topic, text: "Open:" });
+    expect(fakeSent.at(-1)!.keyboard).toEqual([[{ text: "Dinner at Test Cafe", url: link.url }]]);
+    const quiet = fakeSent.length;
+    await say(chat, 501, BIJU, "/app");
+    expect(fakeSent).toHaveLength(quiet);
+    await say(chat, 560, BIJU, "/app");
+    await say(chat, 560, BIJU, "/app");
+    expect(fakeSent).toHaveLength(quiet + 1);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: null, text: "The pages of this group:" });
+    expect(fakeSent.at(-1)!.keyboard).toEqual([[{ text: "Dinner at Test Cafe", url: link.url }]]);
+    // A form can't take the name.
+    expect((await setForm(me.cookie, group.id, DINNER, "app")).status).toBe(400);
+  });
+
+  it("makes what the form asks for even when its page can't be put up, and says so when there are no pages", async () => {
+    const PAGE = { ...DINNER, topic: null, page: { blocks: [{ type: "polls" }] } };
+    fakeBot.miniApp = false;
+    try {
+      const { me, chat, group, msg } = await toSummary("Test Form Page Off", PAGE);
+      await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+      expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "created" });
+      const { pages } = await json<{ pages: unknown[] }>(
+        await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+      );
+      expect(pages).toHaveLength(0);
+      await say(chat, 500, BIJU, "/app");
+      expect(fakeSent.at(-1)!.text).toBe("No pages have been put up here yet.");
+    } finally {
+      fakeBot.miniApp = true;
+    }
+  });
+
+  it("reads the moment a form's day and time name only from words the app wrote itself", () => {
+    const spec = {
+      title: "t",
+      timezone: "Asia/Kolkata",
+      steps: [
+        { label: "Day", kind: "date" },
+        { label: "At", kind: "time" },
+        { label: "Place", kind: "text" },
+      ],
+      create: { topic: null, text: null, buttons: [], mention: false },
+    } as unknown as FormSpec;
+    const now = new Date("2026-12-15T10:00:00Z");
+    expect(whenOf(spec, ["Sun 20 Dec", "7:30 PM", null], now)).toBe("2026-12-20T19:30:00+05:30");
+    expect(whenOf(spec, ["Sun 20 Dec", "12:15 AM", null], now)).toBe("2026-12-20T00:15:00+05:30");
+    // A day offered without its year is the next one to come; today is still today.
+    expect(whenOf(spec, ["Fri 2 Jan", null, null], now)).toBe("2027-01-02T00:00:00+05:30");
+    expect(whenOf(spec, ["Tue 15 Dec", "12:00 PM", null], now)).toBe("2026-12-15T12:00:00+05:30");
+    expect(whenOf(spec, ["Sat 2 Jan 2028", "9:00 AM", null], now)).toBe("2028-01-02T09:00:00+05:30");
+    // Typed in other words, or no real day: no moment, and nothing guessed.
+    expect(whenOf(spec, ["next Sunday evening", "7:30 PM", null], now)).toBeNull();
+    expect(whenOf(spec, ["Mon 31 Feb", null, null], now)).toBeNull();
+    expect(whenOf(spec, ["Sun 20 Dec", "after lunch", null], now)).toBeNull();
+    // Today tapped just before midnight, Create just after: still this year's day.
+    expect(whenOf(spec, ["Tue 15 Dec", null, null], new Date("2026-12-15T19:30:00Z"))).toBe(
+      "2026-12-15T00:00:00+05:30",
+    );
+    expect(whenOf(spec, [null, "7:30 PM", null], now)).toBeNull();
+    // Another zone keeps its own offset, summer time and all.
+    expect(whenOf({ ...spec, timezone: "Europe/London" }, ["Wed 1 Jul 2027", "6:00 PM", null], now)).toBe(
+      "2027-07-01T18:00:00+01:00",
+    );
+    // With no moment the countdown is left out, and a page that came to nothing is no page.
+    const run = (page: unknown, answers: (string | null)[]) =>
+      formPage(
+        { spec: { ...spec, create: { ...spec.create, page } }, answers } as unknown as Parameters<
+          typeof formPage
+        >[0],
+        now,
+      );
+    const typed = run(
+      { title: null, pin: true, blocks: [{ type: "header", at: "{when}", place: "{Place}" }] },
+      ["some day", null, "Test Hall"],
+    );
+    expect(typed).toEqual({ title: "t", pin: true, blocks: [{ type: "header", place: "Test Hall" }] });
+    expect(
+      run({ title: null, pin: true, blocks: [{ type: "lines", items: ["{Place}"] }] }, [null, null, null]),
+    ).toBeNull();
+  });
+
   it("has Telegram suggest the group's form commands, and keeps the list right when it can't be told", async () => {
     const me = await signUp("Test Form Hints");
     const chat = newChat("Test Form Hints");
     const group = await link(me, chat);
     const shownOf = async (r: Response) => (await json<{ commands_shown: boolean }>(r)).commands_shown;
+    const APP = { command: "app", description: "Open this group's pages" };
     const HELP = { command: "help", description: "What you can send here" };
     // From the link on, "/help" is suggested, and answers anyone in the group.
-    expect(fakeCommands.get(String(chat.id))).toEqual([HELP]);
+    expect(fakeCommands.get(String(chat.id))).toEqual([APP, HELP]);
     await say(chat, 5, BIJU, "/help");
-    expect(fakeSent.at(-1)!.text).toBe("You can send these here:\n/help: this list");
+    expect(fakeSent.at(-1)!.text).toBe(
+      "You can send these here:\n/app: open this group's pages\n/help: this list",
+    );
     expect(await shownOf(await setForm(me.cookie, group.id))).toBe(true);
     expect(fakeCommands.get(String(chat.id))).toEqual([
       { command: "dinner", description: "Dinner plan" },
+      APP,
       HELP,
     ]);
     // Asked again at once, it stays quiet; later it lists the form by its title; the same
@@ -1074,7 +1214,9 @@ describe("Guided forms in a Telegram group", () => {
     await say(chat, 60, ANU, "/help");
     await say(chat, 60, ANU, "/help");
     expect(fakeSent).toHaveLength(quiet + 1);
-    expect(fakeSent.at(-1)!.text).toBe("You can send these here:\n/dinner: Dinner plan\n/help: this list");
+    expect(fakeSent.at(-1)!.text).toBe(
+      "You can send these here:\n/dinner: Dinner plan\n/app: open this group's pages\n/help: this list",
+    );
     // A form can't take the name.
     expect((await setForm(me.cookie, group.id, DINNER, "help")).status).toBe(400);
     // Telegram can't be reached: the form is set all the same, and says the list wasn't.
@@ -1088,7 +1230,7 @@ describe("Guided forms in a Telegram group", () => {
     });
     expect(missed.status).toBe(200);
     expect(await shownOf(missed)).toBe(false);
-    expect(fakeCommands.get(String(chat.id))).toHaveLength(2);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(3);
     fakeCommandsDown.on = false;
     // The same request again makes no second form, and puts the list right.
     const again = await call(`/api/telegram/groups/${group.id}/forms/walk`, {
@@ -1101,6 +1243,7 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeCommands.get(String(chat.id))).toEqual([
       { command: "dinner", description: "Dinner plan" },
       { command: "walk", description: "Evening walk" },
+      APP,
       HELP,
     ]);
     // Two changes at once end on the list as it is, whichever reached Telegram last.
@@ -1117,12 +1260,13 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeCommands.get(String(chat.id))).toEqual([
       { command: "dinner", description: "Dinner plan" },
       { command: "lunch", description: "Lunch plan" },
+      APP,
       HELP,
     ]);
     // Someone who didn't link the group changes nothing.
     const other = await signUp("Test Form Hints Stranger");
     expect((await setForm(other.cookie, group.id, DINNER, "sneak")).status).toBe(404);
-    expect(fakeCommands.get(String(chat.id))).toHaveLength(3);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(4);
     // The group taken off the account: its forms go, and so do the suggestions.
     expect(
       (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,

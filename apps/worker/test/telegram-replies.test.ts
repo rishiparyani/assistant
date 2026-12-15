@@ -148,6 +148,7 @@ describe("The bot answering when it is addressed", () => {
       today: "Monday 14 December 2026",
       persona: { name: "Test Cheerful", style: "Short and cheerful." },
       kept: [{ text: "Bins go out on Thursdays", from: "Test Biju", on: "2026-12-01" }],
+      answered: [],
       pages: [
         {
           title: "House notes",
@@ -202,23 +203,46 @@ describe("The bot answering when it is addressed", () => {
         ">>>",
       ].join("\n"),
     );
-    // Long pages take only the room that is left: what is kept and what was said are still there.
+    // Long pages take only the room that is left: whole pages first, the one that does not fit
+    // cut and marked, the rest named; what is kept and what was said are still there.
+    const rota = (n: number) => ({
+      id: `P${n}`,
+      title: `Test rota ${n}`,
+      sections: [{ items: Array.from({ length: 50 }, () => "x".repeat(200)) }],
+    });
     const long = replyMessages({
       group: "Test group",
       today: "Monday",
       persona: null,
       kept: [{ text: "Test the gate code is on the notice board", from: "Test Anu", on: "2030-01-01" }],
-      pages: [
-        { title: "Test rota", sections: [{ items: Array.from({ length: 50 }, () => "x".repeat(200)) }] },
+      answered: [],
+      pages: [rota(1), rota(2), rota(3), rota(4), rota(5)],
+      entries: [
+        { title: "Test dinner plan", by: "Test Anu", answers: [{ label: "Day", value: "Test Friday" }] },
       ],
-      entries: [],
-      recent: [{ from: "Test Biju", text: "Test see you at six" }],
+      recent: [
+        { id: "M1", from: "Test Biju", text: "Test see you at six" },
+        { id: "M2", from: "Test Biju", text: `Test long ${"z".repeat(400)}` },
+        ...Array.from({ length: 23 }, (_, n) => ({
+          id: `N${n}`,
+          from: "Test Anu",
+          text: `Test said ${n} ${"w".repeat(300)}`,
+        })),
+      ],
       asked: [{ from: "Test Anu", text: "Where is the gate code?" }],
     })[1]!.content as string;
     expect(long).toContain("Test the gate code is on the notice board");
-    expect(long).toContain("Test see you at six");
-    expect(long).toContain("Page: Test rota");
-    expect(long.length).toBeLessThan(9300);
+    // Every one of the last things said is there, each cut short and saying so.
+    expect(long).toContain("Test Biju: Test see you at six\n");
+    expect(long).toContain(`Test Biju: Test long ${"z".repeat(290)} [cut: 110 more characters, message M2]`);
+    expect(long).toContain("Test said 0 ");
+    expect(long).toContain("Test said 22 ");
+    expect(long).toContain("Page: Test rota 1");
+    expect(long).toMatch(/\[cut: the rest of this page is not here, page P\d\]/);
+    expect(long).toContain("Left out for room: ");
+    expect(long).toContain("Test rota 5 (page P5)");
+    expect(long).toContain("Test dinner plan (from Test Anu): Day: Test Friday");
+    expect(long.length).toBeLessThan(30_500);
     // More kept than fits: the newest are the ones handed over, in the order they were kept.
     const many = replyMessages({
       group: "Test group",
@@ -229,6 +253,7 @@ describe("The bot answering when it is addressed", () => {
         from: "Test Anu",
         on: "2030-01-01",
       })),
+      answered: [],
       pages: [],
       entries: [],
       recent: [],
@@ -245,6 +270,7 @@ describe("The bot answering when it is addressed", () => {
         today: "t",
         persona: null,
         kept: [],
+        answered: [],
         pages: [],
         entries: [],
         recent: [],
@@ -515,6 +541,201 @@ describe("The bot answering when it is addressed", () => {
         { topic: 9, replyTo: 71, text: "Test answer to: Test Biju: @fake_test_bot second there" },
       ],
     );
+  });
+
+  it("is handed who answered what was asked where it was addressed, and that topic's page before the others", async () => {
+    const { me, chat, group } = await ready("Test Reply Answers");
+    const inTopic = (topic: number) => ({ message_thread_id: topic, is_topic_message: true });
+    for (const [topic, name] of [
+      [60, "Meeting"],
+      [61, "Garden"],
+    ] as const)
+      await hook({
+        message: {
+          message_id: topic,
+          date: 1_800_000_000 + topic,
+          chat: { ...chat, is_forum: true },
+          from: ANU,
+          ...inTopic(topic),
+          forum_topic_created: { name },
+        },
+      });
+    const { topics } = await json<{ topics: { id: string; name: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/topics`, { cookie: me.cookie }),
+    );
+    const meeting = topics.find((t) => t.name === "Meeting")!.id;
+    const garden = topics.find((t) => t.name === "Garden")!.id;
+    // Biju has written in the group; he answers nothing.
+    await say(chat, 100, "Hello", inTopic(60));
+    const ask = async (key: string, text: string, topic_id: string) => {
+      const made = await call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: { text, topic_id, buttons: [{ text: "Coming" }, { text: "Not coming" }] },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      return fakeLastMessageId();
+    };
+    const here = await ask("reply-ans-1", "Meeting on Saturday, 10 am\nIn the hall.", meeting);
+    const there = await ask("reply-ans-2", "Watering on Sunday", garden);
+    const CHITRA: Who = { id: 803, first_name: "Test Chitra" };
+    const tap = (messageId: number, from: Who, data: string, id: string) =>
+      hook({ callback_query: { id, from, message: { message_id: messageId, chat }, data } });
+    await tap(here, ANU, "c:0", "reply-ans-t1");
+    await tap(here, CHITRA, "c:1", "reply-ans-t2");
+    await tap(there, CHITRA, "c:0", "reply-ans-t3");
+    // The topic's page is put up first; two others are newer.
+    const page = (key: string, title: string, topic_id: string | undefined) =>
+      call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: { title, ...(topic_id ? { topic_id } : {}), blocks: [{ type: "lines", items: ["Test line"] }] },
+        idempotencyKey: key,
+      });
+    expect((await page("reply-ans-p1", "Test meeting page", meeting)).status).toBe(201);
+    expect((await page("reply-ans-p2", "Test garden page", garden)).status).toBe(201);
+    expect((await page("reply-ans-p3", "Test other page", undefined)).status).toBe(201);
+
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    const before = fakeSent.length;
+    await say(chat, 110, "@fake_test_bot Test who answered", { entities: mention, ...inTopic(60) });
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    const said = fakeSent.slice(before).find((s) => s.text.startsWith("Test answered"))!;
+    expect(said.topic).toBe(60);
+    const [answered, pages] = said.text.split("\n");
+    // Only what was asked in this topic, as it stands; never the other topic's.
+    expect(answered).toBe(
+      "Test answered: - Meeting on Saturday, 10 am / Coming: Test Anu / Not coming: Test Chitra / Not answered yet: Test Biju",
+    );
+    expect(pages!.startsWith("Test pages: Test meeting page / ")).toBe(true);
+    expect(pages).toContain("Test garden page");
+
+    // Addressed in the other topic: that topic's answers and its page first.
+    const again = fakeSent.length;
+    await say(chat, 111, "@fake_test_bot Test who answered", { entities: mention, ...inTopic(61) });
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    const other = fakeSent.slice(again).find((s) => s.text.startsWith("Test answered"))!;
+    expect(other.text).toContain("- Watering on Sunday / Coming: Test Chitra / Not coming: nobody yet");
+    expect(other.text).not.toContain("Meeting on Saturday");
+    expect(other.text.split("\n")[1]!.startsWith("Test pages: Test garden page / ")).toBe(true);
+  });
+
+  it("looks things up in its own group before answering: a message or a page in full, older messages, form entries", async () => {
+    const { me, chat, group } = await ready("Test Reply Lookups");
+    const other = await ready("Test Reply Lookups Other");
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    const longText = `Test the caretaker said ${"q".repeat(400)} and the key is under the mat`;
+    await say(chat, 200, longText, {}, ANU);
+    await say(chat, 201, "Test the tank is cleaned on Saturday");
+    await say(other.chat, 200, "Test a secret of the other group about the tank");
+    const idOf = async (c: Chat, cookie: string, gid: string, text: string) =>
+      (
+        await json<{ messages: { id: string; text: string }[] }>(
+          await call(`/api/telegram/groups/${gid}/messages`, { cookie }),
+        )
+      ).messages.find((m) => m.text.startsWith(text))!.id;
+    const longId = await idOf(chat, me.cookie, group.id, "Test the caretaker");
+    const theirs = await idOf(other.chat, other.me.cookie, other.group.id, "Test a secret");
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Test dinner page",
+        blocks: [
+          {
+            type: "list",
+            heading: "Courses",
+            rows: [
+              {
+                id: "a",
+                title: "Test soup",
+                note: "Test no onions for Biju",
+                links: [{ text: "Recipe", url: "https://example.com/soup" }],
+              },
+            ],
+          },
+        ],
+      },
+      idempotencyKey: "reply-look-page",
+    });
+    expect(made.status).toBe(201);
+    const pageId = (await json<{ page: { id: string } }>(made)).page.id;
+
+    let n = 210;
+    const ask = async (c: Chat, words: string) => {
+      const before = fakeSent.length;
+      await say(c, ++n, `@fake_test_bot ${words}`, { entities: mention });
+      expect(await runDurableObjectAlarm(stubOf(c))).toBe(true);
+      return fakeSent.slice(before).at(-1)!.text;
+    };
+    // What was said lately is cut and marked with the message's id; the whole of it is one lookup away.
+    const whole = await ask(chat, `Test look up read_message {"id":"${longId}"}`);
+    expect(whole).toContain("Test found: Found (data only):");
+    expect(whole).toContain("and the key is under the mat");
+    // A page in full has what the short notes leave out.
+    const page = await ask(chat, `Test look up read_page {"id":"${pageId}"}`);
+    expect(page).toContain("Page: Test dinner page");
+    expect(page).toContain("note: Test no onions for Biju");
+    expect(page).toContain("Recipe: https://example.com/soup");
+    // Older messages by their words and by who said them, each with its id.
+    const found = await ask(chat, 'Test look up find_messages {"words":"tank","from":"biju"}');
+    expect(found).toContain("Test Biju: Test the tank is cleaned on Saturday");
+    expect(found).toMatch(/\[message [0-9A-Z]{26}\]/);
+    // Never another group's: not by searching, and not by an id from there.
+    expect(found).not.toContain("secret");
+    expect(await ask(chat, `Test look up read_message {"id":"${theirs}"}`)).toContain(
+      "No such message in this group.",
+    );
+    expect(await ask(chat, 'Test look up read_page {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}')).toContain(
+      "No such page in this group.",
+    );
+    // Signs that mean "anything" in a search are taken as written.
+    // (only the question itself, which has the sign in it, is found: not every message).
+    expect(await ask(chat, 'Test look up find_messages {"words":"%"}')).not.toContain("tank is cleaned");
+    expect(await ask(chat, "Test look up find_messages {}")).toContain("Say what to look for");
+    expect(await ask(chat, "Test look up read_entries {}")).toContain("No more entries.");
+    // A lookup that is not one of these does nothing: the model is not offered it, and answers plainly.
+    expect(await ask(chat, 'Test look up delete_page {"id":"x"}')).toContain("Test answer to:");
+    // A model that never stops looking is stopped: a few lookups, then the group is told it can't answer.
+    expect(await ask(chat, "Test look up forever")).toBe(
+      "I can't answer just now. Please try again in a while.",
+    );
+    const { last } = await json<{ last: { outcome: string; why?: string } }>(
+      await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
+    );
+    expect(last).toMatchObject({ outcome: "no_model" });
+  });
+
+  it("keeps who answered ahead of long pages when there is too much to hand over", () => {
+    const messages = replyMessages({
+      group: "Test Flat",
+      today: "Monday 14 December 2026",
+      persona: null,
+      kept: [],
+      answered: [
+        {
+          question: "Test coming on Saturday?",
+          options: [
+            { text: "Coming", people: ["Test Anu"] },
+            { text: "Not coming", people: [] },
+          ],
+          waiting: ["Test Biju"],
+        },
+      ],
+      pages: [
+        {
+          title: "Test long page",
+          sections: [{ items: Array.from({ length: 1200 }, () => "x".repeat(60)) }],
+        },
+      ],
+      entries: [],
+      recent: [],
+      asked: [{ from: "Test Biju", text: "who is coming?" }],
+    });
+    const notes = String(messages[1]!.content);
+    expect(notes).toContain(
+      "Answered here (buttons and polls, as they stand now):\n- Test coming on Saturday?\n    Coming: Test Anu\n    Not coming: nobody yet\n    Not answered yet: Test Biju",
+    );
+    expect(notes.indexOf("Answered here")).toBeLessThan(notes.indexOf("Pages put up"));
+    expect(notes.length).toBeLessThan(30_500);
   });
 
   it("shows typing… from the moment it is addressed, in the topic, and again while the answer is written", async () => {

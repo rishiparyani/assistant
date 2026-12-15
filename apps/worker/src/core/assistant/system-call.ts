@@ -2,7 +2,7 @@
 // step, the morning line. The everyday models in the router's order, each reserved and
 // settled against the caps and logged to the budget as that person's call; a short output
 // cap, since these answers are a line or a verdict. Returns null when no model could answer.
-import { callModel, ModelError, type ChatMessage } from "./client.ts";
+import { callModel, ModelError, type ChatMessage, type ToolSpec } from "./client.ts";
 import {
   FREE_NEURONS_PER_DAY,
   type ModelEntry,
@@ -32,7 +32,12 @@ export async function systemAsk(
   userId: string,
   messages: ChatMessage[],
   maxOutput: number,
-): Promise<{ content: string | null; why: string; cut?: boolean }> {
+  /**
+   * Things the model may look up before it answers: the tools, what each call comes to (the
+   * caller runs it, against its own data only), and how many calls one answer may make.
+   */
+  look?: { tools: ToolSpec[]; run: (name: string, args: unknown) => Promise<string>; max: number },
+): Promise<{ content: string | null; why: string; cut?: boolean; looked?: number }> {
   const s = aiSettings(env);
   const keys = {
     anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
@@ -85,9 +90,49 @@ export async function systemAsk(
       });
     };
     try {
-      const answer = await callModel(env.AI, s, model, messages, [], undefined, keys);
-      await log(answer.usage, "ok");
-      return { content: answer.content, why: "", ...(answer.cut ? { cut: true } : {}) };
+      const usage = { input: 0, output: 0, cached: 0 };
+      let said = messages;
+      let looked = 0;
+      // One call, or a few when the model looks things up first: never more than `max` lookups,
+      // and never more calls than that and one.
+      for (let round = 0; ; round++) {
+        const answer = await callModel(env.AI, s, model, said, look?.tools ?? [], undefined, keys);
+        usage.input += answer.usage.input;
+        usage.output += answer.usage.output;
+        usage.cached += answer.usage.cached;
+        if (!look || !answer.tool_calls.length || round > look.max) {
+          await log(usage, "ok");
+          return {
+            content: answer.tool_calls.length ? null : answer.content,
+            why: answer.tool_calls.length ? "the model kept looking things up" : "",
+            ...(answer.cut ? { cut: true } : {}),
+            ...(looked ? { looked } : {}),
+          };
+        }
+        said = [
+          ...said,
+          {
+            role: "assistant",
+            content: answer.content,
+            tool_calls: answer.tool_calls,
+            ...(answer.opaque ? { opaque: answer.opaque } : {}),
+          },
+        ];
+        for (const call of answer.tool_calls) {
+          let found = "No more lookups for this answer. Answer with what you have.";
+          if (looked < look.max) {
+            looked++;
+            let args: unknown = {};
+            try {
+              args = JSON.parse(call.function.arguments || "{}");
+            } catch {
+              // Not readable: looked up with nothing asked, which each lookup answers plainly.
+            }
+            found = await look.run(call.function.name, args);
+          }
+          said.push({ role: "tool", tool_call_id: call.id, content: found });
+        }
+      }
     } catch (e) {
       await log({ input: 0, output: 0 }, "error");
       if (!(e instanceof ModelError)) throw e;
