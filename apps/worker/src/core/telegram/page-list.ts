@@ -20,7 +20,7 @@ export const LIST_STYLE = String.raw`
 /* A tap anywhere on a chip is a tap on the chip. */
 .chip > * { pointer-events: none; }
 .chip.sq { width: 44px; padding: 0; border-radius: 15px; }
-.chip.glow { background: var(--glow); color: #fff; }
+.chip.glow { background: var(--lit); color: var(--onlit); }
 .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
 .chip.main { background: var(--fg); color: var(--bg); }
 .chip.who i { font-style: normal; font-weight: 500; font-size: 12px; opacity: 0.6; }

@@ -6,7 +6,7 @@
 // view sums the others up. It moves between the group's pages, looks again by itself while
 // open, and says of every change whether it saved.
 // Words are only ever set as text (never as markup): what a page says is data.
-// It has a look of its own (decision "A page that looks made"): a lit poster for a top, a
+// It has a look of its own (decision "A page that looks made"): a poster in one deep colour for a top, a
 // dock to move between the views, cards on a warm ground; light or dark as Telegram says.
 // Both parts are raw strings: no backticks and no "${" inside them.
 
@@ -22,7 +22,7 @@ const STYLE = String.raw`
   --accent: #5b3df5; --on: #ffffff; --link: #5b3df5; --tint: #efeaff;
   --good: #0f9960; --goodsoft: #e0f5ec; --bad: #e5484d; --badsoft: #fde8e8; --warn: #a96500; --warnsoft: #fff1d6;
   --amber: #ffb224; --coral: #ff5d5d; --violet: #8b5cf6;
-  --glow: linear-gradient(120deg, #ffb224, #ff5d5d 52%, #8b5cf6);
+  --lit: #ffcf5c; --onlit: #2e1f00; --poster: #23164a;
   --shadow: 0 1px 2px rgba(27, 21, 36, 0.04), 0 8px 24px rgba(27, 21, 36, 0.06);
   --display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", system-ui, sans-serif;
   --body: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -59,14 +59,14 @@ h2 em { flex: 0 0 auto; font: 500 13px var(--body); color: var(--muted); font-va
 h3 { margin: 0 0 12px; font-family: var(--display); font-weight: 700; font-size: 22px; line-height: 1.12; letter-spacing: -0.02em; }
 ul { list-style: none; margin: 0; padding: 0; }
 
-/* The top: a poster of its own, lit from the corners, the same by day and by night. */
-.hero { position: relative; overflow: hidden; padding: calc(12px + var(--top)) 18px 18px; border-radius: 0 0 30px 30px; color: #fff; background: radial-gradient(120% 90% at 100% 0%, rgba(255, 93, 93, 0.85), transparent 58%), radial-gradient(90% 80% at 0% 10%, rgba(139, 92, 246, 0.9), transparent 62%), radial-gradient(80% 60% at 60% 110%, rgba(255, 178, 36, 0.55), transparent 60%), #1a1030; }
+/* The top: a poster of its own in one deep colour, the same by day and by night. */
+.hero { position: relative; overflow: hidden; padding: calc(12px + var(--top)) 18px 18px; border-radius: 0 0 30px 30px; color: #fff; background: var(--poster); }
 .hero .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 18px; }
 .crumb { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; min-width: 0; padding: 0 12px 0 5px; border-radius: 22px; background: rgba(255, 255, 255, 0.14); font-size: 13px; font-weight: 600; }
 .crumb > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #1a1030; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
+.crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
-.pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: #ffcf5c; color: #3a2600; }
+.pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
 .pill.calm { background: var(--tint); color: var(--accent); }
 .hero img { display: block; width: 100%; max-height: 180px; object-fit: cover; border-radius: 18px; margin: 0 0 16px; }
 .sub { margin-top: 8px; font-size: 16px; opacity: 0.85; }
@@ -97,10 +97,10 @@ ul { list-style: none; margin: 0; padding: 0; }
 .tabs { position: fixed; left: 50%; bottom: calc(14px + var(--bottom)); z-index: 6; transform: translateX(-50%); display: flex; gap: 2px; max-width: calc(100vw - 24px); padding: 6px; border-radius: 30px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); }
 .tab { position: relative; flex: 0 1 auto; min-width: 48px; height: 48px; padding: 0 14px; border-radius: 24px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; font-size: 14px; white-space: nowrap; opacity: 0.72; }
 .tab > span { display: none; overflow: hidden; text-overflow: ellipsis; }
-.tab[aria-selected="true"] { flex: 1 1 auto; min-width: 0; opacity: 1; background: var(--glow); color: #fff; }
+.tab[aria-selected="true"] { flex: 1 1 auto; min-width: 0; opacity: 1; background: var(--lit); color: var(--onlit); }
 .tab[aria-selected="true"] > span { display: block; }
 .tab b { position: absolute; top: 4px; right: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--coral); color: #fff; font: 600 11px/18px var(--body); text-align: center; font-variant-numeric: tabular-nums; }
-.tab[aria-selected="true"] b { position: static; background: rgba(255, 255, 255, 0.28); }
+.tab[aria-selected="true"] b { position: static; background: rgba(46, 31, 0, 0.16); color: var(--onlit); }
 .typing .tabs { display: none; }
 .pane { padding: 16px 14px 0; }
 
@@ -179,10 +179,10 @@ li:first-child > .pick { border-top: 0; }
 .oops { position: fixed; left: 16px; right: 16px; bottom: calc(86px + var(--bottom)); z-index: 30; padding: 12px 16px; border-radius: 18px; background: var(--fg); color: var(--bg); text-align: center; font-weight: 500; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); }
 
 .sk { border-radius: 24px; background: var(--card); margin: 0 14px 12px; position: relative; overflow: hidden; }
-.sk::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--line), transparent); animation: sk 1.2s infinite; }
+.sk { animation: sk 1.2s ease-in-out infinite alternate; }
 .sk.a { height: 300px; margin: 0 0 16px; border-radius: 0 0 30px 30px; } .sk.b { height: 110px; } .sk.c { height: 180px; }
-@keyframes sk { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-@media (prefers-reduced-motion: reduce) { .sk::after, .pulse { animation: none; } * { transition: none !important; } }
+@keyframes sk { from { opacity: 1; } to { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .sk, .pulse { animation: none; } * { transition: none !important; } }
 
 .veil { position: fixed; inset: 0; z-index: 20; background: rgba(13, 10, 19, 0.55); display: flex; align-items: flex-end; justify-content: center; }
 .sheet { width: 100%; max-width: 640px; max-height: 80vh; overflow-y: auto; background: var(--card); border-radius: 28px 28px 0 0; padding: 10px 18px calc(20px + var(--bottom)); }
@@ -203,7 +203,7 @@ const SCRIPT = String.raw`
     var dark = app && app.colorScheme ? app.colorScheme === "dark" : !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.className = dark ? "dark" : "";
     // Telegram's own bar above the page takes the colour of the page's top.
-    tg(function () { app.setHeaderColor("#1a1030"); });
+    tg(function () { app.setHeaderColor("#23164a"); });
     tg(function () { app.setBackgroundColor(dark ? "#0d0a13" : "#f5f2ec"); });
   }
   scheme();
