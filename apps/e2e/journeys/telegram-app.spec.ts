@@ -1,0 +1,384 @@
+// The app a Telegram group's page opens as (decision "A page that is an app"): tabs with a
+// first view that sums them up, the topic's polls as they stand, two countdowns, moving
+// between the group's pages, looking again by itself, a change tried again when the app
+// could not take it just then, and a list as a sheet to print.
+// Telegram's own script and the page's answers are stood in for here, with made-up data.
+import { expect, test, type Page, type Route } from "@playwright/test";
+import { expectNoSideways } from "./helpers";
+
+const HOUR = 3_600_000;
+const NOW = new Date("2030-01-10T10:00:00Z").getTime();
+const at = (ms: number) => new Date(NOW + ms).toISOString();
+
+/** Telegram's script: what the page asked of it is kept on the window to look at. */
+async function telegram(page: Page, scheme = "light") {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.__tg = { links: [], files: [], back: null, shown: false };
+        window.Telegram = { WebApp: {
+          initData: "test", initDataUnsafe: { user: { first_name: "Test", last_name: "Ada" } }, colorScheme: "${scheme}",
+          ready() {}, expand() {}, openLink(u) { __tg.links.push(u); }, openTelegramLink(u) { __tg.links.push(u); },
+          downloadFile(f) { __tg.files.push(f); },
+          BackButton: { show() { __tg.shown = true; }, hide() { __tg.shown = false; }, onClick(f) { __tg.back = f; } },
+        } };`,
+    }),
+  );
+}
+
+interface Tick {
+  text: string;
+  done: boolean;
+  by: string | null;
+  at: string | null;
+}
+const ticks = (done: Set<string>): Tick[] =>
+  [
+    "Test bread",
+    "Test milk",
+    "Test a-very-long-word-with-no-spaces-at-all-that-must-still-wrap-inside-its-row",
+  ].map((text) => ({
+    text,
+    done: done.has(text),
+    by: done.has(text) ? "Test Bela" : null,
+    at: done.has(text) ? at(-2 * HOUR) : null,
+  }));
+const poll = (id: string, question: string, mine: boolean) => ({
+  id,
+  question,
+  multiple: false,
+  options: [
+    { text: "Coming", people: mine ? ["Test Ada", "Test Bela"] : ["Test Bela"], mine },
+    { text: "Can't make it", people: ["Test Dia"], mine: false },
+  ],
+  answered: mine ? 3 : 2,
+  waiting: ["Test Esha"],
+  waiting_me: !mine,
+  link: `https://t.me/c/1/2/${id}`,
+});
+const big = (done: Set<string>) => ({
+  id: "P1",
+  title: "Test weekend at the hall",
+  group: "Test group",
+  others: [{ id: "P2", title: "Test picnic", at: at(240 * HOUR) }],
+  sections: [],
+  updated_at: at(0),
+  blocks: [
+    {
+      type: "header",
+      subtitle: "Bring a dish",
+      label: "Not confirmed",
+      at: at(99.5 * HOUR),
+      place: "Test Hall",
+    },
+    {
+      type: "events",
+      heading: "Coming up",
+      items: [
+        { title: "Test tidy-up", at: at(-30 * HOUR), minutes: 60 },
+        {
+          title: "Test set-up",
+          at: at(26.5 * HOUR),
+          minutes: 90,
+          place: "Test Room",
+          answer: { text: "Coming", n: 1, answered: 2 },
+        },
+        { title: "Test weekend", at: at(99.5 * HOUR) },
+      ],
+    },
+    { type: "lines", heading: "Plan", items: ["Doors at six"] },
+    {
+      type: "polls",
+      tab: "Who is coming",
+      polls: [poll("m2", "Coming to set up?", false), poll("m1", "Coming on the day?", true)],
+    },
+    { type: "checklist", key: "todo", heading: "To bring", tab: "To do", items: ticks(done) },
+    {
+      type: "list",
+      key: "order",
+      heading: "Order",
+      tab: "Order",
+      spare_heading: "Backup",
+      people: [{ name: "Test Bela", role: "host" }],
+      can_edit: true,
+      undo: null,
+      rows: [
+        { id: "a", title: "Test soup", tag: "10m" },
+        {
+          id: "b",
+          title: "Test mains",
+          parts: [
+            {
+              title: "Test rice",
+              tag: "20m",
+              links: [
+                { text: "Watch", url: "https://example.com/w" },
+                { text: "Listen", url: "https://example.com/l" },
+              ],
+            },
+            { title: "Test dal", tag: "30m" },
+          ],
+        },
+        { id: "c", title: "Test extra", tag: "5m", spare: true },
+      ],
+    },
+  ],
+});
+const small = () => ({
+  id: "P2",
+  title: "Test picnic",
+  group: "Test group",
+  others: [{ id: "P1", title: "Test weekend at the hall", at: at(99 * HOUR) }],
+  sections: [],
+  updated_at: at(0),
+  blocks: [
+    {
+      type: "checklist",
+      key: "todo",
+      heading: "For the picnic",
+      items: [{ text: "Test rug", done: false, by: null, at: null }],
+    },
+  ],
+});
+const asked = (route: Route) => route.request().postDataJSON() as Record<string, unknown>;
+
+test("a page with tabs: the first view sums the others up, with a countdown to the day and to the next thing", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  const done = new Set(["Test bread"]);
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: big(done) } }));
+  await page.goto("/api/telegram/app");
+
+  await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
+  await expect(page.getByText("Not confirmed")).toBeVisible();
+  // Two countdowns: the page's own moment, and the next of its dated things still to come.
+  const main = page.locator(".when").first();
+  await expect(main).toContainText("4");
+  await expect(main).toContainText("days");
+  await expect(main).toContainText("In 4 days, 3 h");
+  const next = page.locator(".when.next");
+  await expect(next).toContainText("Next");
+  await expect(next).toContainText("Test set-up");
+  await expect(next).toContainText("In 1 day, 2 h");
+  // The clock moves them along without the page being asked again.
+  await page.clock.fastForward(3 * HOUR + 60_000);
+  await expect(main.locator(".p")).toHaveText("In 4 days");
+  await expect(next).toContainText(/In 23 h 2\d min/);
+
+  // The tabs, each with what waits on this person; the first view's tiles open them.
+  const tab = (name: RegExp) => page.getByRole("tab", { name });
+  await expect(tab(/Overview/)).toHaveAttribute("aria-selected", "true");
+  await expect(tab(/Who is coming/)).toContainText("1");
+  await expect(tab(/To do/)).toContainText("2");
+  await expect(page.getByText("Doors at six")).toBeVisible();
+  await expect(page.getByText("Test bread")).toBeHidden();
+  await expect(page.locator(".line.past")).toContainText("Test tidy-up");
+  await expectNoSideways(page);
+  await page.locator(".tile", { hasText: "To do" }).click();
+  await expect(tab(/To do/)).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("2 of 3 to go")).toBeVisible();
+  await expect(page.getByText("Test Bela · 5 h ago")).toBeVisible();
+  await expect(page.getByText("Doors at six")).toBeHidden();
+  // A long word with no spaces stays inside the screen.
+  await expectNoSideways(page);
+
+  // The polls of the topic as they stand; answering is done in the chat, where the poll is.
+  await tab(/Who is coming/).click();
+  const first = page.locator(".card", { hasText: "Coming to set up?" });
+  await expect(first).toContainText("2 of 4 answered");
+  await expect(first).toContainText("Not answered yet: you, Test Esha");
+  const second = page.locator(".card", { hasText: "Coming on the day?" });
+  await expect(second.locator(".person.me")).toHaveText(/You/);
+  await expect(second.locator(".person")).toHaveCount(3);
+  await first.getByRole("button", { name: "Answer in the chat" }).click();
+  expect(await page.evaluate(() => (window as unknown as { __tg: { links: string[] } }).__tg.links)).toEqual([
+    "https://t.me/c/1/2/m2",
+  ]);
+  await expect(second.getByRole("button", { name: "Change my answer in the chat" })).toBeVisible();
+  await expectNoSideways(page);
+
+  // The list: who it is for, the spare rows under their own name and letter, links on a part.
+  await tab(/Order/).click();
+  await expect(page.locator(".member")).toHaveText("Test Belahost");
+  await expect(page.locator(".head")).toContainText("Backup");
+  await expect(page.locator(".row.sp .num")).toHaveText("B1");
+  await expect(page.getByRole("button", { name: "Listen" })).toBeVisible();
+  // In the compact view a row made of parts shows their tags on its one line.
+  await expect(page.locator(".tags")).toBeHidden();
+  await page.getByRole("button", { name: "Compact" }).click();
+  await expect(page.locator(".tags")).toHaveText("20m · 30m");
+  await page.getByRole("button", { name: "Compact" }).click();
+  await expectNoSideways(page);
+
+  // The tab stays picked when the page is drawn again from a fresh answer.
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(tab(/Order/)).toHaveAttribute("aria-selected", "true");
+  expect(errors).toEqual([]);
+});
+
+test("a page with no tabs is one view, and follows Telegram's dark colours", async ({ page }) => {
+  await telegram(page, "dark");
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: small() } }));
+  await page.goto("/api/telegram/app");
+  await expect(page.getByRole("button", { name: /Test rug/ })).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(page.locator(".tile")).toHaveCount(0);
+  await expect(page.locator("html")).toHaveClass("dark");
+  await expectNoSideways(page);
+});
+
+test("a tick the app could not take just then is tried again by itself, and says Saved", async ({ page }) => {
+  await telegram(page);
+  const done = new Set<string>();
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: big(done) } }));
+  let tries = 0;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    // Telegram could not be asked who is in the group: the app's answer for that is 503.
+    if (++tries === 1)
+      return route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Try again." } } });
+    const { item, on } = asked(route) as { item: string; on: boolean };
+    if (on) done.add(item);
+    else done.delete(item);
+    await route.fulfill({ json: { page: big(done) } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.getByRole("tab", { name: /To do/ }).click();
+  const bread = page.getByRole("button", { name: /Test bread/ });
+  await bread.click();
+  await expect(bread).toContainText("Saving");
+  await expect(bread).toContainText("Saved");
+  await expect(bread).toHaveAttribute("aria-pressed", "true");
+  expect(tries).toBe(2);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  // The word goes after a moment; the tick stays, and so does the tab.
+  await expect(bread).not.toContainText("Saved");
+  await expect(bread).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("tab", { name: /To do/ })).toHaveAttribute("aria-selected", "true");
+});
+
+test("moving to another of the group's pages: not while a tick is still saving, and nothing of one page lands on the other", async ({
+  page,
+}) => {
+  await telegram(page);
+  const done = new Set<string>();
+  const pages: unknown[] = [];
+  await page.route("**/api/telegram/app/page", (route) => {
+    const { page: id } = asked(route);
+    pages.push(id ?? null);
+    return route.fulfill({ json: { page: id === "P2" ? small() : big(done) } });
+  });
+  const marks: Record<string, unknown>[] = [];
+  let release: (() => Promise<void>) | null = null;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    const body = asked(route);
+    marks.push(body);
+    if (body.page === "P2") return route.fulfill({ json: { page: small() } });
+    await new Promise<void>((go) => {
+      release = async () => {
+        done.add(body.item as string);
+        await route.fulfill({ json: { page: big(done) } });
+        go();
+      };
+    });
+  });
+  await page.goto("/api/telegram/app");
+  await page.getByRole("tab", { name: /To do/ }).click();
+  await page.getByRole("button", { name: /Test bread/ }).click();
+  await expect.poll(() => release !== null).toBe(true);
+
+  // The tick is still on its way: the move waits, and says so.
+  const picker = page.getByRole("button", { name: /Test group · 2 pages/ });
+  await picker.click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("Open now")).toBeVisible();
+  await sheet.getByRole("button", { name: /Test picnic/ }).click();
+  await expect(page.getByRole("status")).toContainText("Still saving");
+  await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
+  await release!();
+  await expect(page.getByRole("button", { name: /Test bread/ })).toHaveAttribute("aria-pressed", "true");
+
+  // Saved: the move goes through, and Telegram's back button is offered to come back.
+  await picker.click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Test picnic/ })
+    .click();
+  await expect(page.getByRole("heading", { name: "Test picnic" })).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  expect(pages.at(-1)).toBe("P2");
+  expect(await page.evaluate(() => (window as unknown as { __tg: { shown: boolean } }).__tg.shown)).toBe(
+    true,
+  );
+  // A tick here names this page; a look in the background asks for this page too.
+  await page.getByRole("button", { name: /Test rug/ }).click();
+  await expect.poll(() => marks.at(-1)?.page).toBe("P2");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => pages.filter((p) => p === "P2").length).toBeGreaterThan(1);
+  await expect(page.getByRole("heading", { name: "Test picnic" })).toBeVisible();
+  // Back, by Telegram's button: the first page again, with its tab as it was left.
+  await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
+  await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /To do/ })).toHaveAttribute("aria-selected", "true");
+  expect(pages.at(-1)).toBeNull();
+});
+
+test("the page looks again by itself; when that fails it keeps what it has and says so", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  const done = new Set<string>();
+  let fail = false;
+  let asks = 0;
+  await page.route("**/api/telegram/app/page", (route) => {
+    asks++;
+    return fail ? route.abort() : route.fulfill({ json: { page: big(done) } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.getByRole("tab", { name: /To do/ }).click();
+  await expect(page.getByText("3 of 3 to go")).toBeVisible();
+  await expect(page.getByText("Up to date")).toBeVisible();
+  // Someone else ticks a thing: within half a minute it shows here, untouched.
+  done.add("Test milk");
+  const before = asks;
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText("2 of 3 to go")).toBeVisible();
+  expect(asks).toBe(before + 1);
+  // No connection for the next look: the page stays, and says it could not look.
+  fail = true;
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText("Couldn't look for changes")).toBeVisible();
+  await expect(page.getByText("2 of 3 to go")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  // Back on it: up to date again.
+  fail = false;
+  done.add("Test bread");
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText("1 of 3 to go")).toBeVisible();
+  await expect(page.getByText("Up to date")).toBeVisible();
+});
+
+test("a list goes out as a sheet to print through a link the app makes", async ({ page }) => {
+  await telegram(page);
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: big(new Set()) } }));
+  let wanted: Record<string, unknown> | null = null;
+  let ok = false;
+  await page.route("**/api/telegram/app/pdf", (route) => {
+    wanted = asked(route);
+    return ok
+      ? route.fulfill({ json: { url: "https://example.com/file/x", name: "Test weekend.pdf" } })
+      : route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Try again." } } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.getByRole("tab", { name: /Order/ }).click();
+  await page.getByRole("button", { name: "PDF" }).click();
+  await expect(page.getByRole("status")).toContainText("Couldn't make the PDF");
+  ok = true;
+  await page.getByRole("button", { name: "PDF" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __tg: { files: unknown[] } }).__tg.files))
+    .toEqual([{ url: "https://example.com/file/x", file_name: "Test weekend.pdf" }]);
+  expect(wanted).toMatchObject({ block: "order", init_data: "test" });
+});

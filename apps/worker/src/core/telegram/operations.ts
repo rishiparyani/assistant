@@ -34,7 +34,7 @@ import {
   setTelegramReplies,
   telegramReplies,
 } from "./service.ts";
-import { ListBlockSchema } from "./pages.ts";
+import { ListBlockSchema, TabName } from "./pages.ts";
 import { knownTimezone } from "./forms.ts";
 
 const Id = z.string().trim().min(1).max(40);
@@ -59,6 +59,7 @@ const Https = z
   .max(500)
   .regex(/^https:\/\/[^\s]+$/, "Must be an https:// address");
 /** The blocks a page is made of: each a kind the page knows how to draw (pages.ts). */
+const Tab = { tab: TabName.optional() };
 const Blocks = z
   .array(
     z.discriminatedUnion("type", [
@@ -66,6 +67,7 @@ const Blocks = z
         type: z.literal("lines"),
         heading: Heading.optional(),
         items: z.array(Line).min(1).max(60),
+        ...Tab,
       }),
       z.object({
         type: z.literal("header"),
@@ -73,27 +75,48 @@ const Blocks = z
         at: z.string().trim().max(40).optional(),
         place: Line.optional(),
         image_url: Https.optional(),
+        label: z.string().trim().min(1).max(24).optional(),
       }),
-      z.object({ type: z.literal("button"), text: z.string().trim().min(1).max(40), url: Https }),
+      z.object({ type: z.literal("button"), text: z.string().trim().min(1).max(40), url: Https, ...Tab }),
       z.object({
         type: z.literal("choices"),
         id: z.string().trim().min(1).max(40).optional(),
         heading: Heading,
         options: z.array(z.string().trim().min(1).max(100)).min(2).max(12),
         multiple: z.boolean().optional(),
+        ...Tab,
       }),
       z.object({
         type: z.literal("checklist"),
         id: z.string().trim().min(1).max(40).optional(),
         heading: Heading,
         items: z.array(z.string().trim().min(1).max(100)).min(1).max(40),
+        ...Tab,
+      }),
+      z.object({ type: z.literal("polls"), heading: Heading.optional(), ...Tab }),
+      z.object({
+        type: z.literal("events"),
+        heading: Heading,
+        items: z
+          .array(
+            z.object({
+              title: Line.min(1),
+              at: z.string().trim().min(1).max(40),
+              minutes: z.number().int().min(1).max(6000).optional(),
+              place: Line.optional(),
+              poll: z.string().trim().min(1).max(40).optional(),
+            }),
+          )
+          .min(1)
+          .max(30),
+        ...Tab,
       }),
       ListBlockSchema,
     ]),
   )
   .max(30);
 const BLOCKS_HELP =
-  'The page is a title and `blocks`, drawn in order, each one of: {type:"header", subtitle, at, place, image_url} (the top of the page; `at` is a date and time with its offset like 2030-01-31T19:00:00+05:30 and is shown with a countdown; `image_url` an https picture); {type:"lines", heading, items} (plain lines, for example "Starts: 7 pm"); {type:"choices", heading, options, multiple} (people in the group tap the option that is theirs, one each, or several with `multiple`, for example who can come, or which of some dates suit; it shows who picked what); {type:"checklist", heading, items} (things to tick off; anyone in the group ticks, and it shows who did); {type:"button", text, url} (opens an https link, for example a map); {type:"list", heading, people, rows} (a numbered list in a set order, with a large full-screen view and a compact one: each row is {id, title, sub, tag, tag_mark, people:[{role, name}], note, links:[{text, url}], parts:[{title, sub, tag, note, url}], spare}, where `id` is a short name of your own that stays the same when the row changes, `tag` is a few characters shown in a box at the right and `tag_mark` a word beside it, `parts` are the things a row is made of when several run together, a `spare` row sits in its own group at the end, and a row {id, divider} is a pause between rows; `people` on the block ([{name, role, every}]) are the people it is for, shown as chips that filter the rows to theirs). Everyone who is in the group may change a list from the page, except the guests set with telegram_guests_set.';
+  'The page is a title and `blocks`, drawn in order, each one of: {type:"header", subtitle, at, place, image_url, label} (the top of the page; `at` is a date and time with its offset like 2030-01-31T19:00:00+05:30 and is shown with a countdown; `image_url` an https picture; `label` a word or two shown as a small badge, for example "Not confirmed"); {type:"polls", heading} (the polls posted through here in the topic the page is in, each with who voted for what and who has not answered, always as they now stand: use it instead of asking the same thing again on the page); {type:"events", heading, items} (things with a moment of their own, shown in order of time with a countdown to the next: each item is {title, at, minutes, place, poll}, where `minutes` is how long it runs and `poll` the id of a poll\'s message, to show how many answered); {type:"lines", heading, items} (plain lines, for example "Starts: 7 pm"); {type:"choices", heading, options, multiple} (people in the group tap the option that is theirs, one each, or several with `multiple`, for example who can come, or which of some dates suit; it shows who picked what); {type:"checklist", heading, items} (things to tick off; anyone in the group ticks, and it shows who did); {type:"button", text, url} (opens an https link, for example a map); {type:"list", heading, people, rows} (a numbered list in a set order, with a large full-screen view and a compact one: each row is {id, title, sub, tag, tag_mark, people:[{role, name}], note, links:[{text, url}], parts:[{title, sub, tag, note, url, links}], spare}, where `id` is a short name of your own that stays the same when the row changes, `tag` is a few characters shown in a box at the right and `tag_mark` a word beside it, `parts` are the things a row is made of when several run together (a part may have `links` like a row), a `spare` row sits in its own group at the end (named by the block\'s `spare_heading`), and a row {id, divider} is a pause between rows; `people` on the block ([{name, role, every}]) are the people it is for, shown as chips that filter the rows to theirs). Every block but the header may name a `tab` (a word or two; at most five on a page): blocks with the same tab are shown together under it and the page gets a bar to move between them; blocks without one are its first view. Never put fees, payments or any amount of money on a page: everyone in the group reads it. Everyone who is in the group may change a list from the page, except the guests set with telegram_guests_set.';
 
 /** A button under a message: a link when it has a `url`, otherwise a choice people tap. */
 const Button = z.object({

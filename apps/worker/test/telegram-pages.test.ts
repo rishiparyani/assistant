@@ -9,11 +9,14 @@ import {
   fakeLastMessageId,
   fakeMembers,
   fakePins,
+  fileToken,
   initDataHash,
+  readFileToken,
   fakeNext,
   fakeSent,
 } from "../src/core/telegram/client.ts";
 import { ListRowSchema } from "../src/core/telegram/pages.ts";
+import { listPdf } from "../src/core/telegram/page-pdf.ts";
 import {
   ANU,
   BIJU,
@@ -21,6 +24,7 @@ import {
   forum,
   hook,
   link,
+  newChat,
   said,
   topicNotice,
   topicsOf,
@@ -289,8 +293,8 @@ describe("Telegram groups: pages", () => {
     // A tick is the group's: one person ticks, another may take it back.
     const ticked = await json<Seen>(await mark(await anu(), "To bring", "Plates", true));
     expect(ticked.page.blocks[3]!.items).toEqual([
-      { text: "Plates", done: true, by: "Test Anu" },
-      { text: "Lemonade", done: false, by: null },
+      { text: "Plates", done: true, by: "Test Anu", at: expect.any(String) },
+      { text: "Lemonade", done: false, by: null, at: null },
     ]);
     await mark(await biju(), "To bring", "Lemonade", true);
     const undone = await json<Seen>(await mark(await biju(), "To bring", "Plates", false));
@@ -779,6 +783,311 @@ describe("Telegram groups: pages", () => {
       (await postPage(me.cookie, group.id, "tele-page-off-4", { sections: [{ items: [] }] })).status,
     ).toBe(400);
     expect(fakeSent).toHaveLength(sent);
+  });
+
+  type PollOnPage = {
+    id: string;
+    question: string;
+    options: { text: string; people: string[]; mine: boolean }[];
+    answered: number;
+    waiting: string[];
+    waiting_me: boolean;
+    link: string | null;
+  };
+  type Live = {
+    page: {
+      id: string;
+      title: string;
+      others: { id: string; title: string; at: string | null }[];
+      blocks: {
+        type: string;
+        tab?: string;
+        polls?: PollOnPage[];
+        items?: { title: string; poll?: string; answer?: { text: string; n: number; answered: number } }[];
+      }[];
+    };
+  };
+
+  it("shows the polls of the page's topic as they stand, who has not answered, and how many answered a dated thing", async () => {
+    const me = await signUp("Test Tele Page Polls");
+    const { chat, group } = await link(me, forum("Test Polls Building"));
+    await hook(topicNotice(chat, 60, 60, { forum_topic_created: { name: "Meeting" } }));
+    await hook(topicNotice(chat, 61, 61, { forum_topic_created: { name: "Garden" } }));
+    const topics = await topicsOf(me.cookie, group.id);
+    const meeting = topics.find((t) => t.name === "Meeting")!;
+    const garden = topics.find((t) => t.name === "Garden")!;
+    // Two people have written in the group; a third only ever votes.
+    const CHITRA = { id: 603, first_name: "Test Chitra" };
+    await hook(said(chat, 70, "Hello", { from: ANU, message_thread_id: 60, is_topic_message: true }));
+    await hook(said(chat, 71, "Hi", { from: BIJU }));
+    const poll = async (key: string, question: string, topic_id: string) => {
+      const made = await call(`/api/telegram/groups/${group.id}/polls`, {
+        cookie: me.cookie,
+        body: { question, options: ["Coming", "Can't make it"], topic_id },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      return {
+        id: (await json<{ message: { id: string } }>(made)).message.id,
+        tg: fakeLastMessageId(),
+        pollId: `fake-poll-${fakeLastMessageId()}`,
+      };
+    };
+    const first = await poll("tele-pp-1", "Coming on Saturday?", meeting.id);
+    const second = await poll("tele-pp-2", "Coming to the practice?", meeting.id);
+    const elsewhere = await poll("tele-pp-3", "Water the plants?", garden.id);
+    const vote = (pollId: string, who: { id: number; first_name: string }, option_ids: number[]) =>
+      hook({ poll_answer: { poll_id: pollId, user: who, option_ids } });
+    await vote(first.pollId, ANU, [0]);
+    await vote(first.pollId, CHITRA, [1]);
+    await vote(elsewhere.pollId, BIJU, [0]);
+
+    const made = await postPage(me.cookie, group.id, "tele-pp-page", {
+      sections: undefined,
+      topic_id: meeting.id,
+      blocks: [
+        { type: "header", at: "2030-01-31T19:00:00+05:30", label: "Not confirmed" },
+        {
+          type: "events",
+          heading: "Coming up",
+          items: [
+            { title: "The day itself", at: "2030-01-31T19:00:00+05:30", poll: first.id },
+            {
+              title: "Practice",
+              at: "2030-01-29T18:00:00+05:30",
+              minutes: 90,
+              place: "Test Room",
+              poll: second.id,
+            },
+            { title: "Nothing asked", at: "2030-01-30T18:00:00+05:30", poll: "01ARZ3NDEKTSV4RRFFQ69G5FAV" },
+          ],
+        },
+        { type: "polls", tab: "Who is coming" },
+        { type: "checklist", heading: "To bring", items: ["Plates"], tab: "To do" },
+      ],
+    });
+    expect(made.status).toBe(201);
+    const { page } = await json<{ page: Page }>(made);
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const seenBy = async (who: { id: number; first_name: string }) =>
+      (await json<Live>(await open(await initData(who.id, param, { name: who.first_name })))).page;
+
+    const anu = await seenBy(ANU);
+    expect(anu.blocks.map((b) => [b.type, b.tab])).toEqual([
+      ["header", undefined],
+      ["events", undefined],
+      ["polls", "Who is coming"],
+      ["checklist", "To do"],
+    ]);
+    // Only the polls of the page's own topic, newest first.
+    const polls = anu.blocks[2]!.polls!;
+    expect(polls.map((p) => p.question)).toEqual(["Coming to the practice?", "Coming on Saturday?"]);
+    expect(polls[1]).toEqual({
+      id: first.id,
+      question: "Coming on Saturday?",
+      multiple: false,
+      options: [
+        { text: "Coming", people: ["Test Anu"], mine: true },
+        { text: "Can't make it", people: ["Test Chitra"], mine: false },
+      ],
+      answered: 2,
+      // Biju wrote in the group and has not answered. Telegram's own ids stay inside.
+      waiting: ["Test Biju"],
+      waiting_me: false,
+      link: `https://t.me/c/${String(chat.id).slice(4)}/60/${first.tg}`,
+    });
+    // Someone who only voted (in another of these polls) is known to be waited for too.
+    expect(polls[0]).toMatchObject({ answered: 0, waiting_me: true });
+    expect(polls[0]!.waiting.sort()).toEqual(["Test Biju", "Test Chitra"]);
+    expect(JSON.stringify(anu)).not.toContain("fake-poll");
+    // The dated things in order of time, each with how many answered its poll; the poll's id is not handed on.
+    expect(anu.blocks[1]!.items).toEqual([
+      {
+        title: "Practice",
+        at: "2030-01-29T18:00:00+05:30",
+        minutes: 90,
+        place: "Test Room",
+        answer: { text: "Coming", n: 0, answered: 0 },
+      },
+      { title: "Nothing asked", at: "2030-01-30T18:00:00+05:30" },
+      {
+        title: "The day itself",
+        at: "2030-01-31T19:00:00+05:30",
+        answer: { text: "Coming", n: 1, answered: 2 },
+      },
+    ]);
+
+    // Each person sees their own answer as theirs, and a vote taken back is no answer.
+    const biju = await seenBy(BIJU);
+    expect(biju.blocks[2]!.polls![1]).toMatchObject({ waiting_me: true, waiting: [] });
+    expect(biju.blocks[2]!.polls![1]!.options.map((o) => o.mine)).toEqual([false, false]);
+    await vote(first.pollId, ANU, []);
+    await vote(first.pollId, BIJU, [0]);
+    const later = (await seenBy(ANU)).blocks[2]!.polls![1]!;
+    expect(later).toMatchObject({ answered: 2, waiting_me: true, waiting: [] });
+    expect(later.options[0]).toEqual({ text: "Coming", people: ["Test Biju"], mine: false });
+
+    // The person who linked the group reads the same through their own tools.
+    const read = await json<Live>(
+      await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie }),
+    );
+    expect(read.page.blocks[2]!.polls!.map((p) => p.answered)).toEqual([0, 2]);
+
+    // A page takes one polls block, five tabs, and dated things with a real moment.
+    const refused = async (key: string, blocks: unknown[]) =>
+      (await postPage(me.cookie, group.id, key, { sections: undefined, blocks })).status;
+    expect(await refused("tele-pp-bad-1", [{ type: "polls" }, { type: "polls", tab: "Again" }])).toBe(400);
+    expect(
+      await refused(
+        "tele-pp-bad-2",
+        ["A", "B", "C", "D", "E", "F"].map((tab) => ({ type: "lines", items: ["Test"], tab })),
+      ),
+    ).toBe(400);
+    expect(
+      await refused("tele-pp-bad-3", [
+        { type: "events", heading: "Soon", items: [{ title: "Test", at: "soon" }] },
+      ]),
+    ).toBe(400);
+  });
+
+  it("moves between the pages of one group, and never to another group's", async () => {
+    const me = await signUp("Test Tele Page Moves");
+    const { chat, group } = await link(me, newChat("Test Moves Flat"));
+    const other = await link(me, newChat("Test Other Flat"));
+    const post = async (groupId: string, key: string, title: string, at?: string) =>
+      (
+        await json<{ page: Page }>(
+          await postPage(me.cookie, groupId, key, {
+            title,
+            sections: undefined,
+            blocks: [
+              ...(at ? [{ type: "header", at }] : []),
+              { type: "checklist", heading: "To bring", items: ["Plates"] },
+            ],
+          }),
+        )
+      ).page;
+    const one = await post(group.id, "tele-moves-1", "Test first", "2030-01-31T19:00:00+05:30");
+    const two = await post(group.id, "tele-moves-2", "Test second");
+    const theirs = await post(other.group.id, "tele-moves-3", "Test elsewhere");
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${other.chat.id}:${ANU.id}`);
+    const init = () => initData(ANU.id, paramOf(one.link), { name: "Test Anu" });
+    const at = async (page?: unknown) => call(`${APP}/page`, { body: { init_data: await init(), page } });
+
+    const first = await json<Live>(await at());
+    expect(first.page).toMatchObject({ id: one.id, title: "Test first" });
+    expect(first.page.others).toEqual([{ id: two.id, title: "Test second", at: null }]);
+    const second = await json<Live>(await at(two.id));
+    expect(second.page).toMatchObject({ id: two.id, title: "Test second" });
+    expect(second.page.others).toEqual([
+      { id: one.id, title: "Test first", at: "2030-01-31T19:00:00+05:30" },
+    ]);
+    // A page of another group they are in, too: the link they opened is for this group only.
+    expect((await at(theirs.id)).status).toBe(404);
+    expect((await at("../" + two.id)).status).toBe(404);
+    expect((await at(7)).status).toBe(404);
+
+    // A tick made on the page moved to lands there, not on the page the link names.
+    const ticked = await call(`${APP}/mark`, {
+      body: { init_data: await init(), page: two.id, block: "To bring", item: "Plates", on: true, seq: 5 },
+    });
+    expect(ticked.status).toBe(200);
+    const done = async (page?: string) =>
+      (await json<Seen>(await at(page))).page.blocks.find((b) => b.type === "checklist")!.items![0]!.done;
+    expect(await done(two.id)).toBe(true);
+    expect(await done()).toBe(false);
+    // A page taken down is no longer among the others, nor opened by its id.
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${two.id}`, {
+          method: "DELETE",
+          cookie: me.cookie,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await json<Live>(await at())).page.others).toEqual([]);
+    expect((await at(two.id)).status).toBe(404);
+  });
+
+  it("makes a list into a sheet to print, through a link that works for a few minutes and only for someone in the group", async () => {
+    const me = await signUp("Test Tele Page Sheet");
+    const { chat, group } = await link(me);
+    const rows = [
+      { id: "a", title: "Test soup (with café ♭ notes)", tag: "10m" },
+      { id: "p", divider: "Pause" },
+      {
+        id: "b",
+        title: "Test mains",
+        parts: [
+          { title: "Test rice", tag: "20m" },
+          { title: "Test dal", tag: "30m" },
+        ],
+      },
+      { id: "c", title: "Test extra", tag: "5m", spare: true },
+    ];
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-sheet-1", {
+        title: "Test dinner",
+        sections: undefined,
+        blocks: [{ type: "list", heading: "Order", spare_heading: "Backup", rows }],
+      }),
+    );
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const init = () => initData(ANU.id, paramOf(page.link), { name: "Test Anu" });
+    const ask = async (block: unknown) => call(`${APP}/pdf`, { body: { init_data: await init(), block } });
+    expect((await ask("No such list")).status).toBe(404);
+    expect((await call(`${APP}/pdf`, { body: { init_data: "nonsense", block: "Order" } })).status).toBe(404);
+    const made = await ask("Order");
+    expect(made.status).toBe(200);
+    const { url, name } = await json<{ url: string; name: string }>(made);
+    expect(name).toBe("Test dinner.pdf");
+    const path = new URL(url).pathname;
+    expect(path.startsWith(`${APP}/file/`)).toBe(true);
+
+    const file = await call(path);
+    expect(file.status).toBe(200);
+    expect(file.headers.get("content-type")).toBe("application/pdf");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const text = String.fromCharCode(...bytes);
+    expect(text.startsWith("%PDF-1.4")).toBe(true);
+    expect(text).toContain("(Test dinner)");
+    // Signs the sheet's faces lack are written plainly; brackets are kept as text.
+    expect(text).toContain("(Test soup \\(with caf\xe9 b notes\\))");
+    expect(text).toContain("(BACKUP)");
+    expect(text).toContain("(B1)");
+    // The table of where each part of the file starts points at those parts.
+    const xref = Number(/startxref\n(\d+)\n%%EOF/.exec(text)![1]);
+    expect(text.slice(xref, xref + 4)).toBe("xref");
+    const offsets = [...text.slice(xref).matchAll(/^(\d{10}) 00000 n /gm)].map((m) => Number(m[1]));
+    expect(offsets.length).toBeGreaterThan(6);
+    offsets.forEach((o, i) => expect(text.slice(o, o + `${i + 1} 0 obj`.length)).toBe(`${i + 1} 0 obj`));
+
+    // A link changed by hand, one past its time, and one used after its person left the group: all the same "no".
+    expect((await call(path.slice(0, -1) + (path.endsWith("0") ? "1" : "0"))).status).toBe(404);
+    expect((await call(`${APP}/file/nonsense`)).status).toBe(404);
+    const token = (await fileToken(
+      { TELEGRAM_FAKE: "1" },
+      { key: "1", page: "p", block: "b", who: "9" },
+      1_000_000,
+    ))!;
+    expect(await readFileToken({ TELEGRAM_FAKE: "1" }, token, 1_000_000 + 299_000)).toEqual({
+      key: "1",
+      page: "p",
+      block: "b",
+      who: "9",
+    });
+    expect(await readFileToken({ TELEGRAM_FAKE: "1" }, token, 1_000_000 + 301_000)).toBeNull();
+    fakeMembers.delete(`${chat.id}:${ANU.id}`);
+    expect((await call(path)).status).toBe(404);
+
+    // Many rows go over several sheets rather than off the page.
+    const long = listPdf("Test long", "", {
+      rows: Array.from({ length: 150 }, (_, i) => ({ id: `r${i}`, title: `Test row ${i}` })),
+    });
+    expect(String.fromCharCode(...long.slice(0, 2000))).toMatch(/\/Count [2-9]/);
   });
 
   it("serves the page's document with nothing in it and a policy that runs only its own script", async () => {

@@ -91,6 +91,8 @@ import {
   type ListRow,
   type MarkRow,
   type PageBody,
+  type PageLive,
+  type PollSeen,
 } from "./pages.ts";
 
 const MIGRATIONS: Migrations = [
@@ -598,8 +600,11 @@ export type { PageBody } from "./pages.ts";
 
 /** A page as it is shown: its words, and its blocks with what people marked on them. */
 export interface PageSeen {
+  id: string;
   title: string;
   group: string;
+  /** The group's other pages that are up (newest first), to move between them: the moment each counts down to, if any. */
+  others: { id: string; title: string; at: string | null }[];
   sections: PageBody["sections"];
   blocks: BlockView[];
   updated_at: string;
@@ -2983,8 +2988,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
           .exec<{
             title: string;
             body: string;
+            topic: number | null;
             updated_at: string;
-          }>(`select title, body, updated_at from pages where id = ? and deleted_at is null`, pageId)
+          }>(`select title, body, topic, updated_at from pages where id = ? and deleted_at is null`, pageId)
           .toArray()[0] ?? null)
       : null;
   }
@@ -3001,7 +3007,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private pageMarks(pageId: string): MarkRow[] {
     return this.sql
       .exec<MarkRow>(
-        `select block, item, who, name, "on" from page_marks where page_id = ? order by at, who`,
+        `select block, item, who, name, "on", at from page_marks where page_id = ? order by at, who`,
         pageId,
       )
       .toArray();
@@ -3011,11 +3017,36 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const page = this.pageRow(pageId);
     if (!page) return null;
     const body = JSON.parse(page.body) as PageBody;
+    const blocks = body.blocks ?? [];
     return {
+      id: pageId,
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
+      others: this.sql
+        .exec<{
+          id: string;
+          title: string;
+          body: string;
+        }>(
+          `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit 30`,
+          pageId,
+        )
+        .toArray()
+        .map((r) => {
+          const head = ((JSON.parse(r.body) as PageBody).blocks ?? []).find((b) => b.type === "header");
+          return { id: r.id, title: r.title, at: (head?.type === "header" && head.at) || null };
+        }),
       sections: body.sections,
-      blocks: blocksView(body.blocks ?? [], this.pageMarks(pageId), viewer, this.listRights(pageId, viewer)),
+      blocks: blocksView(
+        blocks,
+        this.pageMarks(pageId),
+        viewer,
+        this.listRights(pageId, viewer),
+        // Read only when the page shows them.
+        blocks.some((b) => b.type === "polls" || (b.type === "events" && b.items.some((i) => i.poll)))
+          ? this.pageLive(page.topic, viewer)
+          : undefined,
+      ),
       updated_at: page.updated_at,
       ...(viewer === null
         ? {}
@@ -3027,6 +3058,98 @@ export class TelegramGroupObject extends DurableObject<Env> {
                 }>(`select max(seq) as seq from page_mark_seen where page_id = ? and who = ?`, pageId, viewer)
                 .one().seq ?? 0,
           }),
+    };
+  }
+
+  /**
+   * The polls a page shows: those posted through here in the page's topic (newest first, at
+   * most twelve), and any one by its message's id. Each as it stands now, with the people
+   * known here who have not answered: whoever wrote in the group or voted in one of its polls
+   * (no list of members is kept, and Telegram gives a bot none).
+   */
+  private pageLive(topic: number | null, viewer: string | null): PageLive {
+    const known = new Map<string, string>();
+    for (const w of this.sql
+      .exec<{ from_id: string; from_name: string }>(
+        `select from_id, from_name, max(tg_id) as last from messages
+         where from_id is not null and by_user_id is null group by from_id order by last desc limit 60`,
+      )
+      .toArray())
+      known.set(w.from_id, w.from_name);
+    const chatId = getMeta(this.sql, "chat_id") ?? "";
+    type Row = { id: string; tg_id: number; text: string; topic: number | null };
+    const read = (r: Row) => {
+      const poll = this.sql
+        .exec<{
+          poll_id: string;
+          options: string;
+          multiple: number;
+        }>(`select poll_id, options, multiple from polls where tg_id = ?`, r.tg_id)
+        .toArray()[0];
+      if (!poll) return null;
+      const options = (JSON.parse(poll.options) as string[]).map((text) => ({
+        text,
+        people: [] as string[],
+        mine: false,
+      }));
+      const voted = new Set<string>();
+      for (const v of this.sql
+        .exec<{
+          from_id: string;
+          from_name: string;
+          options: string;
+        }>(
+          `select from_id, from_name, options from poll_votes where poll_id = ? order by at, from_id`,
+          poll.poll_id,
+        )
+        .toArray()) {
+        // Someone who voted is someone in the group, whether or not they ever wrote there.
+        if (!known.has(v.from_id)) known.set(v.from_id, v.from_name);
+        const picked = (JSON.parse(v.options) as number[]).filter((i) => options[i]);
+        if (!picked.length) continue;
+        voted.add(v.from_id);
+        for (const i of picked) {
+          options[i]!.people.push(v.from_name);
+          if (v.from_id === viewer) options[i]!.mine = true;
+        }
+      }
+      return { r, multiple: poll.multiple === 1, options, voted };
+    };
+    const seen = (p: NonNullable<ReturnType<typeof read>>): PollSeen => ({
+      id: p.r.id,
+      question: p.r.text,
+      multiple: p.multiple,
+      options: p.options,
+      answered: p.voted.size,
+      waiting: [...known]
+        .filter(([who]) => !p.voted.has(who) && who !== viewer)
+        .map(([, name]) => name)
+        .slice(0, 30),
+      waiting_me: viewer !== null && !p.voted.has(viewer),
+      // Telegram has links to messages only for the larger kind of group ("-100…").
+      link: chatId.startsWith("-100")
+        ? `https://t.me/c/${chatId.slice(4)}/${p.r.topic === null ? "" : `${p.r.topic}/`}${p.r.tg_id}`
+        : null,
+    });
+    // All of the topic's polls are read before any is shown, so everyone who voted in one is known for the others.
+    const polls = this.sql
+      .exec<Row>(
+        `select m.id, m.tg_id, m.text, m.topic from messages m join polls p on p.tg_id = m.tg_id
+         where m.topic is ?1 order by m.tg_id desc limit 12`,
+        topic,
+      )
+      .toArray()
+      .map(read)
+      .filter((p) => p !== null);
+    return {
+      polls: polls.map(seen),
+      poll: (id) => {
+        const r = this.sql
+          .exec<Row>(`select id, tg_id, text, topic from messages where id = ? and kind = 'poll'`, id)
+          .toArray()[0];
+        const p = r ? read(r) : null;
+        return p ? seen(p) : null;
+      },
     };
   }
 
