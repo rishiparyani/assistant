@@ -457,4 +457,83 @@ describe("Telegram groups: what people did", () => {
     await tap({ id: linker.id, type: "private" } as unknown as Chat, 1, linker, approve.callback_data);
     await vi.waitFor(async () => expect(await kinds()).toEqual(["Not coming"]));
   });
+
+  it("the bot changes a page's label when someone who may asks it, and says only what happened", async () => {
+    const me = await signUp("Test Tele Bot Label");
+    const { chat, group } = await link(me);
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/replies`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: { on: true },
+          idempotencyKey: "tele-botlabel-on",
+        })
+      ).status,
+    ).toBe(200);
+    await hook(said(chat, 900, "I'm here", { from: ANU }));
+    await hook(said(chat, 901, "Me too", { from: BIJU }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Residents' meeting",
+        notify: true,
+        blocks: [{ type: "header", label: "Not confirmed", labels: ["Not confirmed", "Confirmed"] }],
+      },
+      idempotencyKey: "tele-botlabel-page",
+    });
+    const { page } = await json<{ page: { id: string } }>(made);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: "tele-botlabel-guests",
+    });
+    let n = 1000;
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    const ask = async (who: { id: number; first_name: string }, words: string) => {
+      const before = fakeSent.length;
+      await hook(said(chat, ++n, `@fake_test_bot ${words}`, { from: who, entities: mention }));
+      expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+      await vi.waitFor(() => expect(fakeSent.length).toBeGreaterThan(before));
+      return fakeSent.slice(before).map((m) => m.text);
+    };
+    const label = async () =>
+      (
+        await json<{ page: { blocks: { label?: string }[] } }>(
+          await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie }),
+        )
+      ).page.blocks[0]!.label;
+    const set = (to: string, id = page.id) => `Test look up set_label {"page":"${id}","label":"${to}"}`;
+
+    // A guest asks: refused by the app, and the bot is told so.
+    expect((await ask(BIJU, set("Confirmed"))).join(" ")).toContain("only reads this group's pages");
+    expect(await label()).toBe("Not confirmed");
+    // Not a label the page takes; not a page of this part of the chat.
+    expect((await ask(ANU, set("Anything"))).join(" ")).toContain(
+      "can only say one of: Not confirmed, Confirmed",
+    );
+    expect((await ask(ANU, set("Confirmed", "01ARZ3NDEKTSV4RRFFQ69G5FAV"))).join(" ")).toContain(
+      "no such page",
+    );
+    expect(await label()).toBe("Not confirmed");
+    // Someone who may: changed, the group told by the usual line, and kept with who asked.
+    const said1 = await ask(ANU, set("Confirmed"));
+    expect(said1.join(" ")).toContain(`Done: "Residents' meeting" now says Confirmed.`);
+    await vi.waitFor(() =>
+      expect(fakeSent.map((m) => m.text)).toContain(
+        `Test Anu changed "Residents' meeting" from Not confirmed to Confirmed`,
+      ),
+    );
+    expect(await label()).toBe("Confirmed");
+    const kept = await json<Told>(
+      await call(`/api/telegram/groups/${group.id}/activity?page_id=${page.id}`, { cookie: me.cookie }),
+    );
+    expect(kept.activity[0]).toMatchObject({ by: "Test Anu", kind: "label", what: { to: "Confirmed" } });
+    // Asked again: nothing to change, and no second line.
+    expect((await ask(ANU, set("Confirmed"))).join(" ")).toContain("already says Confirmed");
+    expect(kept.activity.filter((a) => a.kind === "label")).toHaveLength(1);
+  });
 });

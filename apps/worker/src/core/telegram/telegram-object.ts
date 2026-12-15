@@ -3704,13 +3704,30 @@ export class TelegramGroupObject extends DurableObject<Env> {
     viewer: { tgId: string; name: string },
     mark: { item: string; on: boolean; seq: number },
   ): PageSeen | null {
-    if (!mark.on || !this.mayEdit(viewer.tgId)) return null;
-    let found = true;
-    this.ctx.storage.transactionSync(() => {
+    if (!mark.on) return null;
+    const went = this.setLabel(pageId, viewer, mark.item, mark.seq);
+    if (went.how === "refused" || went.how === "not_one") return null;
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * The change itself, for the page's tap and for the bot asked in the chat (`botAct`): the
+   * same rule (not a guest, a label the page lists), order, record and line to the group.
+   */
+  private setLabel(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    label: string,
+    seq: number,
+  ): { how: "done" | "same" | "late" | "refused" } | { how: "not_one"; labels: string[] } {
+    if (!this.mayEdit(viewer.tgId)) return { how: "refused" };
+    return this.ctx.storage.transactionSync(() => {
       const page = this.pageRow(pageId)!;
       const body = JSON.parse(page.body) as PageBody;
       const header = (body.blocks ?? []).find((b) => b.type === "header");
-      if (header?.type !== "header" || !header.labels?.includes(mark.item)) return void (found = false);
+      if (header?.type !== "header" || !header.labels?.includes(label))
+        return { how: "not_one" as const, labels: header?.type === "header" ? (header.labels ?? []) : [] };
       const seen = this.sql
         .exec<{
           seq: number | null;
@@ -3721,18 +3738,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
           viewer.tgId,
         )
         .one().seq;
-      if (seen !== null && seen >= mark.seq) return;
+      if (seen !== null && seen >= seq) return { how: "late" as const };
       this.sql.exec(
         `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
          on conflict (page_id, block, item, who) do update set seq = ?4`,
         pageId,
         LABEL_SLOT,
         viewer.tgId,
-        mark.seq,
+        seq,
       );
       const from = header.label ?? null;
-      if (from === mark.item) return;
-      header.label = mark.item;
+      if (from === label) return { how: "same" as const };
+      header.label = label;
       this.sql.exec(
         `update pages set body = ?, updated_at = ? where id = ?`,
         JSON.stringify(body),
@@ -3740,12 +3757,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         pageId,
       );
       const by = { id: viewer.tgId, name: viewer.name };
-      this.note(by, "label", { pageId }, { from, to: mark.item });
+      this.note(by, "label", { pageId }, { from, to: label });
       this.tell(
         pageId,
         body,
         by,
-        `${viewer.name} changed "${page.title}" ${from ? `from ${from} ` : ""}to ${mark.item}`,
+        `${viewer.name} changed "${page.title}" ${from ? `from ${from} ` : ""}to ${label}`,
       );
       audit(
         this.sql,
@@ -3753,10 +3770,50 @@ export class TelegramGroupObject extends DurableObject<Env> {
         // Never the words: only that the label changed.
         { action: "telegram.page_label", entityType: "telegram_page", entityId: pageId, after: {} },
       );
+      return { how: "done" as const };
     });
-    if (!found) return null;
-    this.tellSoon();
-    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * What the bot may change when someone asks it in the chat (`set_label` in replies.ts): the
+   * label of a page in the topic it was asked in, as the person who asked, under the very rule
+   * of the tap on the page. The answer is what the model is told, so it says only what happened.
+   */
+  private async botAct(
+    name: string,
+    given: unknown,
+    asked: { tgIds: number[]; topic: number | null },
+  ): Promise<string | null> {
+    if (name !== "set_label") return null;
+    const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
+    const pageId = typeof a.page === "string" ? a.page.trim().slice(0, 40) : "";
+    const label = typeof a.label === "string" ? a.label.trim().slice(0, 24) : "";
+    const who = this.sql
+      .exec<{
+        from_id: string | null;
+        from_name: string;
+      }>(`select from_id, from_name from messages where tg_id = ?`, asked.tgIds[asked.tgIds.length - 1] ?? 0)
+      .toArray()[0];
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!who?.from_id || !chatId) return "Not done: it is not known who asked.";
+    const page = this.pageRow(pageId);
+    if (!page || page.topic !== asked.topic)
+      return "Not done: there is no such page in this part of the chat. Use a page id from the notes.";
+    const inGroup = await isMember(this.env, chatId, who.from_id).catch(() => false);
+    if (!inGroup || !this.pageRow(pageId))
+      return "Not done: Telegram could not confirm who asked. Nothing changed.";
+    const went = this.setLabel(pageId, { tgId: who.from_id, name: who.from_name }, label, Date.now());
+    if (went.how === "done") {
+      this.tellSoon();
+      return `Done: "${page.title}" now says ${label}.`;
+    }
+    if (went.how === "same") return `Nothing to change: "${page.title}" already says ${label}.`;
+    if (went.how === "refused")
+      return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+    if (went.how !== "not_one") return "Not done: a newer change of theirs is already in. Nothing changed.";
+    return went.labels.length
+      ? `Not done: "${page.title}" can only say one of: ${went.labels.join(", ")}.`
+      : `Not done: "${page.title}" has no label that can be changed.`;
   }
 
   /**
@@ -5160,7 +5217,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         tools: REPLY_TOOLS,
         max: LOOKUPS_MAX,
         // Read here, from what this group's object keeps: nothing else is in reach.
-        run: (name, args) => Promise.resolve(lookedUp(this.lookUp(name, args))),
+        // A change goes through the group's own rule, as the person who asked (`botAct`).
+        run: async (name, args) => lookedUp((await this.botAct(name, args, p)) ?? this.lookUp(name, args)),
       });
       stopTyping();
       const content = asked.content;
