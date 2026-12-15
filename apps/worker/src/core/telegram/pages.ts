@@ -26,7 +26,16 @@ export type PageBlock =
   /** A heading and plain lines. */
   | ({ type: "lines"; heading?: string; items: string[] } & Tab)
   /** The top of the page: a line under the title, a moment counted down to, a place, a picture, a short label. */
-  | { type: "header"; subtitle?: string; at?: string; place?: string; image_url?: string; label?: string }
+  | {
+      type: "header";
+      subtitle?: string;
+      at?: string;
+      place?: string;
+      image_url?: string;
+      label?: string;
+      /** The labels it may take: with them, people in the group (not its guests) change the label from the page. */
+      labels?: string[];
+    }
   /** A button that opens a link (a map, a document). */
   | ({ type: "button"; text: string; url: string } & Tab)
   /** Options people pick from (one each, or several with `multiple`), with who picked what. */
@@ -127,6 +136,42 @@ export const ListBlockSchema = z.object({
 });
 export type ListBlock = z.infer<typeof ListBlockSchema>;
 
+/** What a change to a list came to: the rows it put in, took out and changed (as they were, and as they are), and whether the order moved. */
+export interface ListDiff {
+  added: ListRow[];
+  removed: ListRow[];
+  changed: { from: ListRow; to: ListRow }[];
+  moved: boolean;
+}
+
+export function listDiff(before: ListRow[], after: ListRow[]): ListDiff {
+  const was = new Map(before.map((r) => [r.id, r]));
+  const is = new Map(after.map((r) => [r.id, r]));
+  const kept = (rows: ListRow[], other: Map<string, ListRow>) =>
+    rows.filter((r) => other.has(r.id)).map((r) => r.id);
+  return {
+    added: after.filter((r) => !was.has(r.id)),
+    removed: before.filter((r) => !is.has(r.id)),
+    changed: after.flatMap((to) => {
+      const from = was.get(to.id);
+      return from && JSON.stringify(from) !== JSON.stringify(to) ? [{ from, to }] : [];
+    }),
+    moved: kept(before, is).join() !== kept(after, was).join(),
+  };
+}
+
+/** A list's change in a few words ("added 2, changed 1, reordered"), or "" when it came to nothing. */
+export function diffWords(d: ListDiff): string {
+  return [
+    d.added.length ? `added ${d.added.length}` : "",
+    d.changed.length ? `changed ${d.changed.length}` : "",
+    d.removed.length ? `removed ${d.removed.length}` : "",
+    d.moved ? "reordered" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** One change to a list, as the page sends it. Rows are named by id, so changes made at once by two people both land. */
 export const ListEditSchema = z.discriminatedUnion("kind", [
   /** Put the row after another (null: first). */
@@ -173,7 +218,12 @@ export function applyListEdit(rows: ListRow[], edit: Exclude<ListEdit, { kind: "
 export interface PageBody {
   sections: { heading?: string; items: string[] }[];
   blocks?: PageBlock[];
+  /** The bot says in the page's topic what people change on it (decision "The group is told"). */
+  notify?: boolean;
 }
+
+/** The name a change of the header's label is kept under, where marks are kept by block. */
+export const LABEL_SLOT = "#label";
 
 export const BLOCKS_MAX = 30;
 
@@ -213,6 +263,13 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
       return `Every item of "${b.heading}" needs an \`at\` like 2030-01-31T19:00:00+05:30`;
   }
   if (blocks.filter((b) => b.type === "header").length > 1) return "A page has one header";
+  for (const b of blocks)
+    if (
+      b.type === "header" &&
+      b.labels &&
+      new Set(b.labels.map((l) => l.toLowerCase())).size < b.labels.length
+    )
+      return "Each of a header's `labels` must be different";
   if (blocks.filter((b) => b.type === "polls").length > 1) return "A page has one polls block";
   if (new Set(blocks.map((b) => ("tab" in b ? b.tab : undefined)).filter(Boolean)).size > 5)
     return "A page has at most five tabs";
@@ -252,6 +309,8 @@ export interface PageLive {
 const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
 export type BlockView =
+  /** `can_set`: the person looking may change the label to another of its `labels`. */
+  | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean })
   | Exclude<
       PageBlock,
       { type: "choices" } | { type: "checklist" } | { type: "list" } | { type: "polls" } | { type: "events" }
@@ -289,6 +348,7 @@ export function blocksView(
   const on = marks.filter((m) => m.on);
   const tab = (b: PageBlock) => ("tab" in b && b.tab ? { tab: b.tab } : {});
   return blocks.map((b): BlockView => {
+    if (b.type === "header") return b.labels?.length ? { ...b, can_set: rights.canEdit } : b;
     if (b.type === "polls")
       return { type: "polls", ...(b.heading ? { heading: b.heading } : {}), ...tab(b), polls: live.polls };
     if (b.type === "events")

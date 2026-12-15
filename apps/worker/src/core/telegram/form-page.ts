@@ -87,7 +87,7 @@ function filled(value: unknown, put: (s: string) => string, key = ""): unknown {
 export function formPage(
   run: FormRun,
   now: Date,
-): { title: string; blocks: PageBlock[]; pin: boolean } | null {
+): { title: string; blocks: PageBlock[]; pin: boolean; notify: boolean } | null {
   const page = run.spec.create.page;
   if (!page) return null;
   const when = whenOf(run.spec, run.answers, now);
@@ -107,5 +107,5 @@ export function formPage(
   const kept = blocks.filter((b) => b.type !== "events" || b.items.length > 0);
   const title = (page.title ? put(page.title) : "") || run.spec.title;
   if (!kept.length || blocksProblem(kept) !== null) return null;
-  return { title: title.slice(0, 120), blocks: kept, pin: page.pin };
+  return { title: title.slice(0, 120), blocks: kept, pin: page.pin, notify: page.notify === true };
 }
