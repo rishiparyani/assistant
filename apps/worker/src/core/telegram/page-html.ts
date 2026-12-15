@@ -63,7 +63,11 @@ ul { list-style: none; margin: 0; padding: 0; }
 .hero { position: relative; overflow: hidden; padding: calc(12px + var(--top)) 18px 18px; border-radius: 0 0 30px 30px; color: #fff; background: var(--poster); }
 .hero .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 18px; }
 .crumb { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; min-width: 0; padding: 0 12px 0 5px; border-radius: 22px; background: rgba(255, 255, 255, 0.14); font-size: 13px; font-weight: 600; }
-.crumb > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumb { padding-top: 5px; padding-bottom: 5px; }
+.crumb > span { min-width: 0; overflow-wrap: anywhere; line-height: 1.25; text-align: left; }
+button.pill { min-height: 44px; padding: 3px 9px 3px 14px; border-radius: 22px; gap: 4px; }
+button.pill .ic { width: 16px; height: 16px; }
+.line.pick b { flex: 1 1 auto; font-weight: 600; }
 .crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
@@ -422,7 +426,7 @@ const SCRIPT = String.raw`
     s.items.forEach(function (item) { box.appendChild(row(item)); });
     return box;
   }
-  var pend = {};
+  var pend = {}, labelNow = null;
   function pick(cls, on, what, under, n, state, tap) {
     var li = el("li");
     var b = btn(null, "pick " + cls, tap);
@@ -659,6 +663,14 @@ const SCRIPT = String.raw`
       eta.setAttribute("data-at", at.toISOString());
       tell(eta);
       top.appendChild(eta);
+    } else if (head.can_set && head.labels && head.labels.length) {
+      // The label as they just set it, until the app answers.
+      var set = labelNow || head.label || "Set";
+      var pill = btn(null, "pill", function () { haptic("tap"); labels(head, set); });
+      pill.appendChild(el("span", set));
+      pill.appendChild(icon("chev"));
+      pill.setAttribute("aria-label", "Change: " + set);
+      top.appendChild(pill);
     } else if (head.label) top.appendChild(el("span", head.label, "pill"));
     box.appendChild(top);
     if (!small && head.image_url && /^https:\/\//.test(head.image_url)) {
@@ -682,6 +694,25 @@ const SCRIPT = String.raw`
     var next = nextEvent(page.blocks || [], at ? at.getTime() : 0);
     if (next) box.appendChild(countdown(new Date(next.t), true, next.item.title));
     return box;
+  }
+  // The labels the top may take, to pick another.
+  function labels(head, now) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Change");
+    box.appendChild(el("h3", "Change to"));
+    head.labels.forEach(function (l) {
+      var r = btn(null, "line pick", function () { pages(false); if (l !== now) { labelNow = l; mark("#label", l, true); } });
+      r.appendChild(el("b", l));
+      if (l === now) r.appendChild(el("span", "Now", "here"));
+      box.appendChild(r);
+    });
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   // The group's other pages, to move to one.
   function pages(on) {
@@ -723,6 +754,7 @@ const SCRIPT = String.raw`
     cur = id === first ? null : id;
     late = null;
     pend = {};
+    labelNow = null;
     lists.reset();
     window.scrollTo(0, 0);
     load(false);
@@ -956,6 +988,7 @@ const SCRIPT = String.raw`
     // No longer theirs to change, or gone: shown as it now is.
     if (bad) {
       pend = {};
+      labelNow = null;
       listState = "";
       haptic("error");
       oops(bad === "gone" ? "That didn't save." : bad);
@@ -969,11 +1002,13 @@ const SCRIPT = String.raw`
   var fade = null;
   function saved() {
     Object.keys(pend).forEach(function (k) { pend[k] = "saved"; });
+    labelNow = null;
     if (listState) listState = "saved";
     clearTimeout(fade);
     fade = setTimeout(function () {
       if (waiting) return;
       pend = {};
+      labelNow = null;
       listState = "";
       if (shown && !lists.busy()) draw(shown);
     }, 1800);

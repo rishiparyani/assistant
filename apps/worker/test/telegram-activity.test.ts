@@ -1,9 +1,20 @@
 // Everything people in a group do that changes something is kept, with who, what and when
 // (decision "Everything is kept"): fake people, fake words.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { env } from "cloudflare:workers";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeLastMessageId, fakeMembers, initDataHash } from "../src/core/telegram/client.ts";
-import { ANU, BIJU, hook, link, said, tap } from "./telegram-kit.ts";
+import {
+  fakeLastMessageId,
+  fakeMembers,
+  fakeRewrites,
+  fakeSent,
+  initDataHash,
+} from "../src/core/telegram/client.ts";
+import { ANU, BIJU, type Chat, hook, link, said, tap } from "./telegram-kit.ts";
+
+const stubOf = (chat: Chat) =>
+  (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
 
 describe("Telegram groups: what people did", () => {
   const APP = "/api/telegram/app";
@@ -210,5 +221,191 @@ describe("Telegram groups: what people did", () => {
     expect(
       await json<Told>(await call(`/api/telegram/groups/${back.group.id}/activity`, { cookie: me.cookie })),
     ).toMatchObject({ activity: [] });
+  });
+
+  it("lets the group change the label at the top, and tells the group what people change", async () => {
+    const me = await signUp("Test Tele Told");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 900, "I'm here", { from: ANU }));
+    await hook(said(chat, 901, "Me too", { from: BIJU }));
+    const posted = await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: {
+        text: "Meeting on Saturday\nIn the hall",
+        buttons: [{ text: "Coming" }, { text: "Not coming" }],
+      },
+      idempotencyKey: "tele-told-post",
+    });
+    const post = (await json<{ message: { id: string } }>(posted)).message.id;
+    const blocks = [
+      { type: "header", label: "Not confirmed", labels: ["Not confirmed", "Confirmed", "Called off"] },
+      { type: "checklist", heading: "To bring", items: ["Plates"] },
+      { type: "choices", id: "days", heading: "Which day?", options: ["Sat", "Sun"] },
+      {
+        type: "list",
+        heading: "Running order",
+        rows: [
+          { id: "a", title: "Welcome" },
+          { id: "b", title: "Budget" },
+        ],
+      },
+      { type: "polls" },
+    ];
+    const page = async (key: string, notify: boolean) => {
+      const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: { title: "Residents' meeting", blocks, notify },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      const { page } = await json<{ page: { id: string; link: string } }>(made);
+      return { id: page.id, param: new URL(page.link).searchParams.get("startapp")! };
+    };
+    const quiet = await page("tele-told-quiet", false);
+    const loud = await page("tele-told-loud", true);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    let seq = 0;
+    const mark = async (
+      p: { param: string },
+      who: { id: number; first_name: string },
+      block: string,
+      item: string,
+      on = true,
+      at = ++seq,
+    ) =>
+      call(`${APP}/mark`, {
+        body: { init_data: await initData(who.id, p.param, who.first_name), block, item, on, seq: at },
+      });
+    type Seen = { page: { blocks: { type: string; label?: string; can_set?: boolean }[] } };
+    const top = async (p: { param: string }, who: { id: number; first_name: string }) =>
+      (
+        await json<Seen>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, p.param, who.first_name) } }),
+        )
+      ).page.blocks[0]!;
+    const said0 = fakeSent.length;
+    const lines = () => fakeSent.slice(said0).map((m) => m.text);
+    const settle = (n: number) => vi.waitFor(() => expect(lines()).toHaveLength(n));
+
+    // A page that doesn't ask for it says nothing; the label still changes for everyone.
+    expect(await top(quiet, ANU)).toMatchObject({ label: "Not confirmed", can_set: true });
+    expect((await mark(quiet, ANU, "#label", "Confirmed")).status).toBe(200);
+    expect(await top(quiet, BIJU)).toMatchObject({ label: "Confirmed" });
+    await mark(quiet, ANU, "To bring", "Plates");
+    // Not a label the page may take; and a guest reads only.
+    expect((await mark(quiet, ANU, "#label", "Anything")).status).toBe(404);
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: "tele-told-guests",
+    });
+    expect(await top(quiet, BIJU)).toMatchObject({ can_set: false });
+    expect((await mark(quiet, BIJU, "#label", "Called off")).status).toBe(404);
+    expect(await top(quiet, ANU)).toMatchObject({ label: "Confirmed" });
+    // An older change of theirs arriving late changes nothing.
+    await mark(quiet, ANU, "#label", "Called off", true, 1);
+    expect(await top(quiet, ANU)).toMatchObject({ label: "Confirmed" });
+    expect(lines()).toEqual([]);
+    // It is kept, from what to what.
+    const kept = await json<{ activity: { kind: string; by: string; what: unknown }[] }>(
+      await call(`/api/telegram/groups/${group.id}/activity?page_id=${quiet.id}`, { cookie: me.cookie }),
+    );
+    expect(kept.activity.find((a) => a.kind === "label")).toMatchObject({
+      by: "Test Anu",
+      what: { from: "Not confirmed", to: "Confirmed" },
+    });
+
+    // A page that asks: a line each, at once, naming who. The same change twice is one line.
+    await mark(loud, ANU, "#label", "Confirmed");
+    await settle(1);
+    await mark(loud, ANU, "#label", "Confirmed");
+    await mark(loud, ANU, "To bring", "Plates");
+    await settle(2);
+    await mark(loud, ANU, "To bring", "Plates", false);
+    await mark(loud, BIJU, "days", "Sun");
+    await settle(4);
+    await call(`${APP}/pick`, {
+      body: { init_data: await initData(ANU.id, loud.param, "Test Anu"), message: post, choice: 0, seq: 1 },
+    });
+    await settle(5);
+    expect(lines()).toEqual([
+      `Test Anu changed "Residents' meeting" from Not confirmed to Confirmed`,
+      `Test Anu ticked "Plates" (To bring)`,
+      `Test Anu unticked "Plates" (To bring)`,
+      `Test Biju picked Sun (Which day?)`,
+      `Test Anu answered "Coming" (Meeting on Saturday)`,
+    ]);
+    expect(JSON.stringify(fakeSent[fakeSent.length - 1]!.keyboard)).toContain(loud.id);
+    // An answer tapped in the chat itself gets no line: the post already shows it.
+    await tap(chat, fakeLastMessageId() - 100, BIJU, "c:0", "told-tap-none");
+
+    // A list: nothing while they are at it, then one line for all of it.
+    let n = 0;
+    const edit = async (e: Record<string, unknown>) =>
+      expect(
+        (
+          await call(`${APP}/edit`, {
+            body: {
+              init_data: await initData(ANU.id, loud.param, "Test Anu"),
+              block: "Running order",
+              key: `told-edit-${++n}`,
+              edit: e,
+            },
+          })
+        ).status,
+      ).toBe(200);
+    const pass = async () => {
+      await runInDurableObject(stubOf(chat), (_o, state) => {
+        state.storage.sql.exec(
+          `update page_tells set due_at = '2000-01-01T00:00:00.000Z' where due_at is not null`,
+        );
+      });
+      await runDurableObjectAlarm(stubOf(chat));
+    };
+    await edit({ kind: "add", row: { id: "c", title: "Repairs" }, after: "b" });
+    await edit({ kind: "add", row: { id: "d", title: "Parking" }, after: "c" });
+    await edit({ kind: "set", row: { id: "a", title: "Welcome and tea" } });
+    await edit({ kind: "remove", id: "d" });
+    await edit({ kind: "move", id: "b", after: null });
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(lines()).toHaveLength(5);
+    await pass();
+    expect(lines()[5]).toBe("Test Anu changed Running order: added 1, changed 1, reordered");
+    const line = fakeLastMessageId();
+    // They carry on soon after: the same line is rewritten, no new one.
+    const rewrites = fakeRewrites.length;
+    await edit({ kind: "remove", id: "c" });
+    await pass();
+    expect(lines()).toHaveLength(6);
+    expect(fakeRewrites.slice(rewrites)).toMatchObject([
+      { messageId: line, text: "Test Anu changed Running order: changed 1, reordered" },
+    ]);
+    // Long after, a change is a new line; one that comes to nothing is none.
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(`update page_tells set until = '2000-01-01T00:00:00.000Z'`);
+    });
+    await edit({ kind: "add", row: { id: "e", title: "Any other business" }, after: null });
+    await edit({ kind: "remove", id: "e" });
+    await pass();
+    expect(lines()).toHaveLength(6);
+    await edit({ kind: "add", row: { id: "f", title: "Thanks" }, after: null });
+    await pass();
+    expect(lines()[6]).toBe("Test Anu changed Running order: added 1");
+
+    // The page taken down while a line waits: nothing more is said.
+    await edit({ kind: "remove", id: "f" });
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${loud.id}`, {
+          method: "DELETE",
+          cookie: me.cookie,
+          idempotencyKey: "tele-told-remove",
+        })
+      ).status,
+    ).toBe(200);
+    await pass();
+    expect(lines()).toHaveLength(7);
   });
 });

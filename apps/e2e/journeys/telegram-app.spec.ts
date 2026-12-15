@@ -529,3 +529,58 @@ test("a list goes out as a sheet to print through a link the app makes", async (
     .toEqual([{ url: "https://example.com/file/x", file_name: "Test weekend.pdf" }]);
   expect(wanted).toMatchObject({ block: "order", init_data: "test" });
 });
+
+test("the label at the top is changed with a tap by those who may, and a long group name shows whole", async ({
+  page,
+}) => {
+  await telegram(page);
+  const name = "Test Residents of the Long Winding Lane and Friends";
+  let label = "Not confirmed";
+  const withLabels = (can: boolean) => {
+    const p = big(new Set());
+    Object.assign(p.blocks[0]!, {
+      label,
+      labels: ["Not confirmed", "Confirmed", "Called off"],
+      can_set: can,
+    });
+    return { ...p, group: name };
+  };
+  let can = true;
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: withLabels(can) } }));
+  const sent: Record<string, unknown>[] = [];
+  let hold: (() => void) | null = null;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    sent.push(asked(route));
+    await new Promise<void>((go) => (hold = go));
+    label = asked(route).item as string;
+    await route.fulfill({ json: { page: withLabels(can) } });
+  });
+  await page.goto("/api/telegram/app");
+  // The whole name, on as many lines as it takes, and nothing pushed off the side.
+  const crumb = page.locator(".crumb > span");
+  await expect(crumb).toContainText(name);
+  expect(await crumb.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+  await expectNoSideways(page);
+  const pill = page.getByRole("button", { name: "Change: Not confirmed" });
+  expect((await pill.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await pill.click();
+  const sheet = page.getByRole("dialog", { name: "Change" });
+  await expect(sheet.getByRole("button", { name: /Not confirmed/ })).toContainText("Now");
+  // The one it already is changes nothing.
+  await sheet.getByRole("button", { name: /Not confirmed/ }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(sent).toHaveLength(0);
+  await pill.click();
+  await sheet.getByRole("button", { name: "Confirmed", exact: true }).click();
+  // Shown at once, before the app has answered.
+  await expect(page.getByRole("button", { name: "Change: Confirmed" })).toBeVisible();
+  expect(sent).toMatchObject([{ block: "#label", item: "Confirmed", on: true }]);
+  hold!();
+  await expect(page.getByRole("button", { name: "Change: Confirmed" })).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  // Someone who only reads sees the label, and nothing to tap.
+  can = false;
+  await page.reload();
+  await expect(page.locator(".topbar .pill")).toHaveText("Confirmed");
+  await expect(page.getByRole("button", { name: /Change:/ })).toHaveCount(0);
+});

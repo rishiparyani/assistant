@@ -1181,7 +1181,12 @@ describe("Guided forms in a Telegram group", () => {
       { title: null, pin: true, blocks: [{ type: "header", at: "{when}", place: "{Place}" }] },
       ["some day", null, "Test Hall"],
     );
-    expect(typed).toEqual({ title: "t", pin: true, blocks: [{ type: "header", place: "Test Hall" }] });
+    expect(typed).toEqual({
+      title: "t",
+      pin: true,
+      notify: false,
+      blocks: [{ type: "header", place: "Test Hall" }],
+    });
     expect(
       run({ title: null, pin: true, blocks: [{ type: "lines", items: ["{Place}"] }] }, [null, null, null]),
     ).toBeNull();

@@ -436,13 +436,21 @@ export async function telegramPages(ctx: UserCtx, i: { group_id: string }) {
 }
 
 /** A page's words as kept: checked here, so a list of blocks that can't be drawn is never kept. */
-function pageBody(i: { sections: PageBody["sections"]; blocks?: PageBody["blocks"] }): PageBody {
+function pageBody(i: {
+  sections: PageBody["sections"];
+  blocks?: PageBody["blocks"];
+  notify?: boolean;
+}): PageBody {
   const blocks = i.blocks ?? [];
   if (!i.sections.length && !blocks.length)
     throw new AppError("validation_failed", "A page needs something on it: `blocks` (or `sections`)");
   const problem = blocksProblem(blocks);
   if (problem) throw new AppError("validation_failed", problem);
-  return blocks.length ? { sections: i.sections, blocks } : { sections: i.sections };
+  return {
+    sections: i.sections,
+    ...(blocks.length ? { blocks } : {}),
+    ...(i.notify ? { notify: true } : {}),
+  };
 }
 
 export async function telegramGuests(ctx: UserCtx, i: { group_id: string }) {
