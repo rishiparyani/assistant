@@ -1340,6 +1340,12 @@ describe("Telegram groups", () => {
       s.storage.sql.exec<{ response_json: string | null }>(`select response_json from sends`).toArray(),
     );
     expect(JSON.stringify(remembered)).not.toContain("Kept with a key");
+    // Cleared once more with nothing said in between: what went the first time still stays gone.
+    const again2 = (await json<Ask>(await clear("tele-clear-once-more"))).request;
+    await press(again2.id, true);
+    expect(await state(again2.id)).toBe("done");
+    await hook(said(chat, 42, "Outside any topic"));
+    expect(await texts()).toEqual([]);
     // The link and the form are still there, and the group goes on as before.
     const forms = await json<{ forms: { command: string }[] }>(
       await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),

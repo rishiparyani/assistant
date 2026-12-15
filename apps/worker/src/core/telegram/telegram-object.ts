@@ -2102,7 +2102,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const count = (table: string) =>
         this.sql.exec<{ n: number }>(`select count(*) as n from ${table}`).one().n;
       const [messages, entries] = [count("messages"), count("form_runs")];
-      const newest = this.newestSeen();
+      // Never lower than the mark of a clearing before it (nothing may have been said since).
+      const newest = Math.max(this.newestSeen(), Number(getMeta(this.sql, "cleared_upto") ?? "0"));
       this.forgetMessages();
       setMeta(this.sql, "cleared_upto", String(newest));
       this.sql.exec(`delete from form_runs`);
