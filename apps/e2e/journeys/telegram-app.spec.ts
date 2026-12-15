@@ -204,7 +204,7 @@ test("a page with tabs: the first view sums the others up, with a countdown to t
 
   // The list: who it is for, the spare rows under their own name and letter, links on a part.
   await tab(/Order/).click();
-  await expect(page.locator(".member")).toHaveText("Test Belahost");
+  await expect(page.getByRole("button", { name: "Test Bela", exact: true })).toContainText("host");
   await expect(page.locator(".head")).toContainText("Backup");
   await expect(page.locator(".row.sp .num")).toHaveText("B1");
   await expect(page.getByRole("button", { name: "Listen" })).toBeVisible();
@@ -214,6 +214,23 @@ test("a page with tabs: the first view sums the others up, with a countdown to t
   await expect(page.locator(".tags")).toHaveText("20m · 30m");
   await page.getByRole("button", { name: "Compact" }).click();
   await expectNoSideways(page);
+  // Under a tab the top is only the name and how long is left.
+  await expect(page.locator(".hero.small .eta")).toHaveText(/^\d+d \d+h$/);
+  await expect(page.locator(".when")).toHaveCount(0);
+  // The large view: a tap says where things have got to and what came before steps back; it
+  // is still so when the page is drawn again from a fresh answer, and the same tap takes it off.
+  await page.getByRole("button", { name: "Big view" }).click();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  const rows = page.locator(".bigview .row");
+  await rows.nth(1).click();
+  await expect(rows.nth(1)).toHaveClass(/now/);
+  await expect(rows.nth(0)).toHaveClass(/was/);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(rows.nth(1)).toHaveClass(/now/);
+  await rows.nth(1).click();
+  await expect(page.locator(".row.now, .row.was")).toHaveCount(0);
+  await expectNoSideways(page);
+  await page.getByRole("button", { name: "Close" }).click();
 
   // The tab stays picked when the page is drawn again from a fresh answer.
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

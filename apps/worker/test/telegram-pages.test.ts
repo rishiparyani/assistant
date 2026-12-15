@@ -1329,7 +1329,7 @@ describe("Telegram groups: pages", () => {
     // Its letters come from this app and nowhere else, and never change under a name.
     expect(csp).toContain("font-src 'self'");
     expect(csp).not.toContain("fonts.g");
-    for (const name of ["barlow700", "barlow800", "archivo", "mono700"]) {
+    for (const name of ["display", "text", "mono"]) {
       const font = await call(`${APP}/font/${name}.woff2`);
       expect(font.status).toBe(200);
       expect(font.headers.get("content-type")).toBe("font/woff2");
@@ -1342,8 +1342,7 @@ describe("Telegram groups: pages", () => {
     const html = await res.text();
     expect(html).toContain(`<script nonce="${nonce}"`);
     expect(html).not.toContain("innerHTML");
-    for (const name of ["barlow700", "barlow800", "archivo", "mono700"])
-      expect(html).toContain(`/font/${name}.woff2`);
+    for (const name of ["display", "text", "mono"]) expect(html).toContain(`/font/${name}.woff2`);
     // A fresh nonce every time.
     expect((await call(APP)).headers.get("content-security-policy")).not.toBe(csp);
   });
