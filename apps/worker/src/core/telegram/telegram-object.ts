@@ -497,6 +497,12 @@ const MIGRATIONS: Migrations = [
   create index page_tells_due_idx on page_tells (due_at);
   create index page_tells_list_idx on page_tells (page_id, block, who);
   `,
+  // The topic an answer or a vote was given in, kept with it: the group's older messages are
+  // let go in time, and a topic that is deleted must still take all of its own with it.
+  `
+  alter table activity add column topic integer;
+  create index activity_topic_idx on activity (topic);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -2330,6 +2336,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
             );
             for (const table of ["answers", "taps", "polls", "activity"])
               this.sql.exec(`delete from ${table} where tg_id in (${mine})`, topic);
+            // Answers and votes given there, however old (their messages may be long let go).
+            this.sql.exec(`delete from activity where topic = ? and tg_id is not null`, topic);
             this.sql.exec(`delete from messages where topic = ?`, topic);
             setMeta(this.sql, "gone_topics", JSON.stringify([...this.goneTopics(), topic].slice(-200)));
             // A post on its way into the topic right now finds this changed when Telegram
@@ -3764,8 +3772,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
   ) {
     const n = Number(getMeta(this.sql, "activity_n") ?? "0") + 1;
     setMeta(this.sql, "activity_n", String(n));
+    const topic =
+      at.tgId === undefined
+        ? null
+        : (this.sql
+            .exec<{ topic: number | null }>(`select topic from messages where tg_id = ?`, at.tgId)
+            .toArray()[0]?.topic ?? null);
     this.sql.exec(
-      `insert into activity (id, n, at, who, name, kind, page_id, tg_id, what) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into activity (id, n, at, who, name, kind, page_id, tg_id, what, topic) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ulid(),
       n,
       nowIso(),
@@ -3775,6 +3789,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       at.pageId ?? null,
       at.tgId ?? null,
       JSON.stringify(what),
+      topic,
     );
   }
 
@@ -3808,11 +3823,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         tg_id: number | null;
         what: string;
       }>(
-        `select a.id, a.n, a.at, a.name, a.kind, a.page_id, a.tg_id, a.what from activity as a
-         where a.n < ?1 and (?2 is null or a.page_id = ?2) order by a.n desc limit ?3`,
+        // One page's lines are found by its own index; never by reading the whole record.
+        `select id, n, at, name, kind, page_id, tg_id, what from activity
+         where ${input.pageId === undefined ? "" : "page_id = ?3 and "}n < ?1 order by n desc limit ?2`,
         input.before ?? Number.MAX_SAFE_INTEGER,
-        input.pageId ?? null,
         limit + 1,
+        ...(input.pageId === undefined ? [] : [input.pageId]),
       )
       .toArray();
     const shown = rows.slice(0, limit);

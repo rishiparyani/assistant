@@ -11,7 +11,7 @@ import {
   fakeSent,
   initDataHash,
 } from "../src/core/telegram/client.ts";
-import { ANU, BIJU, type Chat, hook, link, said, tap } from "./telegram-kit.ts";
+import { ANU, BIJU, type Chat, forum, hook, link, said, tap, topicNotice, topicsOf } from "./telegram-kit.ts";
 
 const stubOf = (chat: Chat) =>
   (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
@@ -407,5 +407,54 @@ describe("Telegram groups: what people did", () => {
     ).toBe(200);
     await pass();
     expect(lines()).toHaveLength(7);
+  });
+
+  it("a deleted topic takes the answers given in it, even ones whose post was let go long ago", async () => {
+    const me = await signUp("Test Tele Kept Topic");
+    const { chat, group } = await link(me, forum("Test Kept Building"));
+    await hook(topicNotice(chat, 60, 60, { forum_topic_created: { name: "Meeting" } }));
+    const meeting = (await topicsOf(me.cookie, group.id)).find((t) => t.name === "Meeting")!;
+    const post = async (key: string, topic_id?: string) => {
+      const made = await call(`/api/telegram/groups/${group.id}/messages`, {
+        cookie: me.cookie,
+        body: {
+          text: "Coming on Saturday?",
+          topic_id,
+          buttons: [{ text: "Coming" }, { text: "Not coming" }],
+        },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      return fakeLastMessageId();
+    };
+    const inTopic = await post("tele-kept-t1", meeting.id);
+    const outside = await post("tele-kept-t2");
+    await tap(chat, inTopic, BIJU, "c:0", "kept-topic-tap-1");
+    await tap(chat, outside, BIJU, "c:1", "kept-topic-tap-2");
+    const kinds = async () =>
+      (
+        await json<Told>(await call(`/api/telegram/groups/${group.id}/activity`, { cookie: me.cookie }))
+      ).activity.map((a) => a.what.to);
+    expect(await kinds()).toEqual(["Not coming", "Coming"]);
+    // The post in the topic is let go, as the group's older messages are in time.
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      for (const table of ["messages", "answers", "taps"])
+        state.storage.sql.exec(`delete from ${table} where tg_id = ?`, inTopic);
+    });
+    expect(await kinds()).toEqual(["Not coming", "Coming"]);
+    const asked = await call(`/api/telegram/groups/${group.id}/topics/${meeting.id}/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+      idempotencyKey: "tele-kept-topic-delete",
+    });
+    expect(asked.status).toBe(201);
+    const approve = fakeSent
+      .at(-1)!
+      .keyboard!.flat()
+      .find((k) => k.text === "Approve") as { callback_data: string };
+    // Whoever linked the group approves, in the bot's private chat.
+    const linker = { id: 501, first_name: "Test" };
+    await tap({ id: linker.id, type: "private" } as unknown as Chat, 1, linker, approve.callback_data);
+    await vi.waitFor(async () => expect(await kinds()).toEqual(["Not coming"]));
   });
 });
