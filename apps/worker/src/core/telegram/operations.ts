@@ -4,9 +4,9 @@
 import { z } from "zod";
 import { defineOperation } from "../operations.ts";
 import {
-  clearTelegramKept,
+  telegramDeleteRequest,
   createTelegramTopic,
-  deleteTelegramTopic,
+  askTelegramDelete,
   pinTelegramMessage,
   telegramTopics,
   linkCode,
@@ -534,23 +534,31 @@ export const telegramOperations = [
     id: "core.telegram_topic_delete",
     tool: "telegram_topic_delete",
     description:
-      "Delete one topic in a linked Telegram group, in Telegram itself, with everything said in it, for everyone; what was kept of it here goes too. It can't be brought back. The bot must be an admin there who may delete messages. Delete only the topic the person named.",
+      "Ask to delete one topic in a linked Telegram group: in Telegram itself, with everything said in it, for everyone; what was kept of it here goes too, and it can't be brought back. This call deletes nothing. The bot writes to me privately in Telegram with Approve and Decline, and the topic is deleted only when I tap Approve there within 30 minutes. It returns the request: read how it stands with telegram_delete_request, and never say something is deleted before its state is \"done\". If the bot can't write to me, I must open the bot's own chat in Telegram and press Start first. Ask only for the topic the person named.",
     kind: "write",
-    confirm: true,
-    http: { method: "DELETE", path: "/telegram/groups/:group_id/topics/:topic_id" },
+    http: { method: "POST", path: "/telegram/groups/:group_id/topics/:topic_id/delete-request", status: 201 },
     input: GroupRef.extend({ topic_id: z.string().trim().min(1).max(40) }),
-    handler: (ctx, i) => deleteTelegramTopic(ctx, i),
+    handler: (ctx, i) => askTelegramDelete(ctx, i, "topic"),
   }),
   defineOperation({
     id: "core.telegram_clear",
     tool: "telegram_clear",
     description:
-      "Erase what is kept here of a linked Telegram group, to start afresh: its messages (with who tapped and voted), the topics known, and everything people filled in through its forms. The link, the forms, the voices, the notes and the pages stay, and nothing changes in Telegram itself (delete topics there first with telegram_topic_delete, while their ids are still known). It can't be brought back, and it is erased for everyone who linked the group.",
+      "Ask to erase what is kept here of a linked Telegram group, to start afresh: its messages (with who tapped and voted), the topics known, and everything people filled in through its forms. The link, the forms, the voices, the notes and the pages stay, and nothing changes in Telegram itself (delete topics there first with telegram_topic_delete, while their ids are still known). It can't be brought back, and it is erased for everyone who linked the group. This call erases nothing: the bot writes to me privately in Telegram with Approve and Decline, and it is erased only when I tap Approve there within 30 minutes. Read how the request stands with telegram_delete_request.",
     kind: "write",
-    confirm: true,
-    http: { method: "DELETE", path: "/telegram/groups/:group_id/kept" },
+    http: { method: "POST", path: "/telegram/groups/:group_id/kept/delete-request", status: 201 },
     input: GroupRef,
-    handler: (ctx, i) => clearTelegramKept(ctx, i),
+    handler: (ctx, i) => askTelegramDelete(ctx, i, "kept"),
+  }),
+  defineOperation({
+    id: "core.telegram_delete_request",
+    tool: "telegram_delete_request",
+    description:
+      "How a request made with telegram_topic_delete or telegram_clear stands: waiting (for my tap in Telegram), done, declined, expired (not answered in 30 minutes), failed (approved, but it couldn't be done; `reason` says why) or unsent.",
+    kind: "read",
+    http: { method: "GET", path: "/telegram/groups/:group_id/delete-requests/:request_id" },
+    input: GroupRef.extend({ request_id: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => telegramDeleteRequest(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_pin",

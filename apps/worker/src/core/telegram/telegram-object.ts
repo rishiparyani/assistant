@@ -18,7 +18,7 @@ import {
   type Actor,
   type Migrations,
 } from "../objects/storage.ts";
-import { ObjectError } from "../objects/errors.ts";
+import { ObjectError, toAppError } from "../objects/errors.ts";
 import {
   TelegramError,
   botInfo,
@@ -361,7 +361,67 @@ const MIGRATIONS: Migrations = [
   alter table form_runs add column option_topics text not null default '[]';
   alter table form_runs add column into_topic integer;
   `,
+  // Deleting waits for the person's own tap in Telegram: what was asked for, how it stands,
+  // and the private message that carries the buttons.
+  `
+  create table delete_requests (
+    id text primary key,
+    user_id text not null,
+    source text not null,
+    what text not null,
+    topic_id text,
+    summary text not null,
+    state text not null,
+    reason text,
+    key text,
+    dm_chat text,
+    dm_tg_id integer,
+    created_at text not null,
+    expires_at text not null,
+    decided_at text
+  ) without rowid;
+  create index delete_requests_user_idx on delete_requests (user_id, state);
+  create index delete_requests_key_idx on delete_requests (user_id, key);
+  create index delete_requests_created_idx on delete_requests (created_at);
+  `,
 ];
+
+/** How long a request to delete waits for its Approve before it runs out. */
+export const DELETE_REQUEST_MS = 30 * 60_000;
+/** How long a request that is over is still told. */
+const DELETE_REQUEST_KEPT_MS = 7 * 24 * 3600_000;
+/** How many requests one person may have waiting in a group. */
+const DELETE_REQUESTS_WAITING = 10;
+
+type DeleteRequestRow = {
+  id: string;
+  user_id: string;
+  source: string;
+  what: string;
+  topic_id: string | null;
+  summary: string;
+  state: string;
+  reason: string | null;
+  key: string | null;
+  dm_chat: string | null;
+  dm_tg_id: number | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+};
+
+/** A request to delete, as told to who asked: nothing of it happens before "done". */
+export interface TelegramDeleteRequestView {
+  id: string;
+  what: "topic" | "kept";
+  topic_id: string | null;
+  /** waiting | approved | done | declined | expired | failed | unsent */
+  state: string;
+  reason: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+}
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
 export const KEEP_MESSAGES = 5000;
@@ -1633,7 +1693,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || !this.owners().includes(userId))
         throw new ObjectError(
           "conflict",
-          `The group was taken off your account while this was being done. The ${thing} was ${done} in Telegram, and nothing of it is kept here.`,
+          `What is kept of the group was erased, or the group was taken off your account, while this was being done. The ${thing} was ${done} in Telegram, and nothing of it is kept here.`,
         );
       const view = o.keep(result, prepared, getMeta(this.sql, "chat_id") === chatId);
       if (key)
@@ -1952,7 +2012,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
             this.sql.exec(`delete from topics where tg_id = ?`, topic);
             // What forms made there is still told, without the topic it pointed at.
             this.sql.exec(`update form_runs set made_topic = null where made_topic = ?`, topic);
-            this.sql.exec(`update form_runs set into_topic = null where into_topic = ?`, topic);
+            // A form still being filled in keeps its pick: Create then says the topic is gone,
+            // rather than posting somewhere the person didn't choose.
+            this.sql.exec(
+              `update form_runs set into_topic = null where into_topic = ? and state = 'done'`,
+              topic,
+            );
           }
           audit(this.sql, actor, {
             action: "telegram.topic_delete",
@@ -1991,6 +2056,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const [messages, entries] = [count("messages"), count("form_runs")];
       this.forgetMessages();
       this.sql.exec(`delete from form_runs`);
+      // Whatever is on its way to Telegram right now (a post, a form's Create, a reply) finds
+      // this changed when it comes back, and keeps nothing: what was erased stays erased.
+      setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
       audit(this.sql, actor, {
         action: "telegram.clear_kept",
         entityType: "telegram_group",
@@ -1999,6 +2067,239 @@ export class TelegramGroupObject extends DurableObject<Env> {
       });
       return { cleared: true as const, messages, entries };
     });
+  }
+
+  private linkerOf(userId: string): string | null {
+    return (JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>)[userId] ?? null;
+  }
+
+  private deleteRequestView(r: DeleteRequestRow): TelegramDeleteRequestView {
+    const waiting = r.state === "waiting";
+    return {
+      id: r.id,
+      what: r.what as "topic" | "kept",
+      topic_id: r.topic_id,
+      state: waiting && r.expires_at <= nowIso() ? "expired" : r.state,
+      reason: r.reason,
+      created_at: r.created_at,
+      expires_at: r.expires_at,
+      decided_at: r.decided_at,
+    };
+  }
+
+  /**
+   * Asks to delete a topic, or to erase what is kept of the group. Nothing is deleted here:
+   * the bot writes to the person privately in Telegram (the account that sent their link
+   * code) with Approve and Decline, and only their tap on Approve there deletes. Whoever
+   * holds the person's token can ask, and can never approve.
+   */
+  async askDelete(
+    actor: Actor,
+    input: { what: "topic"; topicId: string } | { what: "kept" },
+    key: string | null,
+  ): Promise<TelegramDeleteRequestView> {
+    const userId = actor.userId ?? "";
+    this.need(userId);
+    const topicId = input.what === "topic" ? input.topicId : null;
+    const rows = (where: string, ...args: (string | null)[]) =>
+      this.sql
+        .exec<DeleteRequestRow>(
+          `select * from delete_requests where user_id = ? and ${where}`,
+          userId,
+          ...args,
+        )
+        .toArray();
+    if (key) {
+      const taken = rows(`key = ?`, key)[0];
+      if (taken) {
+        if (taken.what !== input.what || taken.topic_id !== topicId)
+          throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
+            reason: "idempotency_key_reused",
+          });
+        return this.deleteRequestView(taken);
+      }
+    }
+    const linker = this.linkerOf(userId);
+    if (!linker)
+      throw new ObjectError(
+        "conflict",
+        "It isn't known which Telegram account is yours in this group, so the bot can't ask you to approve. Get a new link code and send /link with it in the group from your own Telegram account, then ask again.",
+        { reason: "approver_unknown" },
+      );
+    const title = getMeta(this.sql, "title") ?? "";
+    const count = (sql: string) => this.sql.exec<{ n: number }>(sql).one().n;
+    const summary =
+      input.what === "topic"
+        ? `A request from your account asks to delete the topic "${this.topicOf(input.topicId).name}" in "${title}": in Telegram itself, for everyone, with everything said in it. It can't be brought back.`
+        : `A request from your account asks to erase what is kept here of "${title}": ${count(`select count(*) as n from messages`)} messages, ${count(`select count(*) as n from topics`)} topics and ${count(`select count(*) as n from form_runs`)} form entries. Nothing changes in Telegram itself. It can't be brought back.`;
+    const now = nowIso();
+    // The same thing asked again while its request still waits is that request: one message.
+    const same = rows(
+      `state = 'waiting' and expires_at > ? and what = ? and topic_id is ?`,
+      now,
+      input.what,
+      topicId,
+    )[0];
+    if (same) return this.deleteRequestView(same);
+    if (rows(`state = 'waiting' and expires_at > ?`, now).length >= DELETE_REQUESTS_WAITING)
+      throw new ObjectError(
+        "conflict",
+        "Too many requests to delete are waiting for an answer in Telegram. Approve or decline those first.",
+        { reason: "too_many_waiting" },
+      );
+    this.sql.exec(
+      `delete from delete_requests where created_at < ?`,
+      new Date(Date.now() - DELETE_REQUEST_KEPT_MS).toISOString(),
+    );
+    const id = ulid();
+    const chatId = getMeta(this.sql, "chat_id") ?? "";
+    this.sql.exec(
+      `insert into delete_requests (id, user_id, source, what, topic_id, summary, state, key, created_at, expires_at)
+       values (?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+      id,
+      userId,
+      actor.source,
+      input.what,
+      topicId,
+      summary,
+      key,
+      now,
+      new Date(Date.now() + DELETE_REQUEST_MS).toISOString(),
+    );
+    audit(this.sql, actor, {
+      action: "telegram.delete_ask",
+      entityType: "telegram_delete_request",
+      entityId: id,
+      after: { what: input.what, topic_id: topicId },
+    });
+    try {
+      const sent = await sendMessage(
+        this.env,
+        linker,
+        `${summary}\n\nApprove only if you asked for this. It runs out in 30 minutes.`,
+        null,
+        null,
+        [
+          [
+            { text: "Approve", callback_data: `a:${chatId}:${id}:y` },
+            { text: "Decline", callback_data: `a:${chatId}:${id}:n` },
+          ],
+        ],
+      );
+      this.sql.exec(
+        `update delete_requests set dm_chat = ?, dm_tg_id = ? where id = ?`,
+        linker,
+        sent.messageId,
+        id,
+      );
+    } catch (err) {
+      if (!(err instanceof TelegramError)) throw err;
+      // Never left waiting: a message that did arrive after all finds its request over.
+      this.sql.exec(`update delete_requests set state = 'unsent', decided_at = ? where id = ?`, nowIso(), id);
+      throw new ObjectError(
+        "conflict",
+        "The bot couldn't write to you in Telegram, so nothing was asked and nothing is deleted. Open the bot's own chat in Telegram and press Start, then ask again.",
+        { reason: "approver_unreachable" },
+      );
+    }
+    return this.deleteRequestView(rows(`id = ?`, id)[0]!);
+  }
+
+  /** How a request to delete stands, for the person who asked. */
+  async deleteRequest(userId: string, id: string): Promise<TelegramDeleteRequestView> {
+    this.need(userId);
+    const row = this.sql
+      .exec<DeleteRequestRow>(`select * from delete_requests where id = ? and user_id = ?`, id, userId)
+      .toArray()[0];
+    if (!row) throw new ObjectError("not_found", "No such request");
+    return this.deleteRequestView(row);
+  }
+
+  /**
+   * The person tapped Approve or Decline under the bot's private message. Only the Telegram
+   * account the request was sent to counts, once, and only while the request still waits.
+   * A tap delivered again after the deleting stopped half-way carries on under the same key,
+   * so nothing is deleted twice.
+   */
+  async deleteTap(fromTgId: string, id: string, yes: boolean): Promise<{ toast: string }> {
+    const home = this.home();
+    if (home) return home.stub.deleteTap(fromTgId, id, yes);
+    const gone = { toast: "This request isn't here any more." };
+    const step = this.ctx.storage.transactionSync(
+      (): { toast: string; row?: DeleteRequestRow; end?: string } => {
+        const row = this.sql
+          .exec<DeleteRequestRow>(`select * from delete_requests where id = ?`, id)
+          .toArray()[0];
+        if (!row || this.linkerOf(row.user_id) !== fromTgId || row.dm_chat !== fromTgId) return gone;
+        const now = nowIso();
+        const set = (state: string) =>
+          this.sql.exec(`update delete_requests set state = ?, decided_at = ? where id = ?`, state, now, id);
+        if (row.state === "approved")
+          return yes ? { toast: "Approved", row } : { toast: "Already approved." };
+        if (row.state !== "waiting")
+          return { toast: row.state === "declined" ? "Already declined." : "This request is over." };
+        if (row.expires_at <= now) {
+          set("expired");
+          return {
+            toast: "This request ran out. Nothing was deleted.",
+            row,
+            end: "Ran out: nothing was deleted.",
+          };
+        }
+        set(yes ? "approved" : "declined");
+        audit(
+          this.sql,
+          { userId: row.user_id, source: "system" },
+          {
+            action: yes ? "telegram.delete_approve" : "telegram.delete_decline",
+            entityType: "telegram_delete_request",
+            entityId: id,
+            after: { what: row.what },
+          },
+        );
+        return yes
+          ? { toast: "Approved", row }
+          : { toast: "Declined. Nothing was deleted.", row, end: "Declined: nothing was deleted." };
+      },
+    );
+    const row = step.row;
+    if (!row) return { toast: step.toast };
+    let end = step.end;
+    let toast = step.toast;
+    if (!end) {
+      const actor: Actor = { userId: row.user_id, source: row.source as Actor["source"] };
+      let reason: string | null = null;
+      try {
+        if (row.what === "topic")
+          await this.deleteTopic(actor, { topicId: row.topic_id ?? "" }, `approve:${id}`);
+        else await this.clearKept(actor, `approve:${id}`);
+      } catch (err) {
+        const known = toAppError(err);
+        if (!known) throw err;
+        const details = known.details as { reason?: string } | undefined;
+        reason = details?.reason ?? known.code;
+      }
+      this.sql.exec(
+        `update delete_requests set state = ?, reason = ? where id = ? and state = 'approved'`,
+        reason ? "failed" : "done",
+        reason,
+        id,
+      );
+      end = reason
+        ? reason === "topic_delete_unavailable"
+          ? "Approved, but Telegram didn't delete it. The bot must be an admin in the group who may delete messages."
+          : "Approved, but it couldn't be done. Nothing more will be tried; ask again if it is still wanted."
+        : row.what === "topic"
+          ? "Approved: the topic is deleted."
+          : "Approved: what was kept is erased.";
+      toast = reason ? "It couldn't be done." : "Done";
+    }
+    // The buttons go, and the message says how it ended. Not reaching Telegram changes nothing.
+    if (row.dm_chat && row.dm_tg_id !== null)
+      await editMessage(this.env, row.dm_chat, row.dm_tg_id, `${row.summary}\n\n${end}`, []).catch(
+        () => false,
+      );
+    return { toast };
   }
 
   /** Pins a kept message in the group, or takes its pin off. The bot must be an admin who may pin. */
@@ -3872,6 +4173,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const done = await idempotent(this.ctx.storage, key, await hashOf({ unlink: userId }), () => {
       this.need(userId);
       this.sql.exec(`delete from owners where user_id = ?`, userId);
+      // What this person asked to delete and never approved goes with their link.
+      this.sql.exec(`delete from delete_requests where user_id = ?`, userId);
       if (getMeta(this.sql, "reply_user") === userId) this.sql.exec(REPLY_OFF);
       const linkers = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
       delete linkers[userId];

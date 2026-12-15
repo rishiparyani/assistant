@@ -14,6 +14,7 @@ import {
   fakeUnpins,
   initDataHash,
   fakeNext,
+  fakeRewrites,
   fakeSent,
   fakeToasts,
   fakeTopics,
@@ -1070,43 +1071,137 @@ describe("Telegram groups", () => {
     expect((await post("tele-topic-closed-3")).status).toBe(201);
   });
 
-  it("deletes a topic in Telegram once per key, and erases what is kept of a group while its link and forms stay", async () => {
+  it("deletes a topic, or erases what is kept of a group, only after the person's own Approve tap in Telegram", async () => {
     const me = await signUp("Test Tele Clear");
     const { chat, group } = await link(me, forum("Test Clear"));
-    const made = await call(`/api/telegram/groups/${group.id}/topics`, {
-      cookie: me.cookie,
-      body: { name: "Spring clean" },
-      idempotencyKey: "tele-clear-topic",
-    });
-    const { topic } = await json<{ topic: Topic }>(made);
-    const tg = fakeTopics.at(-1)!.topic;
+    const other = await signUp("Test Tele Clear Other");
+    type Ask = { request: { id: string; state: string; reason: string | null; what: string } };
+    const makeTopic = async (name: string) => {
+      const made = await call(`/api/telegram/groups/${group.id}/topics`, {
+        cookie: me.cookie,
+        body: { name },
+        idempotencyKey: `tele-clear-${name}`,
+      });
+      return { topic: (await json<{ topic: Topic }>(made)).topic, tg: fakeTopics.at(-1)!.topic };
+    };
+    const { topic, tg } = await makeTopic("Spring clean");
     await hook(said(chat, 41, "Mops are in the shed", { message_thread_id: tg, is_topic_message: true }));
     await hook(said(chat, 42, "Outside any topic"));
-    const drop = (key: string, cookie = me.cookie, id = topic.id) =>
-      call(`/api/telegram/groups/${group.id}/topics/${id}`, {
-        method: "DELETE",
+    const ask = (key: string, cookie = me.cookie, id = topic.id) =>
+      call(`/api/telegram/groups/${group.id}/topics/${id}/delete-request`, {
         cookie,
+        body: {},
         idempotencyKey: key,
       });
+    const state = async (id: string, cookie = me.cookie) => {
+      const res = await call(`/api/telegram/groups/${group.id}/delete-requests/${id}`, { cookie });
+      return res.status === 200 ? (await json<Ask>(res)).request.state : res.status;
+    };
+    // The private chat of the account that sent the link code (501), and the buttons there.
+    const mine = { id: 501, type: "private" };
+    const press = (id: string, yes: boolean, who = 501, where: Record<string, unknown> = mine) =>
+      hook({
+        callback_query: {
+          id: `approve-${++tapSeq}`,
+          from: { id: who, first_name: "Test" },
+          message: { message_id: 1, chat: where },
+          data: `a:${chat.id}:${id}:${yes ? "y" : "n"}`,
+        },
+      });
     const gone = fakeTopicsDeleted.length;
-    // Telegram says no: nothing is let go of here.
-    fakeNext.refused = true;
-    const refused = await drop("tele-clear-1");
-    expect(refused.status).toBe(409);
-    expect(await json(refused)).toMatchObject({ error: { details: { reason: "topic_delete_unavailable" } } });
-    expect((await topicsOf(me.cookie, group.id)).map((t) => t.id)).toEqual([topic.id]);
-    // Someone else's group, and a topic that isn't there.
-    const other = await signUp("Test Tele Clear Other");
-    expect((await drop("tele-clear-2", other.cookie)).status).toBe(404);
-    expect((await drop("tele-clear-3", me.cookie, "01ARZ3NDEKTSV4RRFFQ69G5FAV")).status).toBe(404);
-    expect((await drop("tele-clear-4")).status).toBe(200);
-    expect((await drop("tele-clear-4")).status).toBe(200);
-    expect(fakeTopicsDeleted.slice(gone)).toEqual([{ chatId: String(chat.id), topic: tg }]);
-    expect(await topicsOf(me.cookie, group.id)).toEqual([]);
-    expect((await messagesOf(me.cookie, group.id)).map((m) => m.text)).not.toContain("Mops are in the shed");
-    expect((await messagesOf(me.cookie, group.id)).map((m) => m.text)).toContain("Outside any topic");
+    const topicIds = async () => (await topicsOf(me.cookie, group.id)).map((t) => t.id);
 
-    // Starting afresh: a form was set up and run, then everything kept is erased.
+    // Someone else's group, and a topic that isn't there: nothing is asked.
+    const asked = fakeSent.length;
+    expect((await ask("tele-clear-1", other.cookie)).status).toBe(404);
+    expect((await ask("tele-clear-2", me.cookie, "01ARZ3NDEKTSV4RRFFQ69G5FAV")).status).toBe(404);
+    // The bot can't write to the person: nothing waits, and they are told what to do.
+    fakeNext.refused = true;
+    const unreachable = await ask("tele-clear-3");
+    expect(unreachable.status).toBe(409);
+    expect(await json(unreachable)).toMatchObject({ error: { details: { reason: "approver_unreachable" } } });
+    expect(fakeSent.length).toBe(asked);
+
+    // Asking deletes nothing: the person gets one private message with the two buttons.
+    const first = await ask("tele-clear-4");
+    expect(first.status).toBe(201);
+    const a = (await json<Ask>(first)).request;
+    expect(a).toMatchObject({ what: "topic", state: "waiting" });
+    expect(fakeSent.length).toBe(asked + 1);
+    const dm = fakeSent.at(-1)!;
+    expect(dm.chatId).toBe("501");
+    expect(dm.text).toContain(`"Spring clean"`);
+    expect(dm.keyboard).toEqual([
+      [
+        { text: "Approve", callback_data: `a:${chat.id}:${a.id}:y` },
+        { text: "Decline", callback_data: `a:${chat.id}:${a.id}:n` },
+      ],
+    ]);
+    // The same key, and the same thing asked again while it waits: the same request, no new message.
+    expect((await json<Ask>(await ask("tele-clear-4"))).request.id).toBe(a.id);
+    expect((await json<Ask>(await ask("tele-clear-5"))).request.id).toBe(a.id);
+    expect(fakeSent.length).toBe(asked + 1);
+    expect(await topicIds()).toEqual([topic.id]);
+    expect(fakeTopicsDeleted.length).toBe(gone);
+    // Only who asked reads how it stands.
+    expect(await state(a.id, other.cookie)).toBe(404);
+
+    // A tap that isn't the person's own counts for nothing: another account, or the button's
+    // data sent from the group.
+    await press(a.id, true, 777, { id: 777, type: "private" });
+    await press(a.id, true, 777, mine);
+    await press(a.id, true, 501, chat);
+    expect(await state(a.id)).toBe("waiting");
+    expect(fakeTopicsDeleted.length).toBe(gone);
+
+    // Declined: nothing goes, and an Approve after it changes nothing.
+    await press(a.id, false);
+    expect(await state(a.id)).toBe("declined");
+    expect(fakeRewrites.at(-1)).toMatchObject({ chatId: "501", keyboard: [] });
+    expect(fakeRewrites.at(-1)!.text).toContain("Declined: nothing was deleted.");
+    await press(a.id, true);
+    expect(await state(a.id)).toBe("declined");
+    expect(await topicIds()).toEqual([topic.id]);
+
+    // Not answered in time: it runs out, and a late Approve deletes nothing.
+    const b = (await json<Ask>(await ask("tele-clear-6"))).request;
+    expect(b.id).not.toBe(a.id);
+    const stub = env.TELEGRAM.getByName(`tg:${chat.id}`);
+    await runInDurableObject(stub, (_o, s) => {
+      s.storage.sql.exec(
+        `update delete_requests set expires_at = ? where id = ?`,
+        new Date(Date.now() - 1000).toISOString(),
+        b.id,
+      );
+    });
+    expect(await state(b.id)).toBe("expired");
+    await press(b.id, true);
+    expect(await state(b.id)).toBe("expired");
+    expect(fakeTopicsDeleted.length).toBe(gone);
+
+    // Approved, but Telegram says no: it is told as failed, and nothing is let go of here.
+    const c = (await json<Ask>(await ask("tele-clear-7"))).request;
+    fakeNext.refused = true;
+    await press(c.id, true);
+    const failed = await json<Ask>(
+      await call(`/api/telegram/groups/${group.id}/delete-requests/${c.id}`, { cookie: me.cookie }),
+    );
+    expect(failed.request).toMatchObject({ state: "failed", reason: "topic_delete_unavailable" });
+    expect(await topicIds()).toEqual([topic.id]);
+
+    // Approved, tapped twice: deleted once, in Telegram and here.
+    const d = (await json<Ask>(await ask("tele-clear-8"))).request;
+    await Promise.all([press(d.id, true), press(d.id, true)]);
+    await press(d.id, true);
+    expect(await state(d.id)).toBe("done");
+    expect(fakeTopicsDeleted.slice(gone)).toEqual([{ chatId: String(chat.id), topic: tg }]);
+    expect(await topicIds()).toEqual([]);
+    expect(fakeRewrites.at(-1)!.text).toContain("Approved: the topic is deleted.");
+    const texts = async () => (await messagesOf(me.cookie, group.id)).map((m) => m.text);
+    expect(await texts()).not.toContain("Mops are in the shed");
+    expect(await texts()).toContain("Outside any topic");
+
+    // Starting afresh: a form was set up and run, then everything kept is asked to go.
     const form = { title: "Chores", steps: [{ label: "Chore", kind: "choice", choices: ["Sweep", "Dust"] }] };
     expect(
       (
@@ -1125,28 +1220,65 @@ describe("Telegram groups", () => {
         )
       ).entries;
     expect(await entries()).toHaveLength(1);
-    const clear = (cookie = me.cookie) =>
-      call(`/api/telegram/groups/${group.id}/kept`, {
-        method: "DELETE",
-        cookie,
-        idempotencyKey: "tele-clear-5",
-      });
-    expect((await clear(other.cookie)).status).toBe(404);
-    const cleared = await clear();
-    expect(cleared.status).toBe(200);
-    expect(await json(cleared)).toMatchObject({ cleared: true, entries: 1 });
-    expect(await messagesOf(me.cookie, group.id)).toEqual([]);
+    const clear = (key: string, cookie = me.cookie) =>
+      call(`/api/telegram/groups/${group.id}/kept/delete-request`, { cookie, body: {}, idempotencyKey: key });
+    expect((await clear("tele-clear-9", other.cookie)).status).toBe(404);
+    const e = (await json<Ask>(await clear("tele-clear-9"))).request;
+    expect(e).toMatchObject({ what: "kept", state: "waiting" });
+    expect(fakeSent.at(-1)!.text).toContain("1 form entries");
+    // A topic asked to go while the clearing waits, approved after it: there is nothing left to delete.
+    const late = await makeTopic("Attic");
+    const f = (await json<Ask>(await ask("tele-clear-10", me.cookie, late.topic.id))).request;
+    expect(await entries()).toHaveLength(1);
+    expect(await texts()).toContain("Outside any topic");
+    await press(e.id, true);
+    expect(await state(e.id)).toBe("done");
+    expect(await texts()).toEqual([]);
     expect(await entries()).toEqual([]);
+    const before = fakeTopicsDeleted.length;
+    await press(f.id, true);
+    expect(await state(f.id)).toBe("failed");
+    expect(fakeTopicsDeleted.length).toBe(before);
+    // A post on its way to Telegram while everything is erased keeps nothing when it lands.
+    let release!: () => void;
+    fakeNext.hold = new Promise<void>((r) => (release = r));
+    const sending = call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Sent just before the clearing" },
+    });
+    for (let i = 0; i < 50 && fakeNext.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.hold).toBeNull();
+    const g = (await json<Ask>(await clear("tele-clear-12"))).request;
+    await press(g.id, true);
+    expect(await state(g.id)).toBe("done");
+    release();
+    expect((await sending).status).toBe(409);
+    expect(await texts()).toEqual([]);
     // The link and the form are still there, and the group goes on as before.
     const forms = await json<{ forms: { command: string }[] }>(
       await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),
     );
-    expect(forms.forms.map((f) => f.command)).toEqual(["chore"]);
+    expect(forms.forms.map((x) => x.command)).toEqual(["chore"]);
     await hook(said(chat, 44, "A fresh start"));
-    expect((await messagesOf(me.cookie, group.id)).map((m) => m.text)).toEqual(["A fresh start"]);
-    // A tap on the erased run's buttons finds nothing, and breaks nothing.
+    expect(await texts()).toEqual(["A fresh start"]);
     await hook(said(chat, 45, "/chore"));
     expect(await entries()).toHaveLength(1);
+
+    // The account that linked isn't known: nothing can be asked, and the way out is told.
+    await runInDurableObject(stub, (_o, s) => {
+      s.storage.sql.exec(`delete from _meta where key = 'linker_tg'`);
+    });
+    const unknown = await clear("tele-clear-11");
+    expect(unknown.status).toBe(409);
+    expect(await json(unknown)).toMatchObject({ error: { details: { reason: "approver_unknown" } } });
+    // Nothing of what was asked or answered is written into the log: only what kind, and ids.
+    const logged = await runInDurableObject(stub, (_o, s) =>
+      s.storage.sql
+        .exec<{ after_json: string | null }>(`select * from _audit where action like 'telegram.delete_%'`)
+        .toArray(),
+    );
+    expect(logged.length).toBeGreaterThan(5);
+    expect(JSON.stringify(logged)).not.toContain("Spring clean");
   });
 
   it("makes a topic once per key, and posts and replies inside it", async () => {
@@ -2541,6 +2673,7 @@ describe("Telegram groups", () => {
       "telegram_topic_create",
       "telegram_topic_delete",
       "telegram_clear",
+      "telegram_delete_request",
       "telegram_pin",
       "telegram_unpin",
       "telegram_unlink",

@@ -920,6 +920,39 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeSent.at(-1)!.text).toContain("What: Bring the test kettle");
   });
 
+  it("makes nothing when the topic picked was deleted before Create", async () => {
+    const { me, chat, group } = await planGroup("Test Form Into Deleted");
+    const trip = await makeTrip(chat, 11);
+    await say(chat, 12, ANU, "/plan");
+    const msg = fakeLastMessageId();
+    await pick(chat, msg, "Packing day");
+    await pick(chat, msg, texts(msg)[0]!);
+    await pick(chat, msg, trip.name);
+    // The person asks for the topic to be deleted, and approves it in the bot's private chat.
+    const { topics: known } = await json<{ topics: { id: string; name: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/topics`, { cookie: me.cookie }),
+    );
+    const id = known.find((t) => t.name === trip.name)!.id;
+    const asked = await call(`/api/telegram/groups/${group.id}/topics/${id}/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+      idempotencyKey: "form-into-deleted-1",
+    });
+    expect(asked.status).toBe(201);
+    await tap(
+      { id: ANU.id, type: "private" } as unknown as Chat,
+      1,
+      ANU,
+      button(fakeSent.at(-1)!.keyboard!, "Approve"),
+    );
+    const posts = fakeSent.length;
+    const topics = fakeTopics.length;
+    await pick(chat, msg, "Create");
+    expect(fakeSent).toHaveLength(posts);
+    expect(fakeTopics).toHaveLength(topics);
+    expect(shown(msg).text).toContain("The topic picked is closed or gone. Tap Change to pick again.");
+  });
+
   it("makes nothing in a topic that was closed after it was picked, and lets go of the pick when the kind changes", async () => {
     const { chat } = await planGroup("Test Form Into Closed");
     const trip = await makeTrip(chat, 11);
