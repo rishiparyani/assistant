@@ -9,6 +9,7 @@ import { getSetting, setSetting } from "../settings.ts";
 import { resetting } from "../reset/service.ts";
 import {
   answerTap,
+  botIdOf,
   botUsername,
   readInitData,
   sendMessage,
@@ -498,12 +499,13 @@ const WEBHOOK_VERSION = "2";
 
 /**
  * Points the bot at this Worker if it isn't yet (the Worker's timer runs this; it does
- * nothing once done). Only the real app does: dev shares the bot's token in some setups, and
+ * nothing once done, until the bot's token is one for another bot). Only the real app does: dev shares the bot's token in some setups, and
  * a bot has one webhook.
  */
 export async function ensureTelegramWebhook(env: Env): Promise<"set" | "already" | "skipped"> {
   if (resetting(env) || env.ENVIRONMENT !== "production" || !telegramConfigured(env)) return "skipped";
-  const want = `${env.BASE_URL}${TELEGRAM_WEBHOOK_PATH}#${WEBHOOK_VERSION}`;
+  // Which bot it was set for is part of it: with another bot's token, the new bot is pointed here too.
+  const want = `${env.BASE_URL}${TELEGRAM_WEBHOOK_PATH}#${WEBHOOK_VERSION}#${botIdOf(env)}`;
   if ((await getSetting(env.DB, "telegram_webhook")) === want) return "already";
   await setSetting(env.DB, "telegram_bot_username", await botUsername(env));
   await setWebhook(env, `${env.BASE_URL}${TELEGRAM_WEBHOOK_PATH}`);

@@ -1594,3 +1594,21 @@ The owner, about starting something new in the group when he isn't around (2026-
 **Also.** The calendar's month is short ("Dec 2026": the long name was cut off in its button) and its last row has Today.
 
 **Not done.** Topics made by hand or by another tool are not offered (only what forms made is known to belong to something). Past ones stay offered until their topic is closed.
+
+## 2026-12-15: Checks by what changed
+
+**Why.** The owner (2026-12-15): "the reason why Assistant is working slow is because it's running the entire pipeline which was there for Gigspree, which is not needed for this. Can we make this one quicker? I'm not saying to skip tests and stuff, but I think we are testing things which are not required for this purpose." A change to the Telegram groups feature took about ten minutes of checks on its pull request and eleven more on `main` before it was live.
+
+**Found on the way.** The worker's tests were meant to run in three parts at once (decision "A quicker pipeline"), but the part number never reached the test runner (`pnpm … test -- --shard=1/3` hands it over as a word, not an option), so each part ran every test file: the whole suite three times over, on every pull request and again on `main`. The parts now call the runner directly (`exec vitest run --shard=…`).
+
+**What.** `scripts/ci-scope.sh` names a change's scope from the files it touches. When every file is the Telegram feature's own (`apps/worker/src/core/telegram/`, `apps/worker/test/telegram*`, `apps/e2e/journeys/telegram-*`) or only words (docs, tasks, Markdown), the scope is `telegram` and the checks are:
+
+- typecheck and lint of the whole repository, as before;
+- the worker's Telegram tests, plus the tests that read every tool and table (`mcp`, `admin`, `schema`);
+- the Telegram page's journeys on the built site.
+
+Left out for that scope: the other packages' tests, the other worker tests and the other journeys, none of which read those files. Anything else, and any change the script can't work out, runs everything. A change to a workflow or to the script itself runs everything. The same rule decides the checks on `main` before a deploy.
+
+**Not done.** No other scopes yet; add one the same way when another self-contained part of the app is worked on for a while.
+
+**A replaced bot (same day).** The owner deleted the Telegram bot and made a new one; the app never pointed the new bot at itself, because it remembered the webhook as set by address alone. What is remembered now includes which bot it was set for (the number at the start of the token, which is not secret), so a token for another bot is registered on the timer's next run. Groups, forms and voices are kept by the group's own number and carry over.

@@ -2446,6 +2446,10 @@ describe("Telegram groups", () => {
     const prod = { ...(env as unknown as Env), ENVIRONMENT: "production" } as Env;
     expect(await ensureTelegramWebhook(prod)).toBe("set");
     expect(await ensureTelegramWebhook(prod)).toBe("already");
+    // Another bot's token (the bot was replaced): the new bot is pointed here, once.
+    const swapped = { ...prod, TELEGRAM_BOT_TOKEN: "424242:made-up-token-for-tests" } as Env;
+    expect(await ensureTelegramWebhook(swapped)).toBe("set");
+    expect(await ensureTelegramWebhook(swapped)).toBe("already");
     const health = await json<{ telegram_webhook: boolean }>(await call("/api/health"));
     expect(health.telegram_webhook).toBe(true);
   });
