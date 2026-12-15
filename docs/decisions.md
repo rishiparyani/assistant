@@ -1612,3 +1612,7 @@ Left out for that scope: the other packages' tests, the other worker tests and t
 **Not done.** No other scopes yet; add one the same way when another self-contained part of the app is worked on for a while.
 
 **A replaced bot (same day).** The owner deleted the Telegram bot and made a new one; the app never pointed the new bot at itself, because it remembered the webhook as set by address alone. What is remembered now includes which bot it was set for (the number at the start of the token, which is not secret), so a token for another bot is registered on the timer's next run. Groups, forms and voices are kept by the group's own number and carry over.
+
+## 2026-12-15: Pins are the assistant's to manage
+
+The owner: "there are too many pins", then "if the assistant can unpin it, then I think we can have multiple pins, and the gigs that are over, we can remove them from the pin." The app could pin (a page posted with `pin`) but never unpin. Two tools, `telegram_pin` and `telegram_unpin`, act on one kept message by id. Which pins should go, and when something is over, is for the person's assistant to decide from what it reads (rule 15: no workflow in code; and a date in a form's answer is the person's words, which the app does not read for meaning). The app keeps no list of pins: Telegram and people pin too.

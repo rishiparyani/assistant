@@ -11,6 +11,7 @@ import {
   fakeLastMessageId,
   fakeMembers,
   fakePins,
+  fakeUnpins,
   initDataHash,
   fakeNext,
   fakeSent,
@@ -2435,10 +2436,39 @@ describe("Telegram groups", () => {
       "telegram_persona_remove",
       "telegram_topics",
       "telegram_topic_create",
+      "telegram_pin",
+      "telegram_unpin",
       "telegram_unlink",
     ]);
     expect(tools.find((t) => t.name === "telegram_unlink")?.description).toContain("needs confirmation");
     expect(tools.find((t) => t.name === "telegram_read")?.annotations.readOnlyHint).toBe(true);
+  });
+
+  it("pins a message and takes the pin off, once per key, only for who linked the group", async () => {
+    const me = await signUp("Test Tele Pin");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 21, "Bins go out on Thursday"));
+    const [message] = (await json<{ messages: { id: string }[] }>(await read(me.cookie, group.id))).messages;
+    const pin = (method: "PUT" | "DELETE", key: string, cookie = me.cookie, id = message!.id) =>
+      call(`/api/telegram/groups/${group.id}/messages/${id}/pin`, { method, cookie, idempotencyKey: key });
+    const [pins, unpins] = [fakePins.length, fakeUnpins.length];
+    const done = await pin("PUT", "tele-pin-1");
+    expect(done.status).toBe(200);
+    expect(await json(done)).toMatchObject({ message_id: message!.id, pinned: true });
+    // The same request again changes nothing more.
+    expect((await pin("PUT", "tele-pin-1")).status).toBe(200);
+    expect(fakePins.slice(pins)).toEqual([{ chatId: String(chat.id), messageId: 21 }]);
+    expect(await json(await pin("DELETE", "tele-pin-2"))).toMatchObject({ pinned: false });
+    expect(fakeUnpins.slice(unpins)).toEqual([{ chatId: String(chat.id), messageId: 21 }]);
+    // A message that isn't there, someone else's group, and Telegram saying no.
+    expect((await pin("DELETE", "tele-pin-3", me.cookie, "01ARZ3NDEKTSV4RRFFQ69G5FAV")).status).toBe(404);
+    const other = await signUp("Test Tele Pin Other");
+    expect((await pin("DELETE", "tele-pin-4", other.cookie)).status).toBe(404);
+    fakeNext.refused = true;
+    const refused = await pin("DELETE", "tele-pin-5");
+    expect(refused.status).toBe(409);
+    expect(await json(refused)).toMatchObject({ error: { details: { reason: "pin_unavailable" } } });
+    expect(fakeUnpins.slice(unpins)).toHaveLength(1);
   });
 
   it("registers the webhook only on the real app", async () => {

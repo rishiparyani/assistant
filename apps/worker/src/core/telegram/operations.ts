@@ -5,6 +5,7 @@ import { z } from "zod";
 import { defineOperation } from "../operations.ts";
 import {
   createTelegramTopic,
+  pinTelegramMessage,
   telegramTopics,
   linkCode,
   pollTelegramGroup,
@@ -526,6 +527,26 @@ export const telegramOperations = [
     http: { method: "POST", path: "/telegram/groups/:group_id/topics", status: 201 },
     input: GroupRef.extend({ name: z.string().trim().min(1).max(128) }),
     handler: (ctx, i) => createTelegramTopic(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_pin",
+    tool: "telegram_pin",
+    description:
+      "Pin one message in a linked Telegram group (its id from telegram_read, telegram_send or telegram_form_entries), without a notification. Everyone in the group sees the pin. The bot must be an admin there who may pin messages. Pin only what the person asked to pin.",
+    kind: "write",
+    http: { method: "PUT", path: "/telegram/groups/:group_id/messages/:message_id/pin" },
+    input: GroupRef.extend({ message_id: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => pinTelegramMessage(ctx, i, true),
+  }),
+  defineOperation({
+    id: "core.telegram_unpin",
+    tool: "telegram_unpin",
+    description:
+      "Take the pin off one message in a linked Telegram group (its id from telegram_read or telegram_form_entries), for example once what it was about is over. The message itself stays. The bot must be an admin there who may pin messages.",
+    kind: "write",
+    http: { method: "DELETE", path: "/telegram/groups/:group_id/messages/:message_id/pin" },
+    input: GroupRef.extend({ message_id: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => pinTelegramMessage(ctx, i, false),
   }),
   defineOperation({
     id: "core.telegram_unlink",

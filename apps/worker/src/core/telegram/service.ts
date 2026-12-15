@@ -440,6 +440,20 @@ export async function createTelegramTopic(ctx: OpUserCtx, i: { group_id: string;
   return { group: { id: link.id, title: link.title }, topic };
 }
 
+export async function pinTelegramMessage(
+  ctx: OpUserCtx,
+  i: { group_id: string; message_id: string },
+  pinned: boolean,
+) {
+  const link = await myLink(ctx, i.group_id);
+  const done = await telegramGroupOf(ctx.objects, link.chat_id).setPin(
+    { userId: ctx.user.id, source: ctx.source },
+    { messageId: i.message_id, pinned },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...done };
+}
+
 export async function unlinkTelegramGroup(ctx: OpUserCtx, i: { group_id: string }) {
   const row = await ctx.d1
     .prepare(`select id, chat_id, title, deleted_at from telegram_links where id = ? and user_id = ?`)
