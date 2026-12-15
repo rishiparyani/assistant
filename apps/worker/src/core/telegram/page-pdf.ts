@@ -1,0 +1,153 @@
+// A page's numbered list as a one-page sheet to print (decision "A page that is an app"): one
+// line per row with its number, title and tag; a row made of parts is one line with its tags,
+// and its parts in small print under it. Written by hand as a plain PDF with the three type
+// faces every reader has, so nothing is added to the app for it. Those faces have only the
+// Western European letters: other signs are written plainly ("b" for a flat) or left out.
+
+import type { ListBlock } from "./pages.ts";
+
+const W = 595.28;
+const H = 841.89;
+const L = 48;
+const R = W - 48;
+const TOP = 46;
+const BOTTOM = 34;
+const HEAD = 46;
+
+/** What the sheet's faces can show. */
+const plain = (s: string) =>
+  s
+    .replace(/♭/g, "b")
+    .replace(/♯/g, "#")
+    .replace(/[−–—]/g, "-")
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/…/g, "...")
+    .replace(/·/g, "\xb7")
+    .replace(/[^\x20-\x7e\xa1-\xff]/g, "")
+    .trim();
+
+/** Roughly how wide words are (in parts of the type size): the sheet only needs it to cut a long title short. */
+const wide = (s: string, size: number, bold: boolean) => s.length * size * (bold ? 0.56 : 0.5);
+const cut = (s: string, size: number, bold: boolean, room: number) => {
+  if (wide(s, size, bold) <= room) return s;
+  let out = s;
+  while (out.length > 3 && wide(out + "...", size, bold) > room) out = out.slice(0, -1);
+  return out.trimEnd() + "...";
+};
+const lit = (s: string) => `(${s.replace(/[\\()]/g, (c) => "\\" + c)})`;
+const n = (x: number) => x.toFixed(2);
+
+type Line = ListBlock["rows"][number] | { head: string };
+
+export function listPdf(
+  title: string,
+  under: string,
+  block: Pick<ListBlock, "rows" | "spare_heading">,
+): Uint8Array {
+  const isPause = (r: Line): r is { id: string; divider: string } => "divider" in r;
+  const real = block.rows.filter((r) => !isPause(r));
+  const main = block.rows.filter((r) => isPause(r) || !("spare" in r && r.spare));
+  const spare = real.filter((r) => "spare" in r && r.spare);
+  const spareName = block.spare_heading ?? "Spare";
+  const order: Line[] = [...main, ...(spare.length ? [{ head: spareName }] : []), ...spare];
+  const parts = (r: Line) => ("parts" in r && r.parts?.length ? r.parts : null);
+  const tall = (r: Line, rh: number) =>
+    "head" in r ? rh + 8 : isPause(r) ? rh + 4 : parts(r) ? rh * 1.62 : rh;
+  // The largest rows that fit everything on one page; else smaller ones over several.
+  let rh = 14;
+  let one = false;
+  for (let t = 16; t >= 11; t -= 0.5)
+    if (TOP + HEAD + order.reduce((a, r) => a + tall(r, t), 0) <= H - BOTTOM) {
+      rh = t;
+      one = true;
+      break;
+    }
+  const fs = rh * 0.72;
+  const small = rh * 0.5;
+
+  const pages: string[] = [];
+  let out: string[] = [];
+  const text = (font: 1 | 2 | 3, size: number, grey: number, x: number, y: number, s: string) =>
+    out.push(`BT /F${font} ${n(size)} Tf ${n(grey)} g ${n(x)} ${n(H - y)} Td ${lit(s)} Tj ET`);
+  const rule = (y: number, width: number, grey: number) =>
+    out.push(`${n(grey)} G ${n(width)} w ${n(L)} ${n(H - y)} m ${n(R)} ${n(H - y)} l S`);
+  // Courier's letters are all 0.6 of the size wide, so what is set in it can be put flush right or in the middle.
+  const mono = (s: string, size: number) => s.length * size * 0.6;
+
+  let y = TOP;
+  text(2, 18, 0.08, L, y + 14, cut(plain(title), 18, true, R - L));
+  if (under) text(1, 9, 0.4, L, y + 28, cut(plain(under), 9, false, R - L));
+  y += HEAD - 8;
+  rule(y, 1.2, 0.08);
+  y += 8;
+  let num = 0;
+  let sp = 0;
+  for (const r of order) {
+    const h = tall(r, rh);
+    if (!one && y + h > H - BOTTOM) {
+      pages.push(out.join("\n"));
+      out = [];
+      y = TOP;
+    }
+    const base = y + rh * 0.72;
+    if ("head" in r) {
+      text(2, small + 1.5, 0.43, L, y + h - 5, plain(r.head).toUpperCase());
+      rule(y + h - 1, 0.8, 0.08);
+      y += h;
+      continue;
+    }
+    if (isPause(r)) {
+      out.push(`0.08 g ${n(L)} ${n(H - (y + 2 + rh))} ${n(R - L)} ${n(rh)} re f`);
+      const word = cut(plain(r.divider).toUpperCase(), fs - 1.5, true, R - L - 20);
+      text(3, fs - 1.5, 1, W / 2 - mono(word, fs - 1.5) / 2, y + 2 + rh * 0.7, word);
+      y += h;
+      continue;
+    }
+    const ps = parts(r);
+    const tag = plain(ps ? ps.map((p) => p.tag || "-").join(" \xb7 ") : r.tag || "-").slice(0, 40);
+    const tagW = mono(tag, fs);
+    text(3, fs, 0.08, R - tagW, base, tag);
+    const mark = r.spare ? `${spareName.charAt(0).toUpperCase()}${++sp}` : String(++num);
+    text(2, fs - 1, 0.5, L + 16 - wide(mark, fs - 1, true), base, plain(mark));
+    text(2, fs, 0.08, L + 26, base, cut(plain(r.title), fs, true, R - tagW - 14 - (L + 26)));
+    if (ps)
+      text(
+        1,
+        small + 1,
+        0.43,
+        L + 26,
+        base + rh * 0.6,
+        cut(plain(ps.map((p) => p.title).join("  \xb7  ")), small + 1, false, R - (L + 26)),
+      );
+    y += h;
+    rule(y, 0.5, 0.87);
+  }
+  pages.push(out.join("\n"));
+
+  // The file: a catalogue, the pages, the three faces, then each page and what is drawn on it.
+  const objects: string[] = [];
+  const kids = pages.map((_, i) => `${6 + i * 2} 0 R`).join(" ");
+  objects.push(`<< /Type /Catalog /Pages 2 0 R >>`);
+  objects.push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  for (const face of ["Helvetica", "Helvetica-Bold", "Courier-Bold"])
+    objects.push(`<< /Type /Font /Subtype /Type1 /BaseFont /${face} /Encoding /WinAnsiEncoding >>`);
+  for (const [i, body] of pages.entries()) {
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents ${7 + i * 2} 0 R >>`,
+    );
+    objects.push(`<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
+  }
+  let file = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";
+  const at: number[] = [];
+  objects.forEach((o, i) => {
+    at.push(file.length);
+    file += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = file.length;
+  file += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const a of at) file += `${String(a).padStart(10, "0")} 00000 n \n`;
+  file += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  // Every character is one byte (the faces' own numbering), so places counted in characters are places in the file.
+  return Uint8Array.from(file, (c) => c.charCodeAt(0) & 0xff);
+}
