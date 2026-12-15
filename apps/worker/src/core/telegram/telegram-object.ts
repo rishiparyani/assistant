@@ -2363,8 +2363,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
     const save = (p: DeleteProgress) =>
       this.sql.exec(`update delete_requests set progress = ? where id = ?`, JSON.stringify(p), requestId);
-    const start = read();
-    const run = { deleted: 0, missing: 0, refused: 0 };
     for (let n = 0; n < DELETE_MESSAGES_PER_RUN; n++) {
       const p = read();
       const tg = t.ids[p.next];
@@ -2390,7 +2388,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // The group taken off, or moved, while Telegram was answering: nothing here is theirs now.
       if (getMeta(this.sql, "chat_id") !== chatId || !this.owners().includes(actor.userId ?? ""))
         return read();
-      run[how]++;
       this.ctx.storage.transactionSync(() => {
         if (how !== "refused") {
           this.letGoOf(tg);
@@ -2399,6 +2396,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
           // its way to Telegram at this moment: it is in Telegram, and told as not kept). Done
           // with each message, so the fence holds while the rest are still being deleted.
           setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
+          // Logged with the change itself, so whatever stops the run later leaves no change
+          // unlogged. How it went, never a word of the message.
+          audit(this.sql, actor, {
+            action: "telegram.messages_delete",
+            entityType: "telegram_group",
+            entityId: chatId,
+            after: { message: how === "deleted" ? "deleted" : "not_found" },
+          });
         }
         save({
           next: p.next + 1,
@@ -2409,17 +2414,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         });
       });
     }
-    const end = read();
-    if (end.next !== start.next)
-      this.ctx.storage.transactionSync(() => {
-        audit(this.sql, actor, {
-          action: "telegram.messages_delete",
-          entityType: "telegram_group",
-          entityId: chatId,
-          after: { deleted: run.deleted, not_found: run.missing, refused: run.refused },
-        });
-      });
-    return end;
+    return read();
   }
 
   /** Lets go of everything kept of one message Telegram no longer has. In a transaction. */

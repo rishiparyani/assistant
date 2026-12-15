@@ -13,6 +13,7 @@ import {
   fakeMessagesDeleted,
   fakeTopicsDeleted,
   fakeUndeletable,
+  fakeDeleteGone,
   deleteOne,
 } from "../src/core/telegram/client.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
@@ -269,13 +270,8 @@ describe("Telegram groups: topics and deleting", () => {
         )
         .toArray(),
     );
-    expect(log.map((l) => l.after_json)).toEqual([
-      '{"deleted":3,"not_found":0,"refused":0}',
-      '{"deleted":0,"not_found":0,"refused":1}',
-      '{"deleted":1,"not_found":0,"refused":0}',
-      '{"deleted":1,"not_found":0,"refused":0}',
-      '{"deleted":1,"not_found":0,"refused":0}',
-    ]);
+    // One entry with each message let go of (a refused one changed nothing here).
+    expect(log.map((l) => l.after_json)).toEqual(Array.from({ length: 6 }, () => '{"message":"deleted"}'));
   });
 
   // Owner, 2026-12-15: a delete said "done" and the messages were still there.
@@ -386,6 +382,41 @@ describe("Telegram groups: topics and deleting", () => {
       (_o, st) => st.storage.sql.exec(`select count(*) as n from erased_ids`).one().n,
     );
     expect(left).toBe(0);
+  });
+
+  it("logs each message deleted, even when Telegram stops the run part-way", async () => {
+    const me = await signUp("Test Tele Sweep Gone");
+    const { chat, group } = await link(me, forum("Test Sweep Gone"));
+    for (const id of [71, 72, 73]) await hook(said(chat, id, `Test line ${id}`));
+    const asked = await call(`/api/telegram/groups/${group.id}/messages/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+      idempotencyKey: "tele-gone-1",
+    });
+    const { request } = await json<{ request: { id: string } }>(asked);
+    // The bot is taken out of the group after Telegram deleted the first message.
+    fakeDeleteGone.add(72);
+    await hook({
+      callback_query: {
+        id: "sweep-gone-1",
+        from: { id: 501, first_name: "Test" },
+        message: { message_id: 1, chat: { id: 501, type: "private" } },
+        data: `a:${chat.id}:${request.id}:y`,
+      },
+    });
+    fakeDeleteGone.delete(72);
+    const state = await json<{ request: { state: string; deleted: number } }>(
+      await call(`/api/telegram/groups/${group.id}/delete-requests/${request.id}`, { cookie: me.cookie }),
+    );
+    expect(state.request).toMatchObject({ state: "failed", deleted: 1 });
+    const log = await runInDurableObject(env.TELEGRAM.getByName(`tg:${chat.id}`), (_o, s) =>
+      s.storage.sql
+        .exec<{ after_json: string }>(
+          `select after_json from _audit where action = 'telegram.messages_delete'`,
+        )
+        .toArray(),
+    );
+    expect(log.map((l) => l.after_json)).toEqual(['{"message":"deleted"}']);
   });
 
   it("deletes nothing when the group got a new id from Telegram between the asking and the Approve", async () => {

@@ -403,6 +403,8 @@ export const fakeMessagesDeleted: { chatId: string; messageIds: number[] }[] = [
 
 /** TESTS ONLY: messages the stand-in won't delete (as for one older than 48 hours), and the ones it deleted. */
 export const fakeUndeletable = new Set<number>();
+/** TESTS ONLY: messages for which the stand-in answers as if the bot had been removed from the chat. */
+export const fakeDeleteGone = new Set<number>();
 /** TESTS ONLY: the stand-in waits on `hold` before answering for message `id`. */
 export const fakeDeleteHold: { id: number | null; hold: Promise<void> | null } = { id: null, hold: null };
 const fakeDeleted = new Set<string>();
@@ -429,6 +431,7 @@ export async function deleteOne(
             fakeDeleteHold.hold = null;
             await hold;
           }
+          if (fakeDeleteGone.has(messageId)) throw new TelegramError(403, "gone");
           if (fakeUndeletable.has(messageId)) return "refused" as const;
           const key = `${chatId}:${messageId}`;
           if (fakeDeleted.has(key)) return "missing" as const;
