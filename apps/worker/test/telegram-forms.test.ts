@@ -25,8 +25,12 @@ import { formPage, whenOf } from "../src/core/telegram/form-page.ts";
 import {
   calendarDay,
   calendarMonth,
+  clockAnswer,
   dateOptions,
+  drawRun,
   fill,
+  pastTime,
+  timeFloor,
   todayIn,
   type FormSpec,
 } from "../src/core/telegram/forms.ts";
@@ -198,9 +202,9 @@ describe("Guided forms in a Telegram group", () => {
         { text: "Can't make it", callback_data: "c:1" },
       ],
     ]);
-    // The people who wrote in the group are named, each where their name stands.
+    // The people who wrote in the group are named, each where their name stands; never the
+    // one who made it (already named in "From").
     expect(post.mentions!.map((m) => [m.userId, post.text.slice(m.offset, m.offset + m.length)])).toEqual([
-      ["702", "Test Biju"],
       ["701", "Test Anu"],
     ]);
     expect(shown(msg)).toMatchObject({ keyboard: [] });
@@ -282,22 +286,27 @@ describe("Guided forms in a Telegram group", () => {
     await Promise.all([tap(chat, msg, ANU, half), tap(chat, msg, ANU, half)]);
     expect(shown(msg).text).toContain("✓ How long: 5 hrs 30 min");
     expect(shown(msg).text).toContain("▸ Start? Pick the hour.");
-    expect(labels().slice(0, 2)).toEqual([
-      ["1", "2", "3", "4", "5", "6"],
-      ["7", "8", "9", "10", "11", "12"],
+    // The hours with AM or PM, four to a row, so no label is cut short on a phone.
+    expect(labels().slice(0, 6)).toEqual([
+      ["12 AM", "1 AM", "2 AM", "3 AM"],
+      ["4 AM", "5 AM", "6 AM", "7 AM"],
+      ["8 AM", "9 AM", "10 AM", "11 AM"],
+      ["12 PM", "1 PM", "2 PM", "3 PM"],
+      ["4 PM", "5 PM", "6 PM", "7 PM"],
+      ["8 PM", "9 PM", "10 PM", "11 PM"],
     ]);
-    await press("12");
+    await press("12 PM");
+    expect(shown(msg).text).toContain("▸ Start? 12 PM, and the minutes?");
     expect(labels()).toEqual([
-      ["12:00 AM", "12:15 AM", "12:30 AM", "12:45 AM"],
-      ["12:00 PM", "12:15 PM", "12:30 PM", "12:45 PM"],
+      ["12:00", "12:15", "12:30", "12:45"],
       ["Back", "Skip", "Stop"],
     ]);
     await press("Back");
-    await press("7");
-    const evening = button(shown(msg).keyboard, "7:30 PM");
+    await press("7 PM");
+    const evening = button(shown(msg).keyboard, "7:30");
     // A time of another hour than the one picked answers nothing.
     await tap(chat, msg, ANU, evening.replace(/t1930$/, "t2030"));
-    expect(shown(msg).text).toContain("▸ Start? Pick the time.");
+    expect(shown(msg).text).toContain("▸ Start? 7 PM, and the minutes?");
     await tap(chat, msg, ANU, evening);
     expect(shown(msg).text).toContain("✓ Start: 7:30 PM");
     expect(shown(msg).text).toContain("Is this right?");
@@ -315,6 +324,107 @@ describe("Guided forms in a Telegram group", () => {
       { label: "How long", value: "1 hr" },
       { label: "Start", value: "7:30 PM" },
     ]);
+  });
+
+  // Owner, 2026-12-15: "Fix 1 and 2" (a time already gone was taken; the maker was named twice).
+  it("asks again for a time for today that has gone by, and names nobody when only its maker wrote", async () => {
+    const me = await signUp("Test Form Past");
+    const chat = newChat("Test Form Past");
+    const group = await link(me, chat);
+    const meet = {
+      title: "Meet",
+      steps: [
+        { label: "Day", kind: "date" },
+        { label: "Start", kind: "time" },
+      ],
+      buttons: ["I'm in"],
+      mention: true,
+    };
+    expect((await setForm(me.cookie, group.id, meet, "meet")).status).toBe(200);
+    await say(chat, 10, ANU, "/meet");
+    const msg = fakeLastMessageId();
+    const press = (text: string) => tap(chat, msg, ANU, button(shown(msg).keyboard, text));
+    const days = shown(msg)
+      .keyboard.flat()
+      .map((b) => b.text);
+    await press(days[1]!);
+    await press("12 AM");
+    await press("12:00");
+    expect(shown(msg).text).toContain("Is this right?");
+    // The day becomes today while the summary is showing (as when it was picked just before
+    // midnight): 12:00 AM today has gone by, so Create asks for the time again.
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(`update form_runs set answers = ?`, JSON.stringify([days[0], "12:00 AM"]));
+    });
+    const posts = fakeSent.length;
+    await press("Create");
+    expect(fakeSent).toHaveLength(posts);
+    expect(shown(msg).text).toContain("That time has passed. Pick another.");
+    expect(shown(msg).text).toContain("▸ Start?");
+    // The day can be picked again from here, without starting over (what "Another day" sends
+    // when no time is left today).
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Stop").replace(/:x$/, ":dd"));
+    expect(shown(msg).text).toContain("▸ Day?");
+    // Another day, then Create: posted, and with only its maker having written, no names under it.
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(
+        `update form_runs set answers = ?, step = 2, back = 0, rev = rev + 1, draw = 1`,
+        JSON.stringify([days[1], "12:00 AM"]),
+      );
+    });
+    await runDurableObjectAlarm(stubOf(chat));
+    await press("Create");
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(fakeSent.at(-1)!.text).toContain("From Test Anu");
+    expect(fakeSent.at(-1)!.mentions ?? []).toEqual([]);
+    expect(fakeSent.at(-1)!.text.trim().endsWith("Test Anu")).toBe(true);
+    expect(fakeSent.at(-1)!.text).not.toMatch(/Test Anu\s*\n\s*\nTest Anu/);
+  });
+
+  it("keeps the time of a form whose words are out, even once that time has gone by", async () => {
+    const me = await signUp("Test Form Past Posted");
+    const chat = newChat("Test Form Past Posted");
+    const group = await link(me, chat);
+    const meet = {
+      title: "Meet",
+      steps: [
+        { label: "Day", kind: "date" },
+        { label: "Start", kind: "time" },
+      ],
+      buttons: ["I'm in", "Can't make it"],
+      poll: true,
+    };
+    expect((await setForm(me.cookie, group.id, meet, "meet")).status).toBe(200);
+    await say(chat, 10, ANU, "/meet");
+    const msg = fakeLastMessageId();
+    const press = (text: string) => tap(chat, msg, ANU, button(shown(msg).keyboard, text));
+    const days = shown(msg)
+      .keyboard.flat()
+      .map((b) => b.text);
+    await press(days[1]!);
+    await press("12 AM");
+    await press("12:00");
+    // The words go out, the poll is refused; then the day is today and its time has gone by.
+    fakePollDown.on = true;
+    await press("Create");
+    expect(shown(msg).text).toContain("didn't take the poll");
+    const posted = fakeSent.at(-1)!.text;
+    const answers = JSON.stringify([days[0], "12:00 AM"]);
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(`update form_runs set answers = ?`, answers);
+    });
+    // Create again posts the poll for the answers the words were made from: never asked again.
+    const posts = fakeSent.length;
+    await press("Create");
+    expect(shown(msg).text).not.toContain("That time has passed");
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(fakeSent.at(-1)!.poll).toBeDefined();
+    expect(fakeSent.slice(0, posts).at(-1)!.text).toBe(posted);
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      expect(state.storage.sql.exec<{ answers: string }>(`select answers from form_runs`).one().answers).toBe(
+        answers,
+      );
+    });
   });
 
   it("makes one thing however often Create is tapped or delivered", async () => {
@@ -1335,6 +1445,36 @@ describe("Guided forms in a Telegram group", () => {
     expect(fakeSent.at(-1)!.text).toContain("What: Bring the test kettle");
   });
 
+  // Owner, 2026-12-15: "since I had created a rehearsal from the gig chat, then ideally the
+  // rehearsal should be associated to that gig".
+  it("takes the topic a form was started in as its topic step's answer, when the step offers it", async () => {
+    const { chat } = await planGroup("Test Form From Topic");
+    const trip = await makeTrip(chat, 11);
+    const inside = { message_thread_id: trip.topic, is_topic_message: true };
+    await say(chat, 12, ANU, "/plan", inside);
+    let msg = fakeLastMessageId();
+    await pick(chat, msg, "Packing day");
+    await pick(chat, msg, texts(msg)[0]!);
+    // Not asked: the trip whose topic it was started in is the answer.
+    expect(shown(msg).text).toContain(`✓ For which trip: ${trip.name}`);
+    expect(shown(msg).text).toContain("Is this right?");
+    // Still changeable from the summary: asked then, with the choices.
+    await pick(chat, msg, "Change");
+    await pick(chat, msg, "For which trip");
+    expect(shown(msg).text).toContain("▸ For which trip?");
+    await pick(chat, msg, trip.name);
+    const topics = fakeTopics.length;
+    await pick(chat, msg, "Create");
+    expect(fakeTopics).toHaveLength(topics);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: trip.topic });
+    // Started in a topic the step doesn't offer (here, the packing day's own): asked as usual.
+    await say(chat, 13, ANU, "/plan", { message_thread_id: 4242, is_topic_message: true });
+    msg = fakeLastMessageId();
+    await pick(chat, msg, "Packing day");
+    await pick(chat, msg, texts(msg)[0]!);
+    expect(shown(msg).text).toContain("▸ For which trip?");
+  });
+
   it("makes nothing when the topic picked was deleted before Create", async () => {
     const { me, chat, group } = await planGroup("Test Form Into Deleted");
     const trip = await makeTrip(chat, 11);
@@ -1478,6 +1618,72 @@ describe("Guided forms in a Telegram group", () => {
     expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Picnic"] } }] })).toBe(200);
     expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Trip"] } }] })).toBe(200);
     expect(await bad({})).toBe(200);
+  });
+
+  // Owner, 2026-12-15: a time for today that had already gone was taken, and "10:00 AM"
+  // buttons were cut short on a phone.
+  it("offers only times still to come on today, and finds a time for today that has gone by", () => {
+    const spec: FormSpec = {
+      title: "Meet",
+      timezone: "Asia/Kolkata",
+      steps: [
+        { label: "Day", kind: "date" },
+        { label: "Start", kind: "time" },
+      ],
+      create: { topic: null, text: null, buttons: [], mention: false },
+    };
+    // 8:43 PM in India.
+    const now = new Date("2026-12-15T15:13:00Z");
+    const today = dateOptions(spec.steps[0]!, now, "Asia/Kolkata")[0]!;
+    const tomorrow = dateOptions(spec.steps[0]!, now, "Asia/Kolkata")[1]!;
+    expect(today).toBe("Tue 15 Dec");
+    expect(timeFloor(spec, [today, null], 1, now)).toBe(20 * 60 + 43);
+    expect(timeFloor(spec, [tomorrow, null], 1, now)).toBeNull();
+    expect(pastTime(spec, [today, "3:30 PM"], now)).toBe(1);
+    expect(pastTime(spec, [today, "9:00 PM"], now)).toBeNull();
+    expect(pastTime(spec, [tomorrow, "3:30 PM"], now)).toBeNull();
+    // A typed time is left as typed.
+    expect(pastTime(spec, [today, "after lunch"], now)).toBeNull();
+    const run = {
+      id: "01JTESTRUN0000000000000000",
+      command: "meet",
+      spec,
+      fromId: "701",
+      fromName: "Test Anu",
+      step: 1,
+      visit: 1,
+      locked: false,
+      menu: false,
+      cal: "",
+      awaiting: false,
+      options: [],
+      answers: [today, null],
+      state: "open" as const,
+      note: "",
+    };
+    const labels = (k: { text: string }[][]) => k.map((row) => row.map((b) => b.text));
+    expect(labels(drawRun(run, now).keyboard).slice(0, 1)).toEqual([["8 PM", "9 PM", "10 PM", "11 PM"]]);
+    expect(labels(drawRun({ ...run, cal: "h20" }, now).keyboard)[0]).toEqual(["8:45"]);
+    // Another day: every hour, and a whole hour's quarters.
+    expect(
+      drawRun({ ...run, answers: [tomorrow, null] }, now)
+        .keyboard.slice(0, 6)
+        .flat(),
+    ).toHaveLength(24);
+    expect(labels(drawRun({ ...run, answers: [tomorrow, null], cal: "h10" }, now).keyboard)[0]).toEqual([
+      "10:00",
+      "10:15",
+      "10:30",
+      "10:45",
+    ]);
+    // Late at night nothing is left today: the day can be picked again, not only Stop.
+    const late = new Date("2026-12-15T18:20:00Z");
+    const empty = drawRun(run, late);
+    expect(empty.text).toContain("No time is left today. Pick another day.");
+    expect(labels(empty.keyboard)).toEqual([["Another day", "Stop"]]);
+    // A tap for a time that has gone by answers nothing.
+    expect(clockAnswer(spec.steps[1]!, "h20", "2030", 20 * 60 + 43)).toBeNull();
+    expect(clockAnswer(spec.steps[1]!, "h20", "2045", 20 * 60 + 43)).toBe("8:45 PM");
   });
 
   it("reads a command, a day and a filled-in line as what they are", () => {
