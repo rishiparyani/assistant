@@ -72,7 +72,11 @@ import {
   personaCalled,
   personaKeys,
   voiced,
+  LOOKUPS_MAX,
   REPLY_MAX_OUTPUT,
+  REPLY_TOOLS,
+  SAID_MAX,
+  lookedUp,
   personaKey,
   replyMessages,
   type Persona,
@@ -4049,10 +4053,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!asked.length) return null;
     const recent = this.sql
       .exec<{
+        id: string;
         from_name: string;
         text: string;
       }>(
-        `select from_name, text from messages where topic is ? and tg_id < ? and text <> ''
+        `select id, from_name, text from messages where topic is ? and tg_id < ? and text <> ''
          order by tg_id desc limit 25`,
         p.topic,
         p.tgIds[0]!,
@@ -4064,7 +4069,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
         id: string;
         title: string;
         body: string;
-      }>(`select id, title, body from pages where deleted_at is null order by updated_at desc limit 8`)
+      }>(
+        // The pages of the part of the chat the bot was addressed in come first, so they are
+        // the last to be cut when there is much to hand over.
+        `select id, title, body from pages where deleted_at is null
+         order by (topic is ?) desc, updated_at desc limit 8`,
+        p.topic,
+      )
       .toArray();
     const entries = this.sql
       .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 12`)
@@ -4081,7 +4092,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }).format(new Date()),
       persona: this.personaNow(),
       kept: this.noteRows().map((n) => ({ text: n.text, from: n.name, on: n.at.slice(0, 10) })),
+      answered: this.pageLive(p.topic, null)
+        .polls.slice(0, 6)
+        .map((a) => ({
+          question: a.question,
+          options: a.options.map((o) => ({ text: o.text, people: o.people })),
+          waiting: a.waiting,
+        })),
       pages: pages.map((r) => ({
+        id: r.id,
         title: r.title,
         sections: plainSections(JSON.parse(r.body) as PageBody, this.pageMarks(r.id)),
       })),
@@ -4094,15 +4113,107 @@ export class TelegramGroupObject extends DurableObject<Env> {
           answers: spec.steps.map((s, i) => ({ label: s.label, value: answers[i] ?? null })),
         };
       }),
-      recent: recent.map((m) => ({ from: m.from_name, text: m.text })),
+      recent: recent.map((m) => ({ id: m.id, from: m.from_name, text: m.text })),
       asked,
     };
   }
 
   /**
+   * What the bot may look up before it answers (`REPLY_TOOLS` in replies.ts): reading only,
+   * from this group's own messages, pages and form entries. What the model asks for is taken
+   * as plain values (an id, some words); anything else finds nothing.
+   */
+  private lookUp(name: string, given: unknown): string {
+    const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
+    const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+    const cut = (m: { id: string; text: string }) =>
+      m.text.length > SAID_MAX
+        ? `${m.text.slice(0, SAID_MAX)} [cut: ${m.text.length - SAID_MAX} more characters, message ${m.id}]`
+        : m.text;
+    const entryTimezone = () => {
+      const r = this.sql
+        .exec<{ spec: string }>(`select spec from form_runs where state = 'done' order by id desc limit 1`)
+        .toArray()[0];
+      return r ? (JSON.parse(r.spec) as FormSpec).timezone : "Asia/Kolkata";
+    };
+    if (name === "find_messages") {
+      const words = text(a.words, 100);
+      const from = text(a.from, 60);
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(text(a.day, 10)) ? text(a.day, 10) : "";
+      if (!words && !from && !day) return "Say what to look for: words, who said it, or the day.";
+      const like = (s: string) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const zone = entryTimezone();
+      const dayOf = (at: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date(at));
+      // The newest few thousand only: a search never reads the whole of a long chat.
+      const hits = this.sql
+        .exec<{
+          id: string;
+          at: string;
+          from_name: string;
+          text: string;
+        }>(
+          `select id, at, from_name, text from (
+             select id, tg_id, at, from_name, text from messages order by tg_id desc limit 3000
+           ) where text <> '' and text like ?1 escape '\\' and from_name like ?2 escape '\\'
+           order by tg_id desc limit 400`,
+          like(words),
+          like(from),
+        )
+        .toArray()
+        .filter((m) => !day || dayOf(m.at) === day)
+        .slice(0, 15);
+      return hits.length
+        ? hits.map((m) => `[message ${m.id}] ${dayOf(m.at)}, ${m.from_name}: ${cut(m)}`).join("\n")
+        : "Nothing found.";
+    }
+    if (name === "read_message") {
+      const m = this.sql
+        .exec<{
+          at: string;
+          from_name: string;
+          text: string;
+        }>(`select at, from_name, text from messages where id = ?`, text(a.id, 40))
+        .toArray()[0];
+      return m ? `${m.at.slice(0, 10)}, ${m.from_name}: ${m.text}` : "No such message in this group.";
+    }
+    if (name === "read_page") {
+      const id = text(a.id, 40);
+      const page = this.pageRow(id);
+      if (!page) return "No such page in this group.";
+      return [
+        `Page: ${page.title}`,
+        ...plainSections(JSON.parse(page.body) as PageBody, this.pageMarks(id), true).flatMap((s) => [
+          ...(s.heading ? [`  ${s.heading}`] : []),
+          ...s.items.map((i) => `  - ${i}`),
+        ]),
+      ].join("\n");
+    }
+    if (name === "read_entries") {
+      const skip =
+        typeof a.skip === "number" && Number.isInteger(a.skip) && a.skip > 0 ? Math.min(a.skip, 5000) : 0;
+      const rows = this.sql
+        .exec<RunRow>(`select * from form_runs where state = 'done' order by id desc limit 20 offset ?`, skip)
+        .toArray();
+      return rows.length
+        ? rows
+            .map((r) => {
+              const spec = JSON.parse(r.spec) as FormSpec;
+              const answers = JSON.parse(r.answers) as (string | null)[];
+              return `${spec.title} (from ${r.from_name}): ${spec.steps
+                .map((s, i) => (answers[i] ? `${s.label}: ${answers[i]}` : ""))
+                .filter(Boolean)
+                .join("; ")}`;
+            })
+            .join("\n")
+        : "No more entries.";
+    }
+    return "There is no such lookup.";
+  }
+
+  /**
    * Answers what is waiting, once: it is taken off the list before the model is asked, so a
    * model or a Telegram that doesn't answer never becomes two replies in front of the group.
-   * The model has no tools; what it says is posted as plain words.
+   * The model may only look things up in this group (`lookUp`); what it says is posted as plain words.
    */
   private async replyNow(): Promise<void> {
     const [p, ...rest] = this.repliesWaiting();
@@ -4136,7 +4247,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!context) return;
       outcome = "no_model";
       stopTyping = this.keepTyping(chatId, p.topic);
-      const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT, {
+        tools: REPLY_TOOLS,
+        max: LOOKUPS_MAX,
+        // Read here, from what this group's object keeps: nothing else is in reach.
+        run: (name, args) => Promise.resolve(lookedUp(this.lookUp(name, args))),
+      });
       stopTyping();
       const content = asked.content;
       why = content === null ? asked.why : "";

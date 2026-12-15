@@ -356,10 +356,15 @@ export function blocksView(
 }
 
 /** A page's words as plain sections: what the bot's own answers are handed (replies.ts). */
-export function plainSections(body: PageBody, marks: MarkRow[] = []): PageBody["sections"] {
+export function plainSections(
+  body: PageBody,
+  marks: MarkRow[] = [],
+  /** Every row there is, with its notes and links (a page opened in full). */
+  full = false,
+): PageBody["sections"] {
   const out = [...body.sections];
   for (const b of blocksView(body.blocks ?? [], marks, null)) {
-    // The polls are in the chat itself, where the bot already reads them.
+    // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
     if (b.type === "events") {
       out.push({
@@ -391,21 +396,36 @@ export function plainSections(body: PageBody, marks: MarkRow[] = []): PageBody["
       let n = 0;
       out.push({
         heading: b.heading,
-        items: b.rows
-          .slice(0, 60)
-          .map((r) =>
-            "divider" in r
-              ? `(${r.divider})`
-              : [
-                  `${r.spare ? "spare" : ++n}. ${r.title}`,
-                  r.tag,
-                  ...(r.people ?? []).map((p) => `${p.role}: ${p.name}`),
-                  ...(r.parts ?? []).map((p) => p.title),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-                  .slice(0, 300),
-          ),
+        items: b.rows.slice(0, full ? b.rows.length : 60).map((r) =>
+          "divider" in r
+            ? `(${r.divider})`
+            : [
+                `${r.spare ? "spare" : ++n}. ${r.title}`,
+                ...(full ? [r.sub] : []),
+                r.tag,
+                ...(full ? [r.tag_mark] : []),
+                ...(r.people ?? []).map((p) => `${p.role}: ${p.name}`),
+                ...(r.parts ?? []).map((p) =>
+                  full
+                    ? [
+                        p.title,
+                        p.sub,
+                        p.tag,
+                        p.note,
+                        p.url,
+                        ...(p.links ?? []).map((l) => `${l.text}: ${l.url}`),
+                      ]
+                        .filter(Boolean)
+                        .join(", ")
+                    : p.title,
+                ),
+                ...(full && r.note ? [`note: ${r.note}`] : []),
+                ...(full ? (r.links ?? []).map((l) => `${l.text}: ${l.url}`) : []),
+              ]
+                .filter(Boolean)
+                .join(" · ")
+                .slice(0, full ? 2000 : 300),
+        ),
       });
     }
   }
