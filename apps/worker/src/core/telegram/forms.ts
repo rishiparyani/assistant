@@ -12,7 +12,8 @@ export interface FormStep {
    * `choice`: buttons; `date`: the coming days as buttons; `text`: a typed line; `topic`: the
    * open topics this group's forms made, as buttons (or none): what is made is then posted in
    * the topic picked instead of a new one; `duration`: hours, then minutes, as buttons ("5 hrs
-   * 30 min"); `time`: the hour, then the minutes and AM or PM, as buttons ("7:30 PM").
+   * 30 min"); `time`: the hour with AM or PM, then the minutes, as buttons ("7:30 PM"); after
+   * a date step answered with today, only times still to come.
    */
   kind: "choice" | "date" | "text" | "topic" | "duration" | "time";
   choices?: string[];
@@ -223,29 +224,83 @@ export function timeText(hour: number, minute: number): string {
   return `${hour % 12 || 12}:${two(minute)} ${hour < 12 ? "AM" : "PM"}`;
 }
 
-/** The hour tapped on a duration or time step, as what the run remembers ("h5"); null when it isn't offered. */
+/** An hour of the day as a button reads: "12 AM", "7 PM". */
+const hourText = (h: number) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+
+/**
+ * The hour tapped on a duration step (how many hours) or a time step (the hour of the day, 0
+ * to 23), as what the run remembers ("h5"); null when it isn't offered.
+ */
 export function hourPicked(step: FormStep, raw: string): string | null {
   if (!/^\d{1,2}$/.test(raw)) return null;
   const h = Number(raw);
-  const ok =
-    step.kind === "duration"
-      ? h <= (step.hours ?? DURATION_HOURS)
-      : step.kind === "time" && h >= 1 && h <= 12;
+  const ok = step.kind === "duration" ? h <= (step.hours ?? DURATION_HOURS) : step.kind === "time" && h <= 23;
   return ok ? `h${h}` : null;
+}
+
+/** A time's words ("7:30 PM") as minutes into the day; null for anything else (a typed answer). */
+function minutesOf(text: string): number | null {
+  const hit = /^(\d{1,2}):(\d{2}) (AM|PM)$/.exec(text);
+  if (!hit) return null;
+  return ((Number(hit[1]) % 12) + (hit[3] === "PM" ? 12 : 0)) * 60 + Number(hit[2]);
+}
+
+/**
+ * The earliest a time step may be answered with, in minutes into the day: when the nearest
+ * date step before it was answered with today (in the form's time zone), the time now there;
+ * otherwise null (any time, since the day isn't today or isn't known).
+ */
+export function timeFloor(
+  spec: FormSpec,
+  answers: (string | null)[],
+  step: number,
+  now: Date,
+): number | null {
+  for (let i = step - 1; i >= 0; i--) {
+    if (spec.steps[i]?.kind !== "date" || !stepShown(spec, answers, i) || !answers[i]) continue;
+    const today = dateOptions({ label: "", kind: "date" }, now, spec.timezone)[0];
+    if (answers[i] !== today) return null;
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: spec.timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now);
+    const num = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    return num("hour") * 60 + num("minute");
+  }
+  return null;
+}
+
+/** A time step whose answer has gone by (its day is today and the time is past); null when none. */
+export function pastTime(spec: FormSpec, answers: (string | null)[], now: Date): number | null {
+  for (let i = 0; i < spec.steps.length; i++) {
+    if (spec.steps[i]!.kind !== "time" || !stepShown(spec, answers, i)) continue;
+    const at = answers[i] ? minutesOf(answers[i]!) : null;
+    const floor = timeFloor(spec, answers, i, now);
+    if (at !== null && floor !== null && at <= floor) return i;
+  }
+  return null;
 }
 
 /**
  * The answer for the last tap of a duration step (all its minutes, "330") or a time step (the
  * time on a 24-hour clock, "1930"), given the hour picked before; null when the two don't fit.
  */
-export function clockAnswer(step: FormStep, picked: string, raw: string): string | null {
+export function clockAnswer(
+  step: FormStep,
+  picked: string,
+  raw: string,
+  floor: number | null = null,
+): string | null {
   const hour = /^h(\d{1,2})$/.exec(picked)?.[1];
   if (hour === undefined || hourPicked(step, hour) !== picked || !/^\d{1,4}$/.test(raw)) return null;
   const n = Number(raw);
   if (step.kind === "duration")
     return n > 0 && Math.floor(n / 60) === Number(hour) && QUARTERS.includes(n % 60) ? durationText(n) : null;
   const [h, m] = [Math.floor(n / 100), n % 100];
-  return h < 24 && (h % 12 || 12) === Number(hour) && QUARTERS.includes(m) ? timeText(h, m) : null;
+  const gone = floor !== null && h * 60 + m <= floor;
+  return h < 24 && h === Number(hour) && QUARTERS.includes(m) && !gone ? timeText(h, m) : null;
 }
 
 const inRows = (buttons: Keyboard[number], width: number): Keyboard => {
@@ -254,20 +309,31 @@ const inRows = (buttons: Keyboard[number], width: number): Keyboard => {
   return out;
 };
 
-/** A duration or time step as buttons: the hours first, then the rest for the hour picked. */
-function clockRows(run: FormRun, step: FormStep): { ask: string; keyboard: Keyboard } {
+/**
+ * A duration or time step as buttons: the hours first, then the rest for the hour picked.
+ * Short labels, four to a row at most, so none is cut short on a phone ("10:00 AM" was).
+ */
+function clockRows(run: FormRun, step: FormStep, now: Date): { ask: string; keyboard: Keyboard } {
+  const floor = step.kind === "time" ? timeFloor(run.spec, run.answers, run.step, now) : null;
+  const toCome = (minutes: number) => floor === null || minutes > floor;
   const hour = /^h(\d{1,2})$/.exec(run.cal)?.[1];
   const button = (text: string, action: string) => ({ text, callback_data: data(run, action) });
   if (hour === undefined) {
-    const hours =
-      step.kind === "duration"
-        ? Array.from({ length: (step.hours ?? DURATION_HOURS) + 1 }, (_, h) => h)
-        : Array.from({ length: 12 }, (_, i) => i + 1);
+    if (step.kind === "duration")
+      return {
+        ask: "How many hours?",
+        keyboard: inRows(
+          Array.from({ length: (step.hours ?? DURATION_HOURS) + 1 }, (_, h) => button(String(h), `h${h}`)),
+          5,
+        ),
+      };
+    // An hour with a quarter still to come today (every hour on another day).
+    const hours = Array.from({ length: 24 }, (_, h) => h).filter((h) => toCome(h * 60 + 45));
     return {
-      ask: step.kind === "duration" ? "How many hours?" : "Pick the hour.",
+      ask: hours.length ? "Pick the hour." : "No time is left today.",
       keyboard: inRows(
-        hours.map((h) => button(String(h), `h${h}`)),
-        step.kind === "duration" ? 5 : 6,
+        hours.map((h) => button(hourText(h), `h${h}`)),
+        4,
       ),
     };
   }
@@ -278,10 +344,12 @@ function clockRows(run: FormRun, step: FormStep): { ask: string; keyboard: Keybo
       keyboard: [QUARTERS.filter((m) => h + m > 0).map((m) => button(String(m), `u${h * 60 + m}`))],
     };
   return {
-    ask: "Pick the time.",
-    keyboard: [h % 12, (h % 12) + 12].map((on) =>
-      QUARTERS.map((m) => button(timeText(on, m), `t${on * 100 + m}`)),
-    ),
+    ask: `${hourText(h)}, and the minutes?`,
+    keyboard: [
+      QUARTERS.filter((m) => toCome(h * 60 + m)).map((m) =>
+        button(`${h % 12 || 12}:${two(m)}`, `t${h * 100 + m}`),
+      ),
+    ],
   };
 }
 
@@ -454,7 +522,7 @@ export function drawRun(run: FormRun, now = new Date()): { text: string; keyboar
     };
   }
   if (clockStep(step)) {
-    const clock = clockRows(run, step);
+    const clock = clockRows(run, step, now);
     const more: Keyboard[number] = [];
     if (run.cal) more.push({ text: "Back", callback_data: data(run, "q") });
     if (step.other) more.push({ text: "Something else", callback_data: data(run, "o") });

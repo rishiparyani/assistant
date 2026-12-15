@@ -35,6 +35,8 @@ export class TelegramError extends Error {
     readonly kind: "not_set_up" | "gone" | "busy" | "refused" | "unreachable",
     /** Telegram's "no" to an edit only because the message already reads so. */
     readonly same = false,
+    /** Telegram's "no" to a delete only because it found no such message. */
+    readonly missing = false,
   ) {
     super(`Telegram ${kind} (${status})`);
     this.name = "TelegramError";
@@ -67,7 +69,12 @@ async function post<T>(env: TelegramClientEnv, method: string, body: unknown): P
             .then((b) => String((b as { description?: unknown }).description ?? ""))
             .catch(() => "")
         : "";
-    throw new TelegramError(res.status, kind, why.includes("message is not modified"));
+    throw new TelegramError(
+      res.status,
+      kind,
+      why.includes("message is not modified"),
+      why.includes("message to delete not found"),
+    );
   }
   return ((await res.json()) as { result: T }).result;
 }
@@ -394,21 +401,40 @@ export async function setCommands(
 /** TESTS ONLY: the messages the stand-in was asked to delete, newest call last. */
 export const fakeMessagesDeleted: { chatId: string; messageIds: number[] }[] = [];
 
+/** TESTS ONLY: messages the stand-in won't delete (as for one older than 48 hours), and the ones it deleted. */
+export const fakeUndeletable = new Set<number>();
+const fakeDeleted = new Set<string>();
+
 /**
- * Deletes up to a hundred messages in a chat, for everyone. Telegram skips the ones it can't
- * delete and doesn't say which; it throws when it refuses the whole call.
+ * Deletes one message for everyone and says how it went: deleted; missing (Telegram found no
+ * such message: already deleted, or never there); refused (older than 48 hours, or the bot
+ * may not delete it). One at a time because Telegram's call for many says nothing about which
+ * it deleted. Not reaching Telegram, Telegram being busy, or the bot no longer in the chat
+ * throws.
  */
-export async function deleteMessages(
+export async function deleteOne(
   env: TelegramClientEnv,
   chatId: string,
-  messageIds: number[],
-): Promise<void> {
-  if (isFake(env))
-    return fakeCall(
-      () => void fakeMessagesDeleted.push({ chatId, messageIds }),
-      () => undefined,
-    );
-  await post(env, "deleteMessages", { chat_id: chatId, message_ids: messageIds });
+  messageId: number,
+): Promise<"deleted" | "missing" | "refused"> {
+  try {
+    if (isFake(env))
+      return await fakeCall(
+        () => void fakeMessagesDeleted.push({ chatId, messageIds: [messageId] }),
+        () => {
+          if (fakeUndeletable.has(messageId)) return "refused" as const;
+          const key = `${chatId}:${messageId}`;
+          if (fakeDeleted.has(key)) return "missing" as const;
+          fakeDeleted.add(key);
+          return "deleted" as const;
+        },
+      );
+    await post(env, "deleteMessage", { chat_id: chatId, message_id: messageId });
+    return "deleted";
+  } catch (err) {
+    if (err instanceof TelegramError && err.status === 400) return err.missing ? "missing" : "refused";
+    throw err;
+  }
 }
 
 /** TESTS ONLY: whether members may send polls in each chat as the stand-in was last told, and whether it says no. */
