@@ -488,6 +488,44 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent).toHaveLength(before + 21);
   });
 
+  it("keeps nothing from an answer that was being made while the notes were erased", async () => {
+    const { me, chat, group } = await ready("Test Reply Notes Erased");
+    const notes = async () =>
+      (
+        await json<{ notes: { text: string }[] }>(
+          await call(`/api/telegram/groups/${group.id}/notes`, { cookie: me.cookie }),
+        )
+      ).notes.map((n) => n.text);
+    await naming(chat, 70, "fake_test_bot", "Test remember: the spare key is with the neighbour");
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(await notes()).toEqual(["the spare key is with the neighbour"]);
+    // Asked to keep it again; the notes are erased while the model is thinking.
+    await naming(chat, 71, "fake_test_bot", "Test remember: the spare key is with the neighbour again");
+    let release = () => {};
+    fakeReply.hold = new Promise<void>((r) => (release = r));
+    const answering = runDurableObjectAlarm(stubOf(chat));
+    for (let i = 0; i < 100 && fakeReply.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeReply.hold).toBeNull();
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/notes`, {
+          method: "DELETE",
+          cookie: me.cookie,
+          idempotencyKey: "tele-note-erased-1",
+        })
+      ).status,
+    ).toBe(200);
+    release();
+    await answering;
+    // What it said is posted; what it would have kept is not.
+    expect(fakeSent.at(-1)!.text).toBe("Test noted.");
+    expect(await notes()).toEqual([]);
+    // The next thing asked to be kept is kept as usual.
+    await naming(chat, 72, "fake_test_bot", "Test remember: the meter is under the stairs");
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(await notes()).toEqual(["the meter is under the stairs"]);
+  });
+
   it("keeps a short note when asked to, hands it back next time, and lets the person who set it up see and erase it", async () => {
     const { me, chat, group } = await ready("Test Reply Notes");
     const notes = async (cookie = me.cookie) => call(`/api/telegram/groups/${group.id}/notes`, { cookie });

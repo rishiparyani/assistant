@@ -2913,6 +2913,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     /** Still the group, and the numbering of messages, the answer was made for. */
     const sameGroup = () =>
       (getMeta(this.sql, "linked_gen") ?? "0") === linked && getMeta(this.sql, "chat_id") === chatId;
+    // Notes erased while the model thinks: what it kept may be the very thing that was erased
+    // (it was handed the old notes), so its note is dropped. What it says is still posted.
+    const erased = getMeta(this.sql, "notes_erased") ?? "0";
     let outcome = "nothing_asked";
     try {
       if (!context) return;
@@ -2926,7 +2929,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const { say: text, note } = splitNote(content?.trim().slice(0, 1500) ?? "");
       // Turned off, or the group taken off, while the model was thinking: nothing is said or kept.
       if (getMeta(this.sql, "reply_user") !== user || !sameGroup()) return void (outcome = "turned_off");
-      if (note) this.keepNote(note, context.asked[0]!.from);
+      if (note && (getMeta(this.sql, "notes_erased") ?? "0") === erased)
+        this.keepNote(note, context.asked[0]!.from);
       if (!text) return;
       outcome = "not_posted";
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
@@ -3033,6 +3037,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (input.noteId === null) this.sql.exec(`delete from notes`);
       else if (this.sql.exec(`delete from notes where id = ?`, input.noteId).rowsWritten === 0)
         throw new ObjectError("not_found", "No such note in this group");
+      setMeta(this.sql, "notes_erased", String(Number(getMeta(this.sql, "notes_erased") ?? "0") + 1));
       audit(this.sql, actor, {
         action: input.noteId === null ? "telegram.notes_clear" : "telegram.note_remove",
         entityType: "telegram_group",
