@@ -1026,6 +1026,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     /** The topics where the bot was addressed and will answer. */
     const told = new Set<number | null>();
     let voice: string | null = null;
+    let menu = false;
     let app: { text: string; links: ButtonInput[] } | null = null;
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
@@ -1071,10 +1072,24 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       // The bot was addressed (once per message, however often it is delivered). A line a
       // form took as its answer was for the form, even when sent as a reply to the bot.
+      // A command the bot acts on (its own, or a form's) is not a question to it as well, even
+      // when it names the bot or replies to it.
       const forForm = forms.start !== null || forms.draw.length > 0;
-      if (m.addressed && !seen && !m.editedAt && !forForm && this.noteAddressed(m.tgId, m.topic ?? null))
+      const ownCommand = m.persona !== undefined || m.command === "help" || m.command === "app";
+      if (
+        m.addressed &&
+        !seen &&
+        !m.editedAt &&
+        !forForm &&
+        !ownCommand &&
+        this.noteAddressed(m.tgId, m.topic ?? null)
+      )
         told.add(m.topic ?? null);
-      if (m.persona !== undefined && !m.editedAt && !seen) voice = this.personaCommand(m);
+      if (m.persona !== undefined && !m.editedAt && !seen) {
+        const said = this.personaCommand(m);
+        voice = said?.text ?? null;
+        menu = said?.menu ?? false;
+      }
       // "/help", unless a form made before it was the bot's own goes by that name.
       if (m.command === "help" && !seen && !m.editedAt && m.fromId && forms.start === null)
         voice = this.helpCommand(m.at);
@@ -1094,7 +1109,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const chatId = getMeta(this.sql, "chat_id");
       if (chatId && this.replyRoom()) for (const topic of told) await sendTyping(this.env, chatId, topic);
     }
-    if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
+    if (voice && menu) await this.sayVoices(voice, m0?.topic ?? null).catch(() => undefined);
+    else if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
     const opened = app as { text: string; links: ButtonInput[] } | null;
     if (opened) await this.sayLinks(opened.text, opened.links, m0?.topic ?? null).catch(() => undefined);
     return "kept";
@@ -1261,8 +1277,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ])
       this.sql.exec(`delete from ${table}`);
     // The marks of what was erased go with the numbers they were about (a group that moved
-    // counts its messages from one again).
-    this.sql.exec(`delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics')`);
+    // counts its messages from one again), and so does the voices list "/persona" posted: its
+    // buttons do nothing from here on.
+    this.sql.exec(
+      `delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics', 'voices_menu', 'voice_taps', 'voices_redraw')`,
+    );
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
       `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
@@ -1673,6 +1692,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .toArray())
       await this.formContinue(id).catch(() => undefined);
     await this.replyNow().catch(() => undefined);
+    // The voices list owed a drawing after a pick that Telegram didn't take.
+    if (getMeta(this.sql, "voices_redraw") !== null) {
+      const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as { tg: number } | null;
+      if (shown) await this.redrawVoices(shown.tg).catch(() => undefined);
+      else this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+    }
     // An approved delete of messages with more left to delete carries on.
     for (const row of this.sql
       .exec<DeleteRequestRow>(`select * from delete_requests where state = 'approved' and what = 'messages'`)
@@ -3899,42 +3924,231 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * "/persona name" in the group: taken only from the Telegram account of someone who linked
-   * the group (noted when they sent their link code). Returns what the bot says back, or
-   * null (anyone else is not answered at all). In `receive`'s transaction.
+   * Who a voice picked in the group is logged for: anyone there may pick one (the owner's
+   * choice, 2026-12-15), and it is the account answering is turned on by (or the first who
+   * linked the group) that the change is kept under, never who in the group tapped.
    */
-  private personaCommand(m: IncomingMessage): string | null {
-    const mine = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
-    const owner = m.fromId ? this.owners().find((u) => mine[u] === m.fromId) : undefined;
+  private voiceActor(tgId: string | null): string | undefined {
+    if (!tgId) return undefined;
+    const owners = this.owners();
+    const user = getMeta(this.sql, "reply_user");
+    return user && owners.includes(user) ? user : owners[0];
+  }
+
+  /** A voice picked in the group: logged like the same change made from the app (who, and only whether a voice is in use). */
+  private votedVoice(owner: string, had: boolean) {
+    audit(
+      this.sql,
+      { userId: owner, source: "system" },
+      {
+        action: "telegram.persona_pick",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        before: { voice: had },
+        after: { voice: getMeta(this.sql, "persona") !== null },
+      },
+    );
+  }
+
+  /**
+   * "/persona name" in the group, from anyone there. Returns what the bot says back (`menu`:
+   * with the voices as buttons, for "/persona" alone), or null (nobody linked it). In
+   * `receive`'s transaction.
+   */
+  private personaCommand(m: IncomingMessage): { text: string; menu: boolean } | null {
+    const owner = this.voiceActor(m.fromId);
     if (!owner) return null;
     const had = getMeta(this.sql, "persona") !== null;
-    /** Like the same change made from the app: who, and only whether a voice is in use. */
-    const noted = () =>
-      audit(
-        this.sql,
-        { userId: owner, source: "system" },
-        {
-          action: "telegram.persona_pick",
-          entityType: "telegram_group",
-          entityId: getMeta(this.sql, "chat_id") ?? "",
-          before: { voice: had },
-          after: { voice: getMeta(this.sql, "persona") !== null },
-        },
-      );
     const names = this.personas().map((p) => p.name);
     const list = names.length ? `Voices: ${names.join(", ")}, or "plain".` : "No voices are set up yet.";
     const want = personaKey(m.persona ?? "");
-    if (!want) return `Answering ${this.personaNow() ? `as ${this.personaNow()!.name}` : "plainly"}. ${list}`;
+    if (!want)
+      return names.length
+        ? { text: this.voicesText(), menu: true }
+        : { text: `Answering plainly. ${list}`, menu: false };
     if (want === "plain" || want === "off") {
       this.usePersona(null);
-      noted();
-      return "Answering plainly from now on.";
+      this.votedVoice(owner, had);
+      return { text: "Answering plainly from now on.", menu: false };
     }
     const hit = personaCalled(this.personas(), want);
-    if (!hit) return `No voice called that. ${list}`;
+    if (!hit) return { text: `No voice called that. ${list}`, menu: false };
     this.usePersona(hit.name);
-    noted();
-    return `Answering as ${hit.name} from now on.`;
+    this.votedVoice(owner, had);
+    return { text: `Answering as ${hit.name} from now on.`, menu: false };
+  }
+
+  private voicesText(): string {
+    const now = this.personaNow();
+    return `Answering ${now ? `as ${now.name}` : "plainly"}. Pick the voice I answer in:`;
+  }
+
+  /** The voices as buttons ("v:<n>" in the list as it was drawn, "v:p" for plain), the one in use ticked. */
+  private voicesKeyboard(names: string[]): Keyboard {
+    const now = getMeta(this.sql, "persona");
+    const tick = (on: boolean, text: string) => (on ? `✓ ${text}` : text);
+    const buttons = [
+      ...names.map((n, i) => ({ text: tick(personaKey(n) === now, n), callback_data: `v:${i}` })),
+      { text: tick(now === null, "Plain"), callback_data: "v:p" },
+    ];
+    const rows: Keyboard = [];
+    for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+    return rows;
+  }
+
+  /**
+   * Posts the voices to pick from. The list is noted with the message, so a tap means the
+   * voice that was under it then, and only the newest list is taken.
+   */
+  private async sayVoices(text: string, topic: number | null): Promise<void> {
+    const chatId = getMeta(this.sql, "chat_id");
+    const user = this.owners()[0];
+    if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
+    const names = this.personas().map((p) => p.name);
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
+    const sent = await sendMessage(this.env, chatId, text, null, topic, this.voicesKeyboard(names));
+    if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || getMeta(this.sql, "chat_id") !== chatId)
+      return;
+    const id = ulid();
+    this.sql.exec(
+      `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic)
+       values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?) on conflict (tg_id) do nothing`,
+      id,
+      sent.messageId,
+      sent.at,
+      text,
+      user,
+      topic,
+    );
+    setMeta(this.sql, "voices_menu", JSON.stringify({ tg: sent.messageId, names }));
+    audit(
+      this.sql,
+      { userId: user, source: "system" },
+      {
+        action: "telegram.say",
+        entityType: "telegram_message",
+        entityId: id,
+        after: { tg_id: sent.messageId, chars: text.length, reply_to: null, topic },
+      },
+    );
+  }
+
+  /**
+   * A tap on one of the voices "/persona" listed, by anyone in the group: taken only from the
+   * newest list. `tapId` is Telegram's own for the tap and `seq` its number for the delivery:
+   * the same tap delivered again is answered as before, and a tap older than the last one
+   * taken changes nothing, so neither undoes a newer pick. Returns the toast, and the list as
+   * it now reads.
+   */
+  async voiceTap(
+    chat: TelegramChat,
+    messageId: number,
+    fromId: string,
+    data: string,
+    tapId: string,
+    seq: number,
+  ): Promise<{ toast: string; redraw: boolean }> {
+    const home = this.home();
+    if (home) return home.stub.voiceTap(chat, messageId, fromId, data, tapId, seq);
+    if (getMeta(this.sql, "chat_id") !== chat.id) return { toast: "", redraw: false };
+    const done = this.ctx.storage.transactionSync(() => {
+      const taps = JSON.parse(getMeta(this.sql, "voice_taps") ?? "[]") as { id: string; toast: string }[];
+      const again = taps.find((t) => t.id === tapId);
+      if (again) return { toast: again.toast, redraw: false };
+      if (seq < Number(getMeta(this.sql, "voice_seq") ?? "0"))
+        return {
+          toast: `Answering ${this.personaNow() ? `as ${this.personaNow()!.name}` : "plainly"}.`,
+          redraw: false,
+        };
+      const picked = this.pickVoice(messageId, fromId, data);
+      if (picked.redraw) {
+        setMeta(this.sql, "voice_seq", String(seq));
+        // Owed until Telegram has it: should this drawing fail, the alarm draws it.
+        // Owed for this pick (its update's number), so a drawing of an earlier pick that
+        // finishes later never settles it.
+        setMeta(this.sql, "voices_redraw", JSON.stringify({ gen: seq, tries: 0 }));
+      }
+      setMeta(
+        this.sql,
+        "voice_taps",
+        JSON.stringify([{ id: tapId, toast: picked.toast }, ...taps].slice(0, 20)),
+      );
+      return picked;
+    });
+    // The drawing owed is the alarm's should this stop before it is drawn (it finds nothing
+    // owed once the drawing went through).
+    if (done.redraw) await this.wakeBy(Date.now() + 20_000);
+    return done;
+  }
+
+  /** What a tap on the voices list picks (in `voiceTap`'s transaction). */
+  private pickVoice(messageId: number, fromId: string, data: string): { toast: string; redraw: boolean } {
+    const owner = this.voiceActor(fromId);
+    if (!owner) return { toast: "", redraw: false };
+    const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as {
+      tg: number;
+      names: string[];
+    } | null;
+    if (!shown || shown.tg !== messageId)
+      return { toast: "This list is old. Send /persona for the voices now.", redraw: false };
+    const had = getMeta(this.sql, "persona") !== null;
+    const pick = /^v:(p|\d{1,3})$/.exec(data)?.[1];
+    if (pick === undefined) return { toast: "", redraw: false };
+    if (pick === "p") {
+      if (had) {
+        this.usePersona(null);
+        this.votedVoice(owner, had);
+      }
+      return { toast: "Answering plainly from now on.", redraw: true };
+    }
+    const name = shown.names[Number(pick)];
+    const hit = name === undefined ? null : personaCalled(this.personas(), name);
+    if (!hit) return { toast: "That voice is gone. Send /persona for the voices now.", redraw: false };
+    if (getMeta(this.sql, "persona") !== personaKey(hit.name)) {
+      this.usePersona(hit.name);
+      this.votedVoice(owner, had);
+    }
+    return { toast: `Answering as ${hit.name} from now on.`, redraw: true };
+  }
+
+  private voicesDrawing: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Draws the voices list again after a pick (the tick moves). One drawing at a time, each
+   * reading the voice in use when its turn comes, so a slow one never lands an older tick
+   * over a newer pick. Telegram not reached or busy: tried again by the alarm (five times at
+   * most); Telegram saying no (the message gone) ends it.
+   */
+  async redrawVoices(messageId: number): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.redrawVoices(messageId);
+    const run = this.voicesDrawing.then(async () => {
+      const chatId = getMeta(this.sql, "chat_id");
+      const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as {
+        tg: number;
+        names: string[];
+      } | null;
+      const owedNow = () =>
+        JSON.parse(getMeta(this.sql, "voices_redraw") ?? "null") as { gen: number; tries: number } | null;
+      const owed = owedNow();
+      if (!chatId || shown?.tg !== messageId) return;
+      try {
+        await editMessage(this.env, chatId, messageId, this.voicesText(), this.voicesKeyboard(shown.names));
+        // Drawn as it stood when this began: only the pick owed then is settled.
+        if (owed && owedNow()?.gen === owed.gen)
+          this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+      } catch {
+        const now = owedNow();
+        if (!now) return;
+        if (now.tries + 1 >= 5) this.sql.exec(`delete from _meta where key = 'voices_redraw'`);
+        else {
+          setMeta(this.sql, "voices_redraw", JSON.stringify({ gen: now.gen, tries: now.tries + 1 }));
+          await this.wakeBy(Date.now() + 30_000);
+        }
+      }
+    });
+    this.voicesDrawing = run.catch(() => undefined);
+    await run;
   }
 
   /**
@@ -3952,16 +4166,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private helpText(): string {
     const forms = this.formCommands();
     const lines = [
-      ...forms.map((f) => `/${f.command}: ${f.description}`),
-      ...(forms.some((f) => f.command === "app") ? [] : ["/app: open this group's pages"]),
-      "/help: this list",
+      ...forms.map(
+        (f) => `/${f.command}: ${f.description}. I ask a few questions with buttons, then post it.`,
+      ),
+      ...(forms.some((f) => f.command === "app")
+        ? []
+        : ["/app: open this group's pages (the lists, plans and notes put up for it)."]),
+      "/persona: pick the voice I answer in.",
+      "/help: this list.",
     ];
     const user = getMeta(this.sql, "reply_user");
     return [
-      "You can send these here:",
+      "Here is what you can send here:",
+      "",
       ...lines,
       ...(user && this.owners().includes(user)
-        ? ["", "Write to me with @ and my name to ask me something."]
+        ? ["", "To ask me something, write to me with @ and my name, or reply to one of my messages."]
         : []),
     ].join("\n");
   }
@@ -4079,7 +4299,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }));
   }
 
-  /** Notes which Telegram account sent a person's link code (for "/persona"). */
+  /** Notes which Telegram account sent a person's link code (it approves their deletes in the private chat). */
   async noteLinker(userId: string, tgUserId: string): Promise<void> {
     const home = this.home();
     if (home) return home.stub.noteLinker(userId, tgUserId);
@@ -4598,7 +4818,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const run = this.commandsQueue.then(async () => {
       const chatId = getMeta(this.sql, "chat_id");
       if (!chatId) return false;
-      // While someone has the group linked, "/help" is there too (unless a form has the name).
+      // While someone has the group linked, "/app", "/persona" and "/help" are there too (unless
+      // a form has the name).
       const forms = this.formCommands();
       const list =
         this.owners().length === 0
@@ -4608,6 +4829,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
               ...(forms.some((f) => f.command === "app")
                 ? []
                 : [{ command: "app", description: "Open this group's pages" }]),
+              { command: "persona", description: "Pick the voice the bot answers in" },
               ...(forms.some((f) => f.command === "help")
                 ? []
                 : [{ command: "help", description: "What you can send here" }]),
