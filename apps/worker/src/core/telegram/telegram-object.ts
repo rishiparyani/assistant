@@ -2326,7 +2326,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // would each read the other's unfinished work as a failure.
     const under = this.deleteWork.get(id);
     if (under) return under.then(() => ({ toast: "Approved" }));
-    const work = this.deleteNow(row);
+    // One approved deleting at a time in a group: each fences what is on its way, and two at
+    // once would fence each other out with their topics already gone from Telegram.
+    const work = this.deleteChain.then(() => this.deleteNow(row));
+    this.deleteChain = work.catch(() => undefined);
     this.deleteWork.set(id, work);
     try {
       return await work;
@@ -2336,6 +2339,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   private deleteWork = new Map<string, Promise<{ toast: string }>>();
+  private deleteChain: Promise<unknown> = Promise.resolve();
 
   /** The buttons go, and the private message says how it ended. Not reaching Telegram changes nothing. */
   private async endDeleteTap(row: DeleteRequestRow, end: string, toast: string): Promise<{ toast: string }> {

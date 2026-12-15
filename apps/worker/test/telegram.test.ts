@@ -1252,6 +1252,22 @@ describe("Telegram groups", () => {
     expect((await json<Ask>(replay)).request).toMatchObject({ id: h.id, state: "done" });
     expect(fakeSent.length).toBe(asks);
 
+    // Two topics approved one right after the other, the first still at Telegram: both go.
+    const [loft, porch] = [await makeTopic("Loft"), await makeTopic("Porch")];
+    const l = (await json<Ask>(await ask("tele-clear-loft", me.cookie, loft.topic.id))).request;
+    const p = (await json<Ask>(await ask("tele-clear-porch", me.cookie, porch.topic.id))).request;
+    let both!: () => void;
+    fakeNext.hold = new Promise<void>((r) => (both = r));
+    const tapLoft = press(l.id, true);
+    for (let i = 0; i < 50 && fakeNext.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.hold).toBeNull();
+    const tapPorch = press(p.id, true);
+    await new Promise((r) => setTimeout(r, 100));
+    both();
+    await Promise.all([tapLoft, tapPorch]);
+    expect([await state(l.id), await state(p.id)]).toEqual(["done", "done"]);
+    expect(await topicIds()).toEqual([]);
+
     // Starting afresh: a form was set up and run, then everything kept is asked to go.
     const form = { title: "Chores", steps: [{ label: "Chore", kind: "choice", choices: ["Sweep", "Dust"] }] };
     expect(
