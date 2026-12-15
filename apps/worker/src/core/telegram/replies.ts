@@ -84,12 +84,22 @@ export function replyMessages(c: ReplyContext): ChatMessage[] {
   const head = [`Group: ${c.group}`, `Today: ${c.today}`].join("\n");
   const part = (title: string, lines: string[], max: number) =>
     lines.length && max > 0 ? `\n\n${clip([title, ...lines].join("\n"), max)}` : "";
+  // Of lines in the order they were written, the newest that fit: an old one gives way first.
+  const newest = (lines: string[], max: number) => {
+    let from = lines.length;
+    for (let size = 0; from > 0 && size + lines[from - 1]!.length + 1 <= max; from--)
+      size += lines[from - 1]!.length + 1;
+    return lines.slice(from);
+  };
   const kept = part(
     "Kept for the group:",
-    c.kept.map((k) => `- ${clip(k.text, NOTE_MAX)} (from ${k.from}, ${k.on})`),
+    newest(
+      c.kept.map((k) => `- ${clip(k.text, NOTE_MAX)} (from ${k.from}, ${k.on})`),
+      PART_MAX - 40,
+    ),
     PART_MAX,
   );
-  const lately = part("Said lately:", said, PART_MAX);
+  const lately = part("Said lately:", newest(said, PART_MAX - 40), PART_MAX);
   let room = CONTEXT_MAX - head.length - kept.length - lately.length;
   const put = part("Pages put up for the group:", pages, room);
   room -= put.length;

@@ -211,6 +211,25 @@ describe("The bot answering when it is addressed", () => {
     expect(long).toContain("Test see you at six");
     expect(long).toContain("Page: Test rota");
     expect(long.length).toBeLessThan(9300);
+    // More kept than fits: the newest are the ones handed over, in the order they were kept.
+    const many = replyMessages({
+      group: "Test group",
+      today: "Monday",
+      persona: null,
+      kept: Array.from({ length: 40 }, (_, n) => ({
+        text: `Test note ${n} ${"y".repeat(180)}`,
+        from: "Test Anu",
+        on: "2030-01-01",
+      })),
+      pages: [],
+      entries: [],
+      recent: [],
+      asked: [{ from: "Test Anu", text: "What did we keep?" }],
+    })[1]!.content as string;
+    expect(many).toContain("Test note 39 ");
+    expect(many).toContain("Test note 38 ");
+    expect(many).not.toContain("Test note 0 ");
+    expect(many.indexOf("Test note 38 ")).toBeLessThan(many.indexOf("Test note 39 "));
     // No voice: nothing about one.
     expect(
       replyMessages({
