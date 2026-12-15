@@ -6,6 +6,8 @@ import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
+  fakeCommands,
+  fakeCommandsDown,
   fakeLastMessageId,
   fakeNext,
   fakeRewrites,
@@ -837,6 +839,65 @@ describe("Guided forms in a Telegram group", () => {
         .one(),
     );
     expect(rows.n).toBe(0);
+  });
+
+  // Decision 2026-12-15 "The group's commands are suggested".
+  it("has Telegram suggest the group's form commands, and keeps the list right when it can't be told", async () => {
+    const me = await signUp("Test Form Hints");
+    const chat = newChat("Test Form Hints");
+    const group = await link(me, chat);
+    const shownOf = async (r: Response) => (await json<{ commands_shown: boolean }>(r)).commands_shown;
+    expect(await shownOf(await setForm(me.cookie, group.id))).toBe(true);
+    expect(fakeCommands.get(String(chat.id))).toEqual([{ command: "dinner", description: "Dinner plan" }]);
+    // Telegram can't be reached: the form is set all the same, and says the list wasn't.
+    fakeCommandsDown.on = true;
+    const walk = { ...DINNER, title: "Evening walk" };
+    const missed = await call(`/api/telegram/groups/${group.id}/forms/walk`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: walk,
+      idempotencyKey: "form-hints-walk-1",
+    });
+    expect(missed.status).toBe(200);
+    expect(await shownOf(missed)).toBe(false);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(1);
+    fakeCommandsDown.on = false;
+    // The same request again makes no second form, and puts the list right.
+    const again = await call(`/api/telegram/groups/${group.id}/forms/walk`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: walk,
+      idempotencyKey: "form-hints-walk-1",
+    });
+    expect(await shownOf(again)).toBe(true);
+    expect(fakeCommands.get(String(chat.id))).toEqual([
+      { command: "dinner", description: "Dinner plan" },
+      { command: "walk", description: "Evening walk" },
+    ]);
+    // Two changes at once end on the list as it is, whichever reached Telegram last.
+    const { forms } = await json<{ forms: { id: string; command: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),
+    );
+    await Promise.all([
+      call(`/api/telegram/groups/${group.id}/forms/${forms.find((f) => f.command === "walk")!.id}`, {
+        method: "DELETE",
+        cookie: me.cookie,
+      }),
+      setForm(me.cookie, group.id, { ...DINNER, title: "Lunch plan" }, "lunch"),
+    ]);
+    expect(fakeCommands.get(String(chat.id))).toEqual([
+      { command: "dinner", description: "Dinner plan" },
+      { command: "lunch", description: "Lunch plan" },
+    ]);
+    // Someone who didn't link the group changes nothing.
+    const other = await signUp("Test Form Hints Stranger");
+    expect((await setForm(other.cookie, group.id, DINNER, "sneak")).status).toBe(404);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(2);
+    // The group taken off the account: its forms go, and so do the suggestions.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    expect(fakeCommands.get(String(chat.id))).toEqual([]);
   });
 
   // One form for several kinds of thing (decision 2026-12-15 "Form steps that depend on an answer").

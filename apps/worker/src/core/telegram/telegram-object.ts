@@ -25,6 +25,7 @@ import {
   botIsAdmin,
   createTopic,
   deleteTopic,
+  setCommands,
   editKeyboard,
   editMessage,
   isMember,
@@ -3650,6 +3651,47 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  private commandsQueue: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Has Telegram suggest the group's form commands when someone there types "/". One at a
+   * time, each reading the forms as they are when its turn comes, so the last word Telegram
+   * gets is the newest. False when Telegram could not be told (the forms work all the same).
+   */
+  private showCommands(): Promise<boolean> {
+    const run = this.commandsQueue.then(async () => {
+      const chatId = getMeta(this.sql, "chat_id");
+      if (!chatId) return false;
+      const rows = this.sql
+        .exec<{ command: string; spec: string }>(
+          `select command, spec from forms where deleted_at is null order by command`,
+        )
+        .toArray();
+      try {
+        await setCommands(
+          this.env,
+          chatId,
+          rows.map((r) => ({
+            command: r.command,
+            description: (JSON.parse(r.spec) as FormSpec).title.slice(0, 256) || r.command,
+          })),
+        );
+        return true;
+      } catch (err) {
+        if (err instanceof TelegramError) return false;
+        throw err;
+      }
+    });
+    this.commandsQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** After a form was set or removed: whether Telegram now suggests the group's commands. */
+  async suggestCommands(userId: string): Promise<boolean> {
+    this.need(userId);
+    return this.showCommands();
+  }
+
   async forms(userId: string): Promise<{ forms: TelegramFormView[] }> {
     this.need(userId);
     const rows = this.sql
@@ -4329,6 +4371,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       });
       return { unlinked: true as const, messages_removed: last };
     });
+    // The forms went with the last link: Telegram stops suggesting their commands (if it can
+    // be told; the commands start nothing either way).
+    if (done.messages_removed && this.owners().length === 0) await this.showCommands();
     // Read now, not remembered: a repeat of an old request says whether they are linked today.
     return { ...done, linked_now: this.owners().includes(userId), seq: this.linkSeq() };
   }

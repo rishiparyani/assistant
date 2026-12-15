@@ -341,6 +341,29 @@ export async function deleteTopic(env: TelegramClientEnv, chatId: string, topic:
   await post(env, "deleteForumTopic", { chat_id: chatId, message_thread_id: topic });
 }
 
+/** TESTS ONLY: the commands the stand-in was last told to suggest in each chat, and whether it says no. */
+export const fakeCommands = new Map<string, { command: string; description: string }[]>();
+export const fakeCommandsDown = { on: false };
+
+/**
+ * Tells Telegram which commands to suggest when someone in this chat types "/" (the whole
+ * list each time, so a repeat or a late call ends on what it was given; an empty list takes
+ * the chat's own suggestions away).
+ */
+export async function setCommands(
+  env: TelegramClientEnv,
+  chatId: string,
+  commands: { command: string; description: string }[],
+): Promise<void> {
+  if (isFake(env)) {
+    if (fakeCommandsDown.on) throw new TelegramError(0, "unreachable");
+    return void fakeCommands.set(chatId, commands);
+  }
+  const scope = { type: "chat", chat_id: chatId };
+  if (commands.length) await post(env, "setMyCommands", { commands, scope });
+  else await post(env, "deleteMyCommands", { scope });
+}
+
 /** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
 export const fakeBot = { miniApp: true, admin: true };
 export const fakeMembers = new Set<string>();

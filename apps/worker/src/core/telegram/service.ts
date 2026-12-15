@@ -509,7 +509,9 @@ export async function setTelegramForm(
     { command: i.command, spec: i.spec },
     ctx.idempotencyKey,
   );
-  return { group: { id: link.id, title: link.title }, form };
+  // Asked again on a retry too, so a list Telegram missed the first time is put right.
+  const commands_shown = await telegramGroupOf(ctx.objects, link.chat_id).suggestCommands(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, form, commands_shown };
 }
 
 export async function removeTelegramForm(ctx: OpUserCtx, i: { group_id: string; form_id: string }) {
@@ -519,7 +521,8 @@ export async function removeTelegramForm(ctx: OpUserCtx, i: { group_id: string; 
     i.form_id,
     ctx.idempotencyKey,
   );
-  return { group: { id: link.id, title: link.title }, ...out };
+  const commands_shown = await telegramGroupOf(ctx.objects, link.chat_id).suggestCommands(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out, commands_shown };
 }
 
 export async function telegramFormEntries(
