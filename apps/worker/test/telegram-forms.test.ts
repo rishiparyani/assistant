@@ -1049,6 +1049,11 @@ describe("Guided forms in a Telegram group", () => {
     // Typed in other words, or no real day: no moment, and nothing guessed.
     expect(whenOf(spec, ["next Sunday evening", "7:30 PM", null], now)).toBeNull();
     expect(whenOf(spec, ["Mon 31 Feb", null, null], now)).toBeNull();
+    expect(whenOf(spec, ["Sun 20 Dec", "after lunch", null], now)).toBeNull();
+    // Today tapped just before midnight, Create just after: still this year's day.
+    expect(whenOf(spec, ["Tue 15 Dec", null, null], new Date("2026-12-15T19:30:00Z"))).toBe(
+      "2026-12-15T00:00:00+05:30",
+    );
     expect(whenOf(spec, [null, "7:30 PM", null], now)).toBeNull();
     // Another zone keeps its own offset, summer time and all.
     expect(whenOf({ ...spec, timezone: "Europe/London" }, ["Wed 1 Jul 2027", "6:00 PM", null], now)).toBe(

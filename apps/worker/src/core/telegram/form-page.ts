@@ -46,13 +46,20 @@ export function whenOf(spec: FormSpec, answers: (string | null)[], now: Date): s
   const d = Number(day[1]);
   const m = MONTHS.indexOf(day[2]!) + 1;
   if (!m) return null;
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: spec.timezone }).format(now);
+  // A run may be finished up to two hours after its day was tapped: "today" tapped just before
+  // midnight is still this year's when Create comes just after.
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: spec.timezone }).format(
+    new Date(now.getTime() - 3 * 3_600_000),
+  );
   let y = day[3] ? Number(day[3]) : Number(today.slice(0, 4));
   // A day offered without its year is the next one to come.
   if (!day[3] && `${y}-${two(m)}-${two(d)}` < today) y++;
   const real = new Date(Date.UTC(y, m - 1, d));
   if (real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d) return null;
-  const time = /^(\d{1,2}):(\d{2}) (AM|PM)$/.exec(of("time") ?? "");
+  const said = of("time");
+  const time = /^(\d{1,2}):(\d{2}) (AM|PM)$/.exec(said ?? "");
+  // A time given in other words is not the start of the day.
+  if (said && !time) return null;
   const h = time ? (Number(time[1]) % 12) + (time[3] === "PM" ? 12 : 0) : 0;
   return inZone(y, m, d, h, time ? Number(time[2]) : 0, spec.timezone);
 }
