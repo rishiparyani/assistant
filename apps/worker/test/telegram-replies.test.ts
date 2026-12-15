@@ -441,6 +441,26 @@ describe("The bot answering when it is addressed", () => {
     await runDurableObjectAlarm(stub);
     expect(await runDurableObjectAlarm(stub)).toBe(false);
     expect(fakeSent).toHaveLength(before);
+    const last = async () =>
+      (
+        await json<{ last: { at: string; outcome: string; why?: string } | null }>(
+          await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
+        )
+      ).last;
+    expect(await last()).toEqual({ at: expect.any(String), outcome: "nothing_said" });
+    // No model can answer: the person is told once, in reply to what they wrote, and how it
+    // went can be read (never the words, nor what the model's maker said back).
+    await naming(chat, 41, "fake_test_bot", "Test model down");
+    await runDurableObjectAlarm(stub);
+    expect(fakeSent).toHaveLength(before + 1);
+    expect(fakeSent.at(-1)).toMatchObject({
+      text: "I can't answer just now. Please try again in a while.",
+      replyTo: 41,
+    });
+    expect(await last()).toMatchObject({ outcome: "no_model", why: "the model couldn't answer" });
+    expect(JSON.stringify(await last())).not.toContain("private");
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+    expect(fakeSent).toHaveLength(before + 1);
     // A line a form is waiting for is the form's, even sent as a reply to the bot.
     const set = await call(`/api/telegram/groups/${group.id}/forms/shopping`, {
       method: "PUT",

@@ -1162,6 +1162,14 @@ describe("Telegram groups", () => {
     await press(d.id);
     expect(fakeMessagesDeleted.at(-1)).toEqual({ chatId: String(chat.id), messageIds: [55] });
     expect(await texts()).toEqual(["Spades are in here"]);
+    // A request that is over is still told to a repeat of its key, though its messages are gone.
+    expect((await json<Ask>(await ask("tele-sweep-6", { message_ids: [late.id] }))).request).toMatchObject({
+      id: d.id,
+      state: "done",
+    });
+    expect((await json<Ask>(await ask("tele-sweep-3"))).request).toMatchObject({ id: a.id, state: "done" });
+    // The same key for other messages is refused.
+    expect((await ask("tele-sweep-3", { message_ids: [late.id] })).status).toBe(409);
     const none = await ask("tele-sweep-7");
     expect(none.status).toBe(409);
     expect(await json(none)).toMatchObject({ error: { details: { reason: "nothing_to_delete" } } });
@@ -1174,6 +1182,37 @@ describe("Telegram groups", () => {
         .toArray(),
     );
     expect(log.map((l) => l.after_json)).toEqual(['{"messages":3}', '{"messages":1}']);
+  });
+
+  it("deletes nothing when the group got a new id from Telegram between the asking and the Approve", async () => {
+    const me = await signUp("Test Tele Sweep Move");
+    const chat = { ...newChat("Test Sweep Move"), type: "group" };
+    const { group } = await link(me, chat);
+    await hook(said(chat, 61, "Test line before the move"));
+    const asked = await call(`/api/telegram/groups/${group.id}/messages/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+      idempotencyKey: "tele-sweep-move-1",
+    });
+    expect(asked.status).toBe(201);
+    const { request } = await json<{ request: { id: string } }>(asked);
+    // Telegram turns the group into a supergroup: a new id, and messages numbered from one again.
+    const moved = { ...chat, id: chat.id - 5_000_000, type: "supergroup" };
+    await hook({ message: { message_id: 62, date: 1_800_000_062, chat, migrate_to_chat_id: moved.id } });
+    await hook(said(moved, 61, "Another message with the same number"));
+    const before = fakeMessagesDeleted.length;
+    for (const id of [chat.id, moved.id])
+      await hook({
+        callback_query: {
+          id: `sweep-move-${id}`,
+          from: { id: 501, first_name: "Test" },
+          message: { message_id: 1, chat: { id: 501, type: "private" } },
+          data: `a:${id}:${request.id}:y`,
+        },
+      });
+    expect(fakeMessagesDeleted.length).toBe(before);
+    const kept = (await messagesOf(me.cookie, group.id)).map((m) => m.text);
+    expect(kept).toContain("Another message with the same number");
   });
 
   it("names no tool input the way the tools name a repeat or a confirmation", () => {

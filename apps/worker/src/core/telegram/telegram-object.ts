@@ -442,6 +442,11 @@ type DeleteRequestRow = {
   targets: string | null;
 };
 
+/** What a request for messages is for: Telegram's numbers, the chat they count in, and the ids named. */
+type DeleteTargets = { chat: string; ids: number[]; asked: string[] | null };
+const targetsOf = (r: { targets: string | null }): DeleteTargets | null =>
+  r.targets === null ? null : (JSON.parse(r.targets) as DeleteTargets);
+
 /** A request to delete, as told to who asked: nothing of it happens before "done". */
 export interface TelegramDeleteRequestView {
   id: string;
@@ -480,6 +485,7 @@ const REPLY_WAIT_MS = 4000;
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
 const HELP_GAP_MS = 10_000;
+const REPLY_DOWN = "I can't answer just now. Please try again in a while.";
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
 type ReplyPending = { tgIds: number[]; topic: number | null };
 type RunRow = {
@@ -517,6 +523,11 @@ type RunRow = {
 /** Whether the bot answers when addressed, in which voice, and the voices set up. */
 export interface TelegramRepliesView {
   replies: boolean;
+  /**
+   * How the last time the bot was addressed went (never a word of it): answered | no_model
+   * (`why` says which limit or failure) | nothing_said | nothing_asked | not_posted | turned_off.
+   */
+  last: { at: string; outcome: string; why?: string } | null;
   persona: string | null;
   personas: Persona[];
 }
@@ -2201,9 +2212,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * to delete is let go of here either way. Run again after stopping half-way, it carries on:
    * a message already gone is skipped by Telegram.
    */
-  private async deleteMessages(actor: Actor, tgIds: number[]): Promise<void> {
+  private async deleteMessages(actor: Actor, t: DeleteTargets): Promise<void> {
     this.need(actor.userId ?? "");
     const chatId = getMeta(this.sql, "chat_id") ?? "";
+    // The group got a new id from Telegram since this was asked: its messages are numbered
+    // afresh, and the numbers approved would name other messages there.
+    if (!t.chat || t.chat !== chatId)
+      throw new ObjectError("conflict", "The group changed in Telegram since this was asked. Ask again.", {
+        reason: "group_moved",
+      });
+    const tgIds = t.ids;
     for (let i = 0; i < tgIds.length; i += DELETE_MESSAGES_BATCH) {
       const batch = tgIds.slice(i, i + DELETE_MESSAGES_BATCH);
       try {
@@ -2261,7 +2279,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       id: r.id,
       what: r.what as "topic" | "kept" | "messages",
       topic_id: r.topic_id,
-      messages: r.targets === null ? null : (JSON.parse(r.targets) as number[]).length,
+      messages: targetsOf(r)?.ids.length ?? null,
       state: waiting && r.expires_at <= nowIso() ? "expired" : r.state,
       reason: r.reason,
       created_at: r.created_at,
@@ -2285,8 +2303,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const userId = actor.userId ?? "";
     this.need(userId);
     const topicId = input.what === "topic" ? input.topicId : null;
-    // Which messages, fixed now: the tap approves these and no others.
-    const targets = input.what === "messages" ? JSON.stringify(this.messageTargets(input.messageIds)) : null;
+    /** The messages named, as asked (none: everything outside topics). */
+    const named =
+      input.what === "messages" && input.messageIds?.length ? [...new Set(input.messageIds)].sort() : null;
     const rows = (where: string, ...args: (string | null)[]) =>
       this.sql
         .exec<DeleteRequestRow>(
@@ -2316,12 +2335,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
         key,
       )[0];
       if (taken) {
-        // "Everything outside topics" asked again with its key is the same request, whatever
-        // was said since; named messages must be the same ones.
+        // Looked up before the messages are: a request that is over (its messages gone) is
+        // still told to a repeat. The same key must name the same messages, or none again.
         if (
           taken.what !== input.what ||
           taken.topic_id !== topicId ||
-          (input.what === "messages" && !!input.messageIds?.length && taken.targets !== targets)
+          (input.what === "messages" &&
+            JSON.stringify(targetsOf(taken)?.asked ?? null) !== JSON.stringify(named))
         )
           throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
             reason: "idempotency_key_reused",
@@ -2337,10 +2357,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
         { reason: "approver_unknown" },
       );
     const title = getMeta(this.sql, "title") ?? "";
+    // Which messages, fixed now, and the chat they are numbered in: the tap approves these
+    // there and no others.
+    const fixed: DeleteTargets | null =
+      input.what === "messages"
+        ? {
+            chat: getMeta(this.sql, "chat_id") ?? "",
+            ids: this.messageTargets(named ?? undefined),
+            asked: named,
+          }
+        : null;
+    const targets = fixed ? JSON.stringify(fixed) : null;
     const count = (sql: string) => this.sql.exec<{ n: number }>(sql).one().n;
     const summary =
       input.what === "messages"
-        ? `A request from your account asks to delete ${(JSON.parse(targets!) as number[]).length} ${input.messageIds?.length ? "messages" : "messages that are not in any topic"} in "${title}": in Telegram itself, for everyone, and what was kept of them here. Telegram may leave some (ones older than 48 hours, for example). It can't be brought back.`
+        ? `A request from your account asks to delete ${fixed!.ids.length} ${named ? "messages" : "messages that are not in any topic"} in "${title}": in Telegram itself, for everyone, and what was kept of them here. Telegram may leave some (ones older than 48 hours, for example). It can't be brought back.`
         : input.what === "topic"
           ? `A request from your account asks to delete the topic "${this.topicOf(input.topicId).name}" in "${title}": in Telegram itself, for everyone, with everything said in it. It can't be brought back.`
           : `A request from your account asks to erase what is kept here of "${title}": ${count(`select count(*) as n from messages`)} messages, ${count(`select count(*) as n from topics`)} topics and ${count(`select count(*) as n from form_runs`)} form entries. Nothing changes in Telegram itself. It can't be brought back.`;
@@ -2391,7 +2422,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       after: {
         what: input.what,
         topic_id: topicId,
-        ...(targets ? { messages: (JSON.parse(targets) as number[]).length } : {}),
+        ...(fixed ? { messages: fixed.ids.length } : {}),
       },
     });
     try {
@@ -2526,7 +2557,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (row.what === "topic")
           await this.deleteTopic(actor, { topicId: row.topic_id ?? "" }, `approve:${id}`);
         else if (row.what === "messages")
-          await this.deleteMessages(actor, JSON.parse(row.targets ?? "[]") as number[]);
+          await this.deleteMessages(actor, targetsOf(row) ?? { chat: "", ids: [], asked: null });
         else await this.clearKept(actor, `approve:${id}`);
       } catch (err) {
         const known = toAppError(err);
@@ -3298,6 +3329,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private repliesView(): TelegramRepliesView {
     return {
       replies: getMeta(this.sql, "reply_user") !== null,
+      last: JSON.parse(getMeta(this.sql, "reply_last") ?? "null") as TelegramRepliesView["last"],
       persona: this.personaNow()?.name ?? null,
       personas: this.personas(),
     };
@@ -3646,10 +3678,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // (it was handed the old notes), so its note is dropped. What it says is still posted.
     const erased = getMeta(this.sql, "notes_erased") ?? "0";
     let outcome = "nothing_asked";
+    let why = "";
     try {
       if (!context) return;
       outcome = "no_model";
-      const { content } = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      const content = asked.content;
+      why = content === null ? asked.why : "";
       if (isFake(this.env) && fakeReply.hold) {
         const hold = fakeReply.hold;
         fakeReply.hold = null;
@@ -3658,16 +3693,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const { say: text, note } = splitNote(content?.trim().slice(0, 1500) ?? "");
       // Turned off, or the group taken off, while the model was thinking: nothing is said or kept.
       if (getMeta(this.sql, "reply_user") !== user || !sameGroup()) return void (outcome = "turned_off");
+      // No model could answer (a limit reached, a key refused): the person is told, rather
+      // than left wondering whether the bot heard. A model choosing to say nothing stays quiet.
+      if (content === null) {
+        await this.sayPlain(REPLY_DOWN, p.topic, p.tgIds[0]!).catch(() => undefined);
+        return;
+      }
       if (note && (getMeta(this.sql, "notes_erased") ?? "0") === erased)
         this.keepNote(note, context.asked[0]!.from);
-      if (!text) return;
+      if (!text) return void (outcome = "nothing_said");
       outcome = "not_posted";
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
       outcome = "answered";
     } finally {
       // Only how it went, never a word of it.
       if (getMeta(this.sql, "reply_user") === user)
-        setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome }));
+        setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome, ...(why ? { why } : {}) }));
       if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
     }
   }
