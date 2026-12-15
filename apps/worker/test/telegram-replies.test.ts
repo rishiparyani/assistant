@@ -194,6 +194,23 @@ describe("The bot answering when it is addressed", () => {
         ">>>",
       ].join("\n"),
     );
+    // Long pages take only the room that is left: what is kept and what was said are still there.
+    const long = replyMessages({
+      group: "Test group",
+      today: "Monday",
+      persona: null,
+      kept: [{ text: "Test the gate code is on the notice board", from: "Test Anu", on: "2030-01-01" }],
+      pages: [
+        { title: "Test rota", sections: [{ items: Array.from({ length: 50 }, () => "x".repeat(200)) }] },
+      ],
+      entries: [],
+      recent: [{ from: "Test Biju", text: "Test see you at six" }],
+      asked: [{ from: "Test Anu", text: "Where is the gate code?" }],
+    })[1]!.content as string;
+    expect(long).toContain("Test the gate code is on the notice board");
+    expect(long).toContain("Test see you at six");
+    expect(long).toContain("Page: Test rota");
+    expect(long.length).toBeLessThan(9300);
     // No voice: nothing about one.
     expect(
       replyMessages({

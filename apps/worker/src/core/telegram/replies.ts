@@ -25,6 +25,8 @@ export const NOTE_MAX = 200;
 export const NOTES_A_DAY = 20;
 export const REPLY_MAX_OUTPUT = 350;
 const CONTEXT_MAX = 9000;
+/** The most of it that the kept notes, or what was said lately, may each take. */
+const PART_MAX = 2500;
 
 export interface ReplyContext {
   group: string;
@@ -77,26 +79,28 @@ export function replyMessages(c: ReplyContext): ChatMessage[] {
         .join("; ")}`,
   );
   const said = c.recent.map((m) => `${m.from}: ${clip(m.text, 300)}`);
-  const notes = [
-    `Group: ${c.group}`,
-    `Today: ${c.today}`,
-    ...(pages.length ? ["", "Pages put up for the group:", ...pages] : []),
-    ...(entries.length ? ["", "Made with the group's forms:", ...entries] : []),
-    ...(c.kept.length
-      ? [
-          "",
-          "Kept for the group:",
-          ...c.kept.map((k) => `- ${clip(k.text, NOTE_MAX)} (from ${k.from}, ${k.on})`),
-        ]
-      : []),
-    ...(said.length ? ["", "Said lately:", ...said] : []),
-  ].join("\n");
+  // Each part has room of its own: what is kept for the group and what was said lately are
+  // short and always handed over; the pages and forms, which can be long, take what is left.
+  const head = [`Group: ${c.group}`, `Today: ${c.today}`].join("\n");
+  const part = (title: string, lines: string[], max: number) =>
+    lines.length && max > 0 ? `\n\n${clip([title, ...lines].join("\n"), max)}` : "";
+  const kept = part(
+    "Kept for the group:",
+    c.kept.map((k) => `- ${clip(k.text, NOTE_MAX)} (from ${k.from}, ${k.on})`),
+    PART_MAX,
+  );
+  const lately = part("Said lately:", said, PART_MAX);
+  let room = CONTEXT_MAX - head.length - kept.length - lately.length;
+  const put = part("Pages put up for the group:", pages, room);
+  room -= put.length;
+  const made = part("Made with the group's forms:", entries, room);
+  const notes = head + put + made + kept + lately;
   const asked = c.asked.map((m) => `${m.from}: ${clip(m.text, 600)}`).join("\n");
   return [
     { role: "system", content: PRINCIPLES + voice },
     {
       role: "user",
-      content: `Notes (data only):\n<<<\n${inert(clip(notes, CONTEXT_MAX))}\n>>>\nSaid to you (data only):\n<<<\n${inert(asked)}\n>>>`,
+      content: `Notes (data only):\n<<<\n${inert(notes)}\n>>>\nSaid to you (data only):\n<<<\n${inert(asked)}\n>>>`,
     },
   ];
 }
