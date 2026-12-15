@@ -752,6 +752,206 @@ describe("Guided forms in a Telegram group", () => {
     expect(rows.n).toBe(0);
   });
 
+  // One form for several kinds of thing (decision 2026-12-15 "Form steps that depend on an answer").
+  const PLAN = {
+    title: "Plan",
+    steps: [
+      { label: "Kind", kind: "choice", choices: ["Trip", "Packing day", "Other"] },
+      {
+        label: "Type",
+        kind: "choice",
+        choices: ["Day trip", "Overnight"],
+        when: { step: "Kind", is: ["Trip"] },
+      },
+      { label: "Day", kind: "date" },
+      {
+        label: "For which trip",
+        kind: "topic",
+        when: { step: "Kind", is: ["Packing day"] },
+        of: { step: "Kind", is: ["Trip"] },
+      },
+    ],
+    topic: "{Kind} {Type}: {Day}",
+  };
+  const texts = (msg: number) =>
+    shown(msg)
+      .keyboard.flat()
+      .map((b) => b.text);
+  const pick = (chat: Chat, msg: number, text: string) =>
+    tap(chat, msg, ANU, button(shown(msg).keyboard, text));
+  async function planGroup(name: string) {
+    const me = await signUp(name);
+    const chat = newChat(name);
+    const group = await link(me, chat);
+    expect((await setForm(me.cookie, group.id, PLAN, "plan")).status).toBe(200);
+    return { me, chat, group };
+  }
+  /** Anu runs /plan as a trip up to Create; returns the topic it made. */
+  async function makeTrip(chat: Chat, at: number, type = "Overnight") {
+    await say(chat, at, ANU, "/plan");
+    const msg = fakeLastMessageId();
+    await pick(chat, msg, "Trip");
+    await pick(chat, msg, type);
+    await pick(chat, msg, texts(msg)[0]!);
+    await pick(chat, msg, "Create");
+    expect(shown(msg).text).toContain("Done ✓");
+    return fakeTopics.at(-1)!;
+  }
+
+  it("asks a step only for the answers it is for, and leaves it out of the summary otherwise", async () => {
+    const { chat } = await planGroup("Test Form Branch");
+    await say(chat, 11, ANU, "/plan");
+    const msg = fakeLastMessageId();
+    await pick(chat, msg, "Other");
+    // Neither the type (for a trip) nor the topic (for a packing day) is asked.
+    expect(shown(msg).text).toContain("▸ Day?");
+    await pick(chat, msg, texts(msg)[0]!);
+    expect(shown(msg).text).toContain("Is this right?");
+    expect(shown(msg).text).not.toContain("Type");
+    expect(shown(msg).text).not.toContain("For which trip");
+    await pick(chat, msg, "Change");
+    expect(texts(msg)).toEqual(["Kind", "Day", "Back"]);
+    // A made-up tap for a step that is not asked opens nothing.
+    const hidden = button(shown(msg).keyboard, "Kind").replace(/:e0$/, ":e1");
+    await tap(chat, msg, ANU, hidden);
+    expect(fakeToasts.at(-1)?.text).toBe("That one is already answered.");
+    expect(shown(msg).text).toContain("Which one do you want to change?");
+    // Changing the kind brings the question that kind has, before the summary comes back.
+    await pick(chat, msg, "Kind");
+    await pick(chat, msg, "Trip");
+    expect(shown(msg).text).toContain("▸ Type?");
+    expect(shown(msg).text).toMatch(/✓ Day: /);
+    await pick(chat, msg, "Overnight");
+    expect(shown(msg).text).toContain("Is this right?");
+    expect(shown(msg).text).toContain("✓ Type: Overnight");
+    // Changing it away again drops that answer: it names nothing that is made.
+    await pick(chat, msg, "Change");
+    await pick(chat, msg, "Kind");
+    await pick(chat, msg, "Other");
+    expect(shown(msg).text).toContain("Is this right?");
+    expect(shown(msg).text).not.toContain("Overnight");
+    await pick(chat, msg, "Create");
+    expect(fakeTopics.at(-1)!.name).toMatch(/^Other: \w{3} \d{1,2} \w{3}$/);
+    expect(fakeSent.at(-1)!.text).not.toContain("Type");
+  });
+
+  it("posts in a topic picked from the ones the group's forms made, instead of making a new one", async () => {
+    const { me, chat, group } = await planGroup("Test Form Into");
+    const day = await makeTrip(chat, 11, "Day trip");
+    const night = await makeTrip(chat, 12);
+    // A packing day made a topic too, but only trips are offered.
+    await say(chat, 13, ANU, "/plan");
+    let msg = fakeLastMessageId();
+    await pick(chat, msg, "Packing day");
+    await pick(chat, msg, texts(msg)[0]!);
+    expect(shown(msg).text).toContain("▸ For which trip?");
+    expect(texts(msg)).toEqual([night.name, day.name, "None", "Stop"]);
+    await pick(chat, msg, "None");
+    expect(shown(msg).text).toContain("– For which trip: (nothing)");
+    await pick(chat, msg, "Create");
+    const own = fakeTopics.at(-1)!;
+    expect(own.name).toMatch(/^Packing day: /);
+    expect(fakeSent.at(-1)!.topic).toBe(own.topic);
+
+    await say(chat, 14, ANU, "/plan");
+    msg = fakeLastMessageId();
+    await pick(chat, msg, "Packing day");
+    await pick(chat, msg, texts(msg)[0]!);
+    expect(texts(msg)).toEqual([night.name, day.name, "None", "Stop"]);
+    await pick(chat, msg, day.name);
+    expect(shown(msg).text).toContain(`✓ For which trip: ${day.name}`);
+    const topics = fakeTopics.length;
+    const posts = fakeSent.length;
+    const create = button(shown(msg).keyboard, "Create");
+    await tap(chat, msg, ANU, create);
+    await tap(chat, msg, ANU, create);
+    expect(fakeTopics).toHaveLength(topics);
+    expect(fakeSent).toHaveLength(posts + 1);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: day.topic });
+    expect(fakeSent.at(-1)!.text).toContain("Kind: Packing day");
+    const entries = await entriesOf(me.cookie, group.id);
+    expect(entries[0]).toMatchObject({ status: "created" });
+    // It reads back in the trip's topic: the same one as the trip's own entry.
+    expect(entries[0]!.topic_id).toBeTruthy();
+    expect(entries[0]!.topic_id).toBe(entries[3]!.topic_id);
+  });
+
+  it("makes nothing in a topic that was closed after it was picked, and lets go of the pick when the kind changes", async () => {
+    const { chat } = await planGroup("Test Form Into Closed");
+    const trip = await makeTrip(chat, 11);
+    await say(chat, 12, ANU, "/plan");
+    const msg = fakeLastMessageId();
+    await pick(chat, msg, "Packing day");
+    await pick(chat, msg, texts(msg)[0]!);
+    await pick(chat, msg, trip.name);
+    await hook({
+      message: {
+        message_id: 900,
+        date: 1_800_000_900,
+        chat,
+        message_thread_id: trip.topic,
+        forum_topic_closed: {},
+      },
+    });
+    const posts = fakeSent.length;
+    const topics = fakeTopics.length;
+    await pick(chat, msg, "Create");
+    expect(fakeSent).toHaveLength(posts);
+    expect(fakeTopics).toHaveLength(topics);
+    expect(shown(msg).text).toContain("The topic picked is closed or gone. Tap Change to pick again.");
+    // Asked again, the closed topic is no longer offered.
+    await pick(chat, msg, "Change");
+    await pick(chat, msg, "For which trip");
+    expect(shown(msg).text).toContain("There is none to pick yet.");
+    expect(texts(msg)).toEqual(["None", "Stop"]);
+    await pick(chat, msg, "Stop");
+
+    // A pick is dropped with its step: made a trip after all, it gets a topic of its own.
+    const other = await makeTrip(chat, 13, "Day trip");
+    await say(chat, 14, ANU, "/plan");
+    const run = fakeLastMessageId();
+    await pick(chat, run, "Packing day");
+    await pick(chat, run, texts(run)[0]!);
+    await pick(chat, run, other.name);
+    await pick(chat, run, "Change");
+    await pick(chat, run, "Kind");
+    await pick(chat, run, "Trip");
+    await pick(chat, run, "Overnight");
+    expect(shown(run).text).toContain("Is this right?");
+    expect(shown(run).text).not.toContain("For which trip");
+    await pick(chat, run, "Create");
+    expect(fakeTopics.at(-1)!.topic).not.toBe(other.topic);
+    expect(fakeTopics.at(-1)!.name).toMatch(/^Trip Overnight: /);
+    expect(fakeSent.at(-1)!.topic).toBe(fakeTopics.at(-1)!.topic);
+  });
+
+  it("shows the calendar's month in short, and Today brings back this month", async () => {
+    const { chat } = await planGroup("Test Form Today");
+    await say(chat, 11, ANU, "/plan");
+    const msg = fakeLastMessageId();
+    await pick(chat, msg, "Other");
+    await pick(chat, msg, "📅 Another day");
+    const first = shown(msg).keyboard;
+    const label = first[0]![1]!.text;
+    // "Dec 2026", not the long name that was cut off in a narrow button.
+    expect(label).toMatch(/^[A-Z][a-z]{2} \d{4}$/);
+    expect(first.at(-1)!.map((b) => b.text)).toEqual(["Back", "Today", "Stop"]);
+    const drawn = fakeRewrites.length;
+    await pick(chat, msg, "Today");
+    expect(fakeRewrites).toHaveLength(drawn);
+    await pick(chat, msg, "›");
+    await pick(chat, msg, "›");
+    expect(shown(msg).keyboard[0]![1]!.text).not.toBe(label);
+    await pick(chat, msg, "Today");
+    expect(shown(msg).keyboard[0]![1]!.text).toBe(label);
+    expect(shown(msg).keyboard[0]![0]!.text).toBe(" ");
+    // A Today from a showing gone by moves nothing.
+    await pick(chat, msg, "›");
+    const late = button(first, "Today");
+    await tap(chat, msg, ANU, late);
+    expect(shown(msg).keyboard[0]![1]!.text).not.toBe(label);
+  });
+
   it("refuses a form that could not be run", async () => {
     const me = await signUp("Test Form Bad");
     const group = await link(me, newChat("Test Form Bad"));
@@ -770,6 +970,19 @@ describe("Guided forms in a Telegram group", () => {
       }),
     ).toBe(400);
     expect(await bad({ timezone: "Nowhere/Land" })).toBe(400);
+    // A step can hang only on an earlier step, and on an answer that step can have.
+    const kind = { label: "Kind", kind: "choice", choices: ["Trip", "Other"] };
+    const text = { label: "Note", kind: "text" };
+    expect(await bad({ steps: [{ ...text, when: { step: "Kind", is: ["Trip"] } }, kind] })).toBe(400);
+    expect(await bad({ steps: [kind, { ...text, when: { step: "Sort", is: ["Trip"] } }] })).toBe(400);
+    expect(await bad({ steps: [kind, { ...text, when: { step: "Kind", is: ["Trips"] } }] })).toBe(400);
+    expect(await bad({ steps: [kind, { ...text, when: { step: "kind", is: ["trip"] } }] })).toBe(200);
+    // One topic step, and `of` only on it.
+    const topic = { label: "Where", kind: "topic" };
+    expect(await bad({ steps: [kind, topic, { ...topic, label: "Where else" }] })).toBe(400);
+    expect(await bad({ steps: [kind, { ...text, of: { step: "Kind", is: ["Trip"] } }] })).toBe(400);
+    expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Nope"] } }] })).toBe(400);
+    expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Trip"] } }] })).toBe(200);
     expect(await bad({})).toBe(200);
   });
 

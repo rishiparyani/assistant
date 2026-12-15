@@ -36,6 +36,11 @@ import {
 } from "./client.ts";
 import {
   ANSWER_MAX,
+  TOPIC_OPTIONS,
+  answerIs,
+  nextStep,
+  shownAnswers,
+  stepShown,
   calendarDay,
   calendarMonth,
   todayIn,
@@ -47,6 +52,7 @@ import {
   typedOnly,
   type FormRun,
   type FormSpec,
+  type FormStep,
 } from "./forms.ts";
 import {
   PERSONAS_MAX,
@@ -347,6 +353,12 @@ const MIGRATIONS: Migrations = [
     at text not null
   ) without rowid;
   `,
+  // A topic step offers topics as buttons: the topic behind each button shown, and the one
+  // picked, which is where what the run makes is posted (no new topic is made then).
+  `
+  alter table form_runs add column option_topics text not null default '[]';
+  alter table form_runs add column into_topic integer;
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -399,6 +411,8 @@ type RunRow = {
   rev: number;
   visit: number;
   cal: string;
+  option_topics: string;
+  into_topic: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -1008,7 +1022,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
       `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
-         stage = '', draw = 0, awaiting = 0, tg_id = null, made_tg_id = null, made_topic = null,
+         stage = '', draw = 0, awaiting = 0, tg_id = null, made_tg_id = null, made_topic = null, into_topic = null,
          start_tg_id = null`,
     );
   }
@@ -3163,7 +3177,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
                   ? "stopped"
                   : "failed",
           answers: spec.steps.map((s, i) => ({ label: s.label, value: answers[i] ?? null })),
-          topic_id: one<{ id: string }>(`select id from topics where tg_id = ?`, r.made_topic)?.id ?? null,
+          topic_id:
+            one<{ id: string }>(`select id from topics where tg_id = ?`, r.made_topic ?? r.into_topic)?.id ??
+            null,
           message_id:
             one<{ id: string }>(`select id from messages where tg_id = ?`, r.made_tg_id)?.id ?? null,
         };
@@ -3212,16 +3228,46 @@ export class TelegramGroupObject extends DurableObject<Env> {
   /** Takes the answer to the step being asked, and moves to the next one (or back to the summary). */
   private answerRun(r: RunRow, value: string | null, more: Partial<RunRow> = {}) {
     const spec = JSON.parse(r.spec) as FormSpec;
-    const answers = JSON.parse(r.answers) as (string | null)[];
-    answers[r.step] = value;
-    const next = r.back === 1 ? spec.steps.length : r.step + 1;
+    const before = JSON.parse(r.answers) as (string | null)[];
+    const given = [...before];
+    given[r.step] = value;
+    // An answer can change which later steps are asked: those no longer asked lose theirs.
+    const answers = shownAnswers(spec, given);
+    const n = spec.steps.length;
+    const asked = (a: (string | null)[]) => spec.steps.map((_, i) => stepShown(spec, a, i)).join();
+    // Changing one answer from the summary goes back to it, unless that brought new
+    // questions: then those without an answer are asked first (`back` 2).
+    const back = r.back === 0 ? 0 : r.back === 2 || asked(before) !== asked(answers) ? 2 : 1;
+    const next = back === 1 ? n : nextStep(spec, answers, r.step, back === 2);
+    const topicStep = spec.steps.findIndex((s) => s.kind === "topic");
     this.moveRun(r.id, {
+      // The topic picked stands while its step has its answer.
+      ...(topicStep >= 0 && answers[topicStep] === null ? { into_topic: null } : {}),
       ...more,
       answers: JSON.stringify(answers),
       ...this.atStep(spec, next),
-      back: 0,
+      back: next === n ? 0 : back,
       note: "",
     });
+  }
+
+  /** The open topics this group's forms made, newest first, that a topic step offers. */
+  private topicOptions(spec: FormSpec, step: FormStep): { name: string; topic: number }[] {
+    const rows = this.sql
+      .exec<{ spec: string; answers: string; topic: number; name: string }>(
+        `select r.spec, r.answers, r.made_topic as topic, t.name from form_runs r
+           join topics t on t.tg_id = r.made_topic
+          where r.state = 'done' and r.made_topic is not null and t.closed = 0
+          order by r.id desc limit 100`,
+      )
+      .toArray();
+    const out: { name: string; topic: number }[] = [];
+    for (const row of rows) {
+      if (out.length >= TOPIC_OPTIONS) break;
+      if (step.of && !answerIs(JSON.parse(row.spec) as FormSpec, JSON.parse(row.answers), step.of)) continue;
+      out.push({ name: row.name, topic: row.topic });
+    }
+    return out;
   }
 
   /** The newest message kept: a typed answer must be newer than the question it answers. */
@@ -3231,13 +3277,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   private atStep(spec: FormSpec, step: number): Partial<RunRow> {
     const typed = step < spec.steps.length && typedOnly(spec, step);
+    const at = spec.steps[step];
+    const topics = at?.kind === "topic" ? this.topicOptions(spec, at) : [];
     return {
       step,
       menu: 0,
       cal: "",
       ...(typed ? { last_msg: this.newestSeen() } : {}),
       awaiting: typed ? 1 : 0,
-      options: JSON.stringify(optionsOf(spec, step, new Date())),
+      options: JSON.stringify(
+        at?.kind === "topic" ? topics.map((t) => t.name.slice(0, 60)) : optionsOf(spec, step, new Date()),
+      ),
+      option_topics: JSON.stringify(topics.map((t) => t.topic)),
     };
   }
 
@@ -3387,12 +3438,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (r.step < n) {
         const step = spec.steps[r.step]!;
         const options = JSON.parse(r.options) as string[];
-        if (action === "k" && step.optional) this.answerRun(r, null);
+        if (action === "k" && (step.optional || step.kind === "topic")) this.answerRun(r, null);
         else if (action === "o" && step.other && r.awaiting === 0)
           this.moveRun(r.id, { awaiting: 1, last_msg: this.newestSeen() });
-        else if (action.startsWith("c") && index !== undefined && r.awaiting === 0 && options[Number(index)])
-          this.answerRun(r, options[Number(index)]!);
-        else if (step.kind === "date" && r.awaiting === 0) {
+        else if (
+          action.startsWith("c") &&
+          index !== undefined &&
+          r.awaiting === 0 &&
+          options[Number(index)]
+        ) {
+          const into = (JSON.parse(r.option_topics) as number[])[Number(index)];
+          if (step.kind === "topic" && into === undefined) return stale;
+          this.answerRun(r, options[Number(index)]!, step.kind === "topic" ? { into_topic: into } : {});
+        } else if (step.kind === "date" && r.awaiting === 0) {
           // The calendar: opened, moved by a month, a day picked, or closed again.
           const today = todayIn(spec.timezone, new Date());
           const arg = action.slice(1);
@@ -3400,9 +3458,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
           if (action === "p" && !r.cal)
             this.moveRun(r.id, { cal: `${today.y}-${String(today.m).padStart(2, "0")}` });
           else if (action === "q" && r.cal) this.moveRun(r.id, { cal: "" });
-          else if (action.startsWith("m") && r.cal && calendarMonth(arg, today))
-            this.moveRun(r.id, { cal: `${arg.slice(0, 4)}-${arg.slice(4)}` });
-          else if (action.startsWith("d") && r.cal && calendarDay(arg, today))
+          else if (action.startsWith("m") && r.cal && calendarMonth(arg, today)) {
+            const to = `${arg.slice(0, 4)}-${arg.slice(4)}`;
+            // "Today" on this month already: nothing to draw again.
+            if (to === r.cal) return { toast: "This is the month shown.", run: null };
+            this.moveRun(r.id, { cal: to });
+          } else if (action.startsWith("d") && r.cal && calendarDay(arg, today))
             this.answerRun(r, calendarDay(arg, today));
           else return stale;
         } else return stale;
@@ -3410,7 +3471,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       if (r.menu === 1) {
         if (action === "b") this.moveRun(r.id, { menu: 0 });
-        else if (action.startsWith("e") && index !== undefined && Number(index) < n)
+        else if (
+          action.startsWith("e") &&
+          index !== undefined &&
+          Number(index) < n &&
+          stepShown(spec, JSON.parse(r.answers) as (string | null)[], Number(index))
+        )
           this.moveRun(r.id, { ...this.atStep(spec, Number(index)), back: 1 });
         else return stale;
         return { toast: "", run: r.id };
@@ -3571,7 +3637,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
               : why,
       });
     };
-    let topic = r0.made_topic;
+    let topic = r0.made_topic ?? r0.into_topic;
+    // A topic picked in the run: it must still be there and open, or the person picks again.
+    if (r0.made_topic === null && r0.into_topic !== null) {
+      const open = this.sql
+        .exec(`select 1 from topics where tg_id = ? and closed = 0`, r0.into_topic)
+        .toArray().length;
+      if (!open)
+        return this.moveRun(id, {
+          state: "open",
+          note: "The topic picked is closed or gone. Tap Change to pick again.",
+        });
+    }
     if (run.spec.create.topic && topic === null) {
       const name = createdTopic(run);
       this.sql.exec(`update form_runs set stage = 'topic' where id = ?`, id);
@@ -3611,9 +3688,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     } catch (err) {
       return refused(
         err,
-        topic !== null
-          ? "The topic is made, but Telegram didn't take the post. Tap Create again."
-          : "Telegram didn't take it. Tap Create again.",
+        r0.made_topic === null && r0.into_topic !== null
+          ? "Telegram didn't take it in the topic picked. Tap Create again, or Change to pick another."
+          : topic !== null
+            ? "The topic is made, but Telegram didn't take the post. Tap Create again."
+            : "Telegram didn't take it. Tap Create again.",
       );
     }
     if (!stillHere()) return;
@@ -3643,7 +3722,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
           entityType: "telegram_form",
           entityId: r0.form_id,
           // Never the answers: only that the form was filled in, and what it made.
-          after: { run: id, topic: topic !== null && r0.made_topic === null, tg_id: sent.messageId },
+          after: {
+            run: id,
+            topic: topic !== null && r0.made_topic === null && r0.into_topic === null,
+            tg_id: sent.messageId,
+          },
         },
       );
     });
