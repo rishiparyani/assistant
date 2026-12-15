@@ -5,7 +5,13 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeLastMessageId, fakeSent, fakeTyping, webhookSecret } from "../src/core/telegram/client.ts";
+import {
+  fakeDeleteHold,
+  fakeLastMessageId,
+  fakeSent,
+  fakeTyping,
+  webhookSecret,
+} from "../src/core/telegram/client.ts";
 import { addressesBot, personaCommand } from "../src/core/telegram/routes.ts";
 import { fakeReply, replyMessages, splitNote, voiced, wholeAnswer } from "../src/core/telegram/replies.ts";
 import { outputRoom } from "../src/core/assistant/system-call.ts";
@@ -444,6 +450,48 @@ describe("The bot answering when it is addressed", () => {
       state.storage.sql.exec<{ n: number }>(`select count(*) as n from notes`).one(),
     );
     expect(notes.n).toBe(0);
+  });
+
+  it("drops an answer that comes back while a delete is still part-way through its messages", async () => {
+    const { me, chat, group } = await ready("Test Reply Swept Midway");
+    await naming(chat, 60, "fake_test_bot", "Test remember: the gate code changed");
+    await say(chat, 61, "and one more line");
+    let release = () => {};
+    fakeReply.hold = new Promise<void>((r) => (release = r));
+    const answering = runDurableObjectAlarm(stubOf(chat));
+    for (let i = 0; i < 100 && fakeReply.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeReply.hold).toBeNull();
+    const asked = await call(`/api/telegram/groups/${group.id}/messages/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+    });
+    const { request } = await json<{ request: { id: string } }>(asked);
+    // Telegram is slow on the last message: the first ones are deleted, the request isn't over.
+    let finish = () => {};
+    fakeDeleteHold.id = 61;
+    fakeDeleteHold.hold = new Promise<void>((r) => (finish = r));
+    const tapping = hook({
+      callback_query: {
+        id: "reply-swept-midway",
+        from: ANU,
+        message: { message_id: 1, chat: { id: ANU.id, type: "private" } },
+        data: `a:${chat.id}:${request.id}:y`,
+      },
+    });
+    for (let i = 0; i < 100 && fakeDeleteHold.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeDeleteHold.hold).toBeNull();
+    const before = fakeSent.length;
+    release();
+    await answering;
+    // The answer was made from messages already deleted: neither said nor kept.
+    expect(fakeSent.slice(before).filter((s) => s.text.includes("Test noted"))).toEqual([]);
+    const notes = await runInDurableObject(stubOf(chat), (_o, state) =>
+      state.storage.sql.exec<{ n: number }>(`select count(*) as n from notes`).one(),
+    );
+    expect(notes.n).toBe(0);
+    finish();
+    await tapping;
+    fakeDeleteHold.id = null;
   });
 
   it("drops an answer when the group became another chat while the model was thinking", async () => {

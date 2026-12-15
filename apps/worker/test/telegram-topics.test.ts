@@ -2,7 +2,7 @@
 // stand-in (TELEGRAM_FAKE); every name and message here is made up.
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
   fakeLastMessageId,
@@ -12,6 +12,9 @@ import {
   fakeTopics,
   fakeMessagesDeleted,
   fakeTopicsDeleted,
+  fakeUndeletable,
+  fakeDeleteGone,
+  deleteOne,
 } from "../src/core/telegram/client.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
 import {
@@ -180,16 +183,19 @@ describe("Telegram groups: topics and deleting", () => {
     expect((await json<Ask>(await ask("tele-sweep-3"))).request.id).toBe(a.id);
     expect(fakeSent.length).toBe(sent);
 
-    // Approve: Telegram is asked for exactly those three, and they are let go of here. The
-    // topic's message and the one said after asking stay.
+    // Approve: Telegram is asked for exactly those three, one at a time, and they are let go
+    // of here. The topic's message and the one said after asking stay.
     await press(a.id);
-    expect(fakeMessagesDeleted.slice(asked)).toEqual([{ chatId: String(chat.id), messageIds: [51, 52, 53] }]);
+    expect(fakeMessagesDeleted.slice(asked)).toEqual(
+      [51, 52, 53].map((id) => ({ chatId: String(chat.id), messageIds: [id] })),
+    );
     expect(await texts()).toEqual(expect.arrayContaining(["Spades are in here", "Said after asking"]));
     expect(await texts()).toHaveLength(2);
-    expect(await state(a.id)).toMatchObject({ state: "done" });
+    expect(await state(a.id)).toMatchObject({ state: "done", deleted: 3, not_found: 0, refused: 0 });
+    expect(fakeRewrites.at(-1)!.text).toContain("Approved: Telegram deleted 3 of 3.");
     // Approve tapped again deletes nothing more; Telegram telling one again doesn't bring it back.
     await press(a.id);
-    expect(fakeMessagesDeleted.length).toBe(asked + 1);
+    expect(fakeMessagesDeleted.length).toBe(asked + 3);
     await hook(said(chat, 52, "Test line two"));
     expect(await texts()).toHaveLength(2);
 
@@ -200,12 +206,18 @@ describe("Telegram groups: topics and deleting", () => {
     expect(b.id).not.toBe(a.id);
     await press(b.id, false);
     expect(await state(b.id)).toMatchObject({ state: "declined" });
-    expect(fakeMessagesDeleted.length).toBe(asked + 1);
-    // Telegram refuses (the bot may not delete there): it is told as failed, and the message is still kept.
+    expect(fakeMessagesDeleted.length).toBe(asked + 3);
+    // Telegram refuses (the bot may not delete there): it deleted none, which is told as
+    // failed, never "done", and the message is still kept.
     const c = (await json<Ask>(await ask("tele-sweep-5", { message_ids: [late.id] }))).request;
     fakeNext.refused = true;
     await press(c.id);
-    expect(await state(c.id)).toMatchObject({ state: "failed", reason: "messages_delete_unavailable" });
+    expect(await state(c.id)).toMatchObject({
+      state: "failed",
+      reason: "nothing_deleted",
+      deleted: 0,
+      refused: 1,
+    });
     expect(await texts()).toContain("Said after asking");
     // Asked and approved again, it goes; then nothing is left outside topics to ask for.
     const d = (await json<Ask>(await ask("tele-sweep-6", { message_ids: [late.id] }))).request;
@@ -258,12 +270,178 @@ describe("Telegram groups: topics and deleting", () => {
         )
         .toArray(),
     );
-    expect(log.map((l) => l.after_json)).toEqual([
-      '{"messages":3}',
-      '{"messages":1}',
-      '{"messages":1}',
-      '{"messages":1}',
-    ]);
+    // One entry with each message let go of (a refused one changed nothing here).
+    expect(log.map((l) => l.after_json)).toEqual(Array.from({ length: 6 }, () => '{"message":"deleted"}'));
+  });
+
+  // Owner, 2026-12-15: a delete said "done" and the messages were still there.
+  it("looks up what a clear keeps by its time, never by reading every message", async () => {
+    const plans = await runInDurableObject(env.TELEGRAM.getByName("tg:-1009990001"), (_o, s) =>
+      [
+        `select tg_id, topic, at from messages where at > ?
+         union select tg_id, topic, at from erased_ids where at > ?`,
+        `select tg_id from erased_ids where topic is null and at > ?`,
+      ].map((q) =>
+        s.storage.sql
+          .exec<{ detail: string }>(
+            `explain query plan ${q}`,
+            ...q
+              .split("?")
+              .slice(1)
+              .map(() => "x"),
+          )
+          .toArray()
+          .map((r) => r.detail),
+      ),
+    );
+    for (const plan of plans) {
+      expect(plan.some((d) => /^SCAN (messages|erased_ids)\b(?! USING)/.test(d))).toBe(false);
+      expect(plan.some((d) => /^SEARCH (messages|erased_ids)/.test(d))).toBe(true);
+    }
+  });
+
+  it("tells how many Telegram deleted, carries a long list on, and still reaches messages after a clear", async () => {
+    const me = await signUp("Test Tele Sweep Count");
+    const { chat, group } = await link(me, forum("Test Sweep Count"));
+    type Req = {
+      id: string;
+      state: string;
+      reason: string | null;
+      deleted: number | null;
+      refused: number | null;
+      not_found: number | null;
+    };
+    const ask = (key: string, path = "messages/delete-request") =>
+      call(`/api/telegram/groups/${group.id}/${path}`, { cookie: me.cookie, body: {}, idempotencyKey: key });
+    const state = async (id: string) =>
+      (
+        await json<{ request: Req }>(
+          await call(`/api/telegram/groups/${group.id}/delete-requests/${id}`, { cookie: me.cookie }),
+        )
+      ).request;
+    let taps = 0;
+    const press = (id: string) =>
+      hook({
+        callback_query: {
+          id: `sweep-count-${++taps}`,
+          from: { id: 501, first_name: "Test" },
+          message: { message_id: 1, chat: { id: 501, type: "private" } },
+          data: `a:${chat.id}:${id}:y`,
+        },
+      });
+    const stub = env.TELEGRAM.getByName(`tg:${chat.id}`);
+    const texts = async () => (await messagesOf(me.cookie, group.id)).map((m) => m.text);
+
+    // 45 messages: more than one go deletes. One Telegram won't delete, one is already gone there.
+    for (let i = 0; i < 45; i++) await hook(said(chat, 100 + i, `Test line ${i}`));
+    fakeUndeletable.add(110);
+    const a = (await json<{ request: Req }>(await ask("tele-count-1"))).request;
+    await press(a.id);
+    // The first go: forty, and the private message says how far it got; nothing is "done" yet.
+    expect(await state(a.id)).toMatchObject({ state: "approved", deleted: 39, refused: 1 });
+    expect(fakeRewrites.at(-1)!.text).toContain("Approved: deleting. 40 of 45 done so far.");
+    // Telegram can't be reached for the next one: that go stops, and the next one carries on.
+    fakeNext.lost = true;
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await state(a.id)).toMatchObject({ state: "approved", deleted: 39 });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const done = await state(a.id);
+    expect(done).toMatchObject({ state: "done", deleted: 44, refused: 1, not_found: 0 });
+    expect(fakeRewrites.at(-1)!.text).toContain(
+      "Approved: Telegram deleted 44 of 45. 1 Telegram wouldn't delete",
+    );
+    // The one Telegram wouldn't delete is still kept; the rest are let go of.
+    expect(await texts()).toEqual(["Test line 10"]);
+
+    // Telegram deletes none (deleted there by hand already, so it finds neither): told as
+    // failed, never "done".
+    await hook(said(chat, 200, "Test said again"));
+    await hook(said(chat, 201, "Test also said"));
+    const c = (await json<{ request: Req }>(await ask("tele-count-3"))).request;
+    await deleteOne({ TELEGRAM_FAKE: "1" }, String(chat.id), 200);
+    await deleteOne({ TELEGRAM_FAKE: "1" }, String(chat.id), 201);
+    await press(c.id);
+    expect(await state(c.id)).toMatchObject({
+      state: "failed",
+      reason: "nothing_deleted",
+      deleted: 0,
+      not_found: 2,
+      refused: 1,
+    });
+    expect(fakeRewrites.at(-1)!.text).toContain("Telegram deleted none of the 3");
+    fakeUndeletable.delete(110);
+
+    // Erased here first: the numbers of what Telegram can still delete stay, so a delete
+    // asked afterwards still reaches those messages. One older than 48 hours is not kept.
+    await hook(said(chat, 300, "Test before the clear"));
+    await hook({
+      message: {
+        message_id: 301,
+        date: Math.floor(Date.now() / 1000) - 3 * 86400,
+        chat,
+        from: { id: 501, first_name: "Test" },
+        text: "Test too old",
+      },
+    });
+    const clear = (await json<{ request: Req }>(await ask("tele-count-4", "kept/delete-request"))).request;
+    await press(clear.id);
+    expect(await state(clear.id)).toMatchObject({ state: "done" });
+    expect(await texts()).toEqual([]);
+    const kept = await runInDurableObject(stub, (_o, st) =>
+      st.storage.sql
+        .exec<{ tg_id: number }>(`select tg_id from erased_ids order by tg_id`)
+        .toArray()
+        .map((r) => r.tg_id),
+    );
+    expect(kept).toEqual([110, 300]);
+    const d = (await json<{ request: Req & { messages: number } }>(await ask("tele-count-5"))).request;
+    expect(d.messages).toBe(2);
+    const before = fakeMessagesDeleted.length;
+    await press(d.id);
+    expect(fakeMessagesDeleted.slice(before)).toEqual(
+      [110, 300].map((id) => ({ chatId: String(chat.id), messageIds: [id] })),
+    );
+    expect(await state(d.id)).toMatchObject({ state: "done", deleted: 2 });
+    const left = await runInDurableObject(
+      stub,
+      (_o, st) => st.storage.sql.exec(`select count(*) as n from erased_ids`).one().n,
+    );
+    expect(left).toBe(0);
+  });
+
+  it("logs each message deleted, even when Telegram stops the run part-way", async () => {
+    const me = await signUp("Test Tele Sweep Gone");
+    const { chat, group } = await link(me, forum("Test Sweep Gone"));
+    for (const id of [71, 72, 73]) await hook(said(chat, id, `Test line ${id}`));
+    const asked = await call(`/api/telegram/groups/${group.id}/messages/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+      idempotencyKey: "tele-gone-1",
+    });
+    const { request } = await json<{ request: { id: string } }>(asked);
+    // The bot is taken out of the group after Telegram deleted the first message.
+    fakeDeleteGone.add(72);
+    await hook({
+      callback_query: {
+        id: "sweep-gone-1",
+        from: { id: 501, first_name: "Test" },
+        message: { message_id: 1, chat: { id: 501, type: "private" } },
+        data: `a:${chat.id}:${request.id}:y`,
+      },
+    });
+    fakeDeleteGone.delete(72);
+    const state = await json<{ request: { state: string; deleted: number } }>(
+      await call(`/api/telegram/groups/${group.id}/delete-requests/${request.id}`, { cookie: me.cookie }),
+    );
+    expect(state.request).toMatchObject({ state: "failed", deleted: 1 });
+    const log = await runInDurableObject(env.TELEGRAM.getByName(`tg:${chat.id}`), (_o, s) =>
+      s.storage.sql
+        .exec<{ after_json: string }>(
+          `select after_json from _audit where action = 'telegram.messages_delete'`,
+        )
+        .toArray(),
+    );
+    expect(log.map((l) => l.after_json)).toEqual(['{"message":"deleted"}']);
   });
 
   it("deletes nothing when the group got a new id from Telegram between the asking and the Approve", async () => {
