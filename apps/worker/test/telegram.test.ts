@@ -1345,6 +1345,19 @@ describe("Telegram groups", () => {
       s.storage.sql.exec<{ response_json: string | null }>(`select response_json from sends`).toArray(),
     );
     expect(JSON.stringify(remembered)).not.toContain("Kept with a key");
+    // A topic made in Telegram itself, known here only from its notice (numbered above every message).
+    const cellar = {
+      message: {
+        message_id: fakeLastMessageId() + 90_000,
+        date: 1_800_090_000,
+        chat,
+        from: { id: 501, first_name: "Test" },
+        message_thread_id: 4242,
+        forum_topic_created: { name: "Cellar" },
+      },
+    };
+    await hook(cellar);
+    expect((await topicsOf(me.cookie, group.id)).map((t) => t.name)).toEqual(["Cellar"]);
     // Cleared once more with nothing said in between: what went the first time still stays gone.
     const again2 = (await json<Ask>(await clear("tele-clear-once-more"))).request;
     await press(again2.id, true);
@@ -1359,14 +1372,17 @@ describe("Telegram groups", () => {
     // What was said before the clearing, told again by Telegram, stays erased.
     await hook(said(chat, 42, "Outside any topic"));
     expect(await texts()).toEqual([]);
+    // The notice of a topic that was cleared, told again, doesn't bring the topic back.
+    await hook(cellar);
+    expect(await topicIds()).toEqual([]);
     // A topic deleted before the clearings is still known as deleted after them.
     await hook(inShed);
     expect(await texts()).toEqual([]);
     expect(await topicIds()).toEqual([]);
     // (Numbers above the bot's own: Telegram counts everyone's messages in one row.)
-    await hook(said(chat, fakeLastMessageId() + 1000, "A fresh start"));
+    await hook(said(chat, fakeLastMessageId() + 100_000, "A fresh start"));
     expect(await texts()).toEqual(["A fresh start"]);
-    await hook(said(chat, fakeLastMessageId() + 2000, "/chore"));
+    await hook(said(chat, fakeLastMessageId() + 200_000, "/chore"));
     expect(await entries()).toHaveLength(1);
 
     // The account that linked isn't known: nothing can be asked, and the way out is told.

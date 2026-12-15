@@ -892,11 +892,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (getMeta(this.sql, "moved_from") === chat.id) return "ignored";
     // Telegram telling again what was since erased here (a deleted topic, or anything from
     // before the group was cleared) brings nothing back.
-    if (ev.type === "topic" && this.goneTopics().includes(ev.topic)) return "ignored";
+    const cleared = Number(getMeta(this.sql, "cleared_upto") ?? "0");
+    if (ev.type === "topic" && (this.goneTopics().includes(ev.topic) || ev.seq <= cleared)) return "ignored";
     if (ev.type === "message") {
       const m = ev.message;
       if (m.topic != null && this.goneTopics().includes(m.topic)) return "ignored";
-      if (m.tgId <= Number(getMeta(this.sql, "cleared_upto") ?? "0")) return "ignored";
+      if (m.tgId <= cleared) return "ignored";
     }
     let forms: { start: string | null; draw: string[] } = { start: null, draw: [] };
     const m0 = ev.type === "message" ? ev.message : null;
@@ -2103,7 +2104,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec<{ n: number }>(`select count(*) as n from ${table}`).one().n;
       const [messages, entries] = [count("messages"), count("form_runs")];
       // Never lower than the mark of a clearing before it (nothing may have been said since).
-      const newest = Math.max(this.newestSeen(), Number(getMeta(this.sql, "cleared_upto") ?? "0"));
+      // Topic notices are numbered in the same row as messages, so they count too.
+      const notices = this.sql
+        .exec<{ n: number }>(`select coalesce(max(max(name_seq, closed_seq)), 0) as n from topics`)
+        .one().n;
+      const newest = Math.max(this.newestSeen(), notices, Number(getMeta(this.sql, "cleared_upto") ?? "0"));
       // Deleted topics stay known as deleted: one may have held a newer message than any left.
       const gone = this.goneTopics();
       this.forgetMessages();
