@@ -364,6 +364,26 @@ export async function setCommands(
   else await post(env, "deleteMyCommands", { scope });
 }
 
+/** TESTS ONLY: the messages the stand-in was asked to delete, newest call last. */
+export const fakeMessagesDeleted: { chatId: string; messageIds: number[] }[] = [];
+
+/**
+ * Deletes up to a hundred messages in a chat, for everyone. Telegram skips the ones it can't
+ * delete and doesn't say which; it throws when it refuses the whole call.
+ */
+export async function deleteMessages(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageIds: number[],
+): Promise<void> {
+  if (isFake(env))
+    return fakeCall(
+      () => void fakeMessagesDeleted.push({ chatId, messageIds }),
+      () => undefined,
+    );
+  await post(env, "deleteMessages", { chat_id: chatId, message_ids: messageIds });
+}
+
 /** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
 export const fakeBot = { miniApp: true, admin: true };
 export const fakeMembers = new Set<string>();

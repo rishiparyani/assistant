@@ -24,6 +24,7 @@ import {
   botInfo,
   botIsAdmin,
   createTopic,
+  deleteMessages,
   deleteTopic,
   setCommands,
   editKeyboard,
@@ -399,6 +400,16 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index delete_request_keys_created_idx on delete_request_keys (created_at);
   `,
+  // A request can be for messages: which ones (Telegram's numbers), fixed when it was asked.
+  // And the messages deleted in Telegram, so one told again by Telegram is not kept again.
+  `
+  alter table delete_requests add column targets text;
+  create table gone_messages (
+    tg_id integer primary key,
+    at text not null
+  ) without rowid;
+  create index gone_messages_at_idx on gone_messages (at);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -407,6 +418,11 @@ export const DELETE_REQUEST_MS = 30 * 60_000;
 const DELETE_REQUEST_KEPT_MS = 7 * 24 * 3600_000;
 /** How many requests one person may have waiting in a group. */
 const DELETE_REQUESTS_WAITING = 10;
+/** How many messages one request may be for, and how many Telegram takes in one call. */
+export const DELETE_MESSAGES_MAX = 1000;
+const DELETE_MESSAGES_BATCH = 100;
+/** How long a message deleted in Telegram stays known as deleted. */
+const GONE_MESSAGES_MS = 30 * 24 * 3600_000;
 
 type DeleteRequestRow = {
   id: string;
@@ -423,13 +439,16 @@ type DeleteRequestRow = {
   created_at: string;
   expires_at: string;
   decided_at: string | null;
+  targets: string | null;
 };
 
 /** A request to delete, as told to who asked: nothing of it happens before "done". */
 export interface TelegramDeleteRequestView {
   id: string;
-  what: "topic" | "kept";
+  what: "topic" | "kept" | "messages";
   topic_id: string | null;
+  /** For messages: how many the request is for. */
+  messages: number | null;
   /** waiting | approved | done | declined | expired | failed | unsent */
   state: string;
   reason: string | null;
@@ -900,6 +919,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const m = ev.message;
       if (m.topic != null && this.goneTopics().includes(m.topic)) return "ignored";
       if (m.tgId <= cleared) return "ignored";
+      if (this.sql.exec(`select 1 from gone_messages where tg_id = ?`, m.tgId).toArray().length)
+        return "ignored";
     }
     let forms: { start: string | null; draw: string[] } = { start: null, draw: [] };
     const m0 = ev.type === "message" ? ev.message : null;
@@ -1115,7 +1136,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   /** Everything kept of what was said and done in the group (not who linked it). */
   private forgetMessages() {
-    for (const table of ["messages", "topics", "answers", "taps", "polls", "poll_votes"])
+    for (const table of ["messages", "topics", "answers", "taps", "polls", "poll_votes", "gone_messages"])
       this.sql.exec(`delete from ${table}`);
     // The marks of what was erased go with the numbers they were about (a group that moved
     // counts its messages from one again).
@@ -2116,7 +2137,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const newest = Math.max(this.newestSeen(), notices, Number(getMeta(this.sql, "cleared_upto") ?? "0"));
       // Deleted topics stay known as deleted: one may have held a newer message than any left.
       const gone = this.goneTopics();
+      const goneMessages = this.sql
+        .exec<{ tg_id: number; at: string }>(`select tg_id, at from gone_messages`)
+        .toArray();
       this.forgetMessages();
+      for (const g of goneMessages)
+        this.sql.exec(`insert into gone_messages (tg_id, at) values (?, ?)`, g.tg_id, g.at);
       setMeta(this.sql, "cleared_upto", String(newest));
       if (gone.length) setMeta(this.sql, "gone_topics", JSON.stringify(gone));
       this.sql.exec(`delete from form_runs`);
@@ -2136,6 +2162,95 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Telegram's numbers of the messages a request is for: the ones named (each must be kept
+   * here), or everything kept that is in no topic, newest first.
+   */
+  private messageTargets(ids: string[] | undefined): number[] {
+    if (ids?.length) {
+      const found = [...new Set(ids)].map((id) => {
+        const row = this.sql
+          .exec<{ tg_id: number }>(`select tg_id from messages where id = ?`, id)
+          .toArray()[0];
+        if (!row) throw new ObjectError("not_found", "No such message in this group");
+        return row.tg_id;
+      });
+      return found.sort((a, b) => a - b);
+    }
+    const all = this.sql
+      .exec<{ tg_id: number }>(
+        `select tg_id from messages where topic is null order by tg_id desc limit ?`,
+        DELETE_MESSAGES_MAX,
+      )
+      .toArray()
+      .map((r) => r.tg_id);
+    if (!all.length)
+      throw new ObjectError(
+        "conflict",
+        "Nothing is kept of this group outside its topics, so there is nothing to delete.",
+        {
+          reason: "nothing_to_delete",
+        },
+      );
+    return all.sort((a, b) => a - b);
+  }
+
+  /**
+   * Deletes messages in Telegram (for everyone) and what was kept of them, a hundred at a
+   * time. Telegram skips the ones it can't delete without saying which, so what it was asked
+   * to delete is let go of here either way. Run again after stopping half-way, it carries on:
+   * a message already gone is skipped by Telegram.
+   */
+  private async deleteMessages(actor: Actor, tgIds: number[]): Promise<void> {
+    this.need(actor.userId ?? "");
+    const chatId = getMeta(this.sql, "chat_id") ?? "";
+    for (let i = 0; i < tgIds.length; i += DELETE_MESSAGES_BATCH) {
+      const batch = tgIds.slice(i, i + DELETE_MESSAGES_BATCH);
+      try {
+        await deleteMessages(this.env, chatId, batch);
+      } catch (err) {
+        if (err instanceof TelegramError)
+          throw new ObjectError(
+            "conflict",
+            "Telegram didn't delete the messages. The bot must be an admin in the group who may delete messages.",
+            { reason: "messages_delete_unavailable" },
+          );
+        throw err;
+      }
+      // The group taken off, or moved, while Telegram was answering: nothing here is theirs now.
+      if (getMeta(this.sql, "chat_id") !== chatId || !this.owners().includes(actor.userId ?? "")) return;
+      this.ctx.storage.transactionSync(() => {
+        const now = nowIso();
+        this.sql.exec(
+          `delete from gone_messages where at < ?`,
+          new Date(Date.now() - GONE_MESSAGES_MS).toISOString(),
+        );
+        for (const tg of batch) {
+          this.sql.exec(
+            `delete from poll_votes where poll_id in (select poll_id from polls where tg_id = ?)`,
+            tg,
+          );
+          for (const table of ["answers", "taps", "polls", "messages"])
+            this.sql.exec(`delete from ${table} where tg_id = ?`, tg);
+          this.sql.exec(
+            `insert into gone_messages (tg_id, at) values (?, ?) on conflict (tg_id) do nothing`,
+            tg,
+            now,
+          );
+        }
+        // The answers remembered for keyed posts hold messages' words too: each key stays
+        // taken, so a repeat neither tells them again nor posts again.
+        this.sql.exec(`update sends set state = 'erased', response_json = null where state = 'sent'`);
+        audit(this.sql, actor, {
+          action: "telegram.messages_delete",
+          entityType: "telegram_group",
+          entityId: chatId,
+          after: { messages: batch.length },
+        });
+      });
+    }
+  }
+
   private linkerOf(userId: string): string | null {
     return (JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>)[userId] ?? null;
   }
@@ -2144,8 +2259,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const waiting = r.state === "waiting";
     return {
       id: r.id,
-      what: r.what as "topic" | "kept",
+      what: r.what as "topic" | "kept" | "messages",
       topic_id: r.topic_id,
+      messages: r.targets === null ? null : (JSON.parse(r.targets) as number[]).length,
       state: waiting && r.expires_at <= nowIso() ? "expired" : r.state,
       reason: r.reason,
       created_at: r.created_at,
@@ -2162,12 +2278,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   async askDelete(
     actor: Actor,
-    input: { what: "topic"; topicId: string } | { what: "kept" },
+    input:
+      { what: "topic"; topicId: string } | { what: "kept" } | { what: "messages"; messageIds?: string[] },
     key: string | null,
   ): Promise<TelegramDeleteRequestView> {
     const userId = actor.userId ?? "";
     this.need(userId);
     const topicId = input.what === "topic" ? input.topicId : null;
+    // Which messages, fixed now: the tap approves these and no others.
+    const targets = input.what === "messages" ? JSON.stringify(this.messageTargets(input.messageIds)) : null;
     const rows = (where: string, ...args: (string | null)[]) =>
       this.sql
         .exec<DeleteRequestRow>(
@@ -2197,7 +2316,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
         key,
       )[0];
       if (taken) {
-        if (taken.what !== input.what || taken.topic_id !== topicId)
+        // "Everything outside topics" asked again with its key is the same request, whatever
+        // was said since; named messages must be the same ones.
+        if (
+          taken.what !== input.what ||
+          taken.topic_id !== topicId ||
+          (input.what === "messages" && !!input.messageIds?.length && taken.targets !== targets)
+        )
           throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
             reason: "idempotency_key_reused",
           });
@@ -2214,16 +2339,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const title = getMeta(this.sql, "title") ?? "";
     const count = (sql: string) => this.sql.exec<{ n: number }>(sql).one().n;
     const summary =
-      input.what === "topic"
-        ? `A request from your account asks to delete the topic "${this.topicOf(input.topicId).name}" in "${title}": in Telegram itself, for everyone, with everything said in it. It can't be brought back.`
-        : `A request from your account asks to erase what is kept here of "${title}": ${count(`select count(*) as n from messages`)} messages, ${count(`select count(*) as n from topics`)} topics and ${count(`select count(*) as n from form_runs`)} form entries. Nothing changes in Telegram itself. It can't be brought back.`;
+      input.what === "messages"
+        ? `A request from your account asks to delete ${(JSON.parse(targets!) as number[]).length} ${input.messageIds?.length ? "messages" : "messages that are not in any topic"} in "${title}": in Telegram itself, for everyone, and what was kept of them here. Telegram may leave some (ones older than 48 hours, for example). It can't be brought back.`
+        : input.what === "topic"
+          ? `A request from your account asks to delete the topic "${this.topicOf(input.topicId).name}" in "${title}": in Telegram itself, for everyone, with everything said in it. It can't be brought back.`
+          : `A request from your account asks to erase what is kept here of "${title}": ${count(`select count(*) as n from messages`)} messages, ${count(`select count(*) as n from topics`)} topics and ${count(`select count(*) as n from form_runs`)} form entries. Nothing changes in Telegram itself. It can't be brought back.`;
     const now = nowIso();
     // The same thing asked again while its request still waits is that request: one message.
     const same = rows(
-      `state = 'waiting' and expires_at > ? and what = ? and topic_id is ?`,
+      `state = 'waiting' and expires_at > ? and what = ? and topic_id is ? and targets is ?`,
       now,
       input.what,
       topicId,
+      targets,
     )[0];
     if (same) {
       remember(same.id);
@@ -2242,13 +2370,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const id = ulid();
     const chatId = getMeta(this.sql, "chat_id") ?? "";
     this.sql.exec(
-      `insert into delete_requests (id, user_id, source, what, topic_id, summary, state, key, created_at, expires_at)
-       values (?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+      `insert into delete_requests (id, user_id, source, what, topic_id, targets, summary, state, key, created_at, expires_at)
+       values (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
       id,
       userId,
       actor.source,
       input.what,
       topicId,
+      targets,
       summary,
       key,
       now,
@@ -2259,7 +2388,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       action: "telegram.delete_ask",
       entityType: "telegram_delete_request",
       entityId: id,
-      after: { what: input.what, topic_id: topicId },
+      after: {
+        what: input.what,
+        topic_id: topicId,
+        ...(targets ? { messages: (JSON.parse(targets) as number[]).length } : {}),
+      },
     });
     try {
       const sent = await sendMessage(
@@ -2392,6 +2525,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       try {
         if (row.what === "topic")
           await this.deleteTopic(actor, { topicId: row.topic_id ?? "" }, `approve:${id}`);
+        else if (row.what === "messages")
+          await this.deleteMessages(actor, JSON.parse(row.targets ?? "[]") as number[]);
         else await this.clearKept(actor, `approve:${id}`);
       } catch (err) {
         const known = toAppError(err);
@@ -2406,12 +2541,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
         id,
       );
       end = reason
-        ? reason === "topic_delete_unavailable"
+        ? reason === "topic_delete_unavailable" || reason === "messages_delete_unavailable"
           ? "Approved, but Telegram didn't delete it. The bot must be an admin in the group who may delete messages."
           : "Approved, but it couldn't be done. Nothing more will be tried; ask again if it is still wanted."
-        : row.what === "topic"
-          ? "Approved: the topic is deleted."
-          : "Approved: what was kept is erased.";
+        : row.what === "messages"
+          ? "Approved: Telegram was asked to delete them. Any it left are still in the group."
+          : row.what === "topic"
+            ? "Approved: the topic is deleted."
+            : "Approved: what was kept is erased.";
       toast = reason ? "It couldn't be done." : "Done";
     }
     return this.endDeleteTap(row, end, toast);

@@ -18,6 +18,7 @@ import {
   fakeSent,
   fakeToasts,
   fakeTopics,
+  fakeMessagesDeleted,
   fakeTopicsDeleted,
   webhookSecret,
 } from "../src/core/telegram/client.ts";
@@ -1069,6 +1070,118 @@ describe("Telegram groups", () => {
     topics = await topicsOf(me.cookie, group.id);
     expect(topics[0]).toMatchObject({ name: "Parking, new", closed: false });
     expect((await post("tele-topic-closed-3")).status).toBe(201);
+  });
+
+  // Decision 2026-12-15 "Deleting messages waits for the same Approve tap".
+  it("deletes messages in Telegram only after the person's own Approve tap, and only the ones asked for", async () => {
+    const me = await signUp("Test Tele Sweep");
+    const { chat, group } = await link(me, forum("Test Sweep"));
+    const other = await signUp("Test Tele Sweep Other");
+    type Ask = {
+      request: { id: string; state: string; reason: string | null; what: string; messages: number | null };
+    };
+    const made = await call(`/api/telegram/groups/${group.id}/topics`, {
+      cookie: me.cookie,
+      body: { name: "Garden shed" },
+      idempotencyKey: "tele-sweep-topic",
+    });
+    expect(made.status).toBe(201);
+    const tg = fakeTopics.at(-1)!.topic;
+    await hook(said(chat, 51, "Test line one"));
+    await hook(said(chat, 52, "Test line two"));
+    await hook(said(chat, 53, "Test line three"));
+    await hook(said(chat, 54, "Spades are in here", { message_thread_id: tg, is_topic_message: true }));
+    const ask = (key: string, body: Record<string, unknown> = {}, cookie = me.cookie) =>
+      call(`/api/telegram/groups/${group.id}/messages/delete-request`, { cookie, body, idempotencyKey: key });
+    const state = async (id: string) =>
+      (
+        await json<Ask>(
+          await call(`/api/telegram/groups/${group.id}/delete-requests/${id}`, { cookie: me.cookie }),
+        )
+      ).request;
+    const press = (id: string, yes = true) =>
+      hook({
+        callback_query: {
+          id: `sweep-${++tapSeq}`,
+          from: { id: 501, first_name: "Test" },
+          message: { message_id: 1, chat: { id: 501, type: "private" } },
+          data: `a:${chat.id}:${id}:${yes ? "y" : "n"}`,
+        },
+      });
+    const texts = async () => (await messagesOf(me.cookie, group.id)).map((m) => m.text);
+    const asked = fakeMessagesDeleted.length;
+
+    // Someone else's group, and a message that isn't there: nothing is asked.
+    expect((await ask("tele-sweep-1", {}, other.cookie)).status).toBe(404);
+    expect((await ask("tele-sweep-2", { message_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"] })).status).toBe(404);
+
+    // Everything outside topics: asking deletes nothing, and says how many it is for.
+    const first = await ask("tele-sweep-3");
+    expect(first.status).toBe(201);
+    const a = (await json<Ask>(first)).request;
+    expect(a).toMatchObject({ what: "messages", state: "waiting", messages: 3 });
+    expect(fakeSent.at(-1)!.chatId).toBe("501");
+    expect(fakeSent.at(-1)!.text).toContain("3 messages that are not in any topic");
+    expect(fakeMessagesDeleted.length).toBe(asked);
+    expect(await texts()).toHaveLength(4);
+    // The same key again is the same request (one private message), also after more was said.
+    await hook(said(chat, 55, "Said after asking"));
+    const sent = fakeSent.length;
+    expect((await json<Ask>(await ask("tele-sweep-3"))).request.id).toBe(a.id);
+    expect(fakeSent.length).toBe(sent);
+
+    // Approve: Telegram is asked for exactly those three, and they are let go of here. The
+    // topic's message and the one said after asking stay.
+    await press(a.id);
+    expect(fakeMessagesDeleted.slice(asked)).toEqual([{ chatId: String(chat.id), messageIds: [51, 52, 53] }]);
+    expect(await texts()).toEqual(expect.arrayContaining(["Spades are in here", "Said after asking"]));
+    expect(await texts()).toHaveLength(2);
+    expect(await state(a.id)).toMatchObject({ state: "done" });
+    // Approve tapped again deletes nothing more; Telegram telling one again doesn't bring it back.
+    await press(a.id);
+    expect(fakeMessagesDeleted.length).toBe(asked + 1);
+    await hook(said(chat, 52, "Test line two"));
+    expect(await texts()).toHaveLength(2);
+
+    // Named messages. Declined: nothing happens.
+    const late = (await messagesOf(me.cookie, group.id)).find((m) => m.text === "Said after asking")!;
+    const b = (await json<Ask>(await ask("tele-sweep-4", { message_ids: [late.id] }))).request;
+    expect(b).toMatchObject({ what: "messages", messages: 1 });
+    expect(b.id).not.toBe(a.id);
+    await press(b.id, false);
+    expect(await state(b.id)).toMatchObject({ state: "declined" });
+    expect(fakeMessagesDeleted.length).toBe(asked + 1);
+    // Telegram refuses (the bot may not delete there): it is told as failed, and the message is still kept.
+    const c = (await json<Ask>(await ask("tele-sweep-5", { message_ids: [late.id] }))).request;
+    fakeNext.refused = true;
+    await press(c.id);
+    expect(await state(c.id)).toMatchObject({ state: "failed", reason: "messages_delete_unavailable" });
+    expect(await texts()).toContain("Said after asking");
+    // Asked and approved again, it goes; then nothing is left outside topics to ask for.
+    const d = (await json<Ask>(await ask("tele-sweep-6", { message_ids: [late.id] }))).request;
+    await press(d.id);
+    expect(fakeMessagesDeleted.at(-1)).toEqual({ chatId: String(chat.id), messageIds: [55] });
+    expect(await texts()).toEqual(["Spades are in here"]);
+    const none = await ask("tele-sweep-7");
+    expect(none.status).toBe(409);
+    expect(await json(none)).toMatchObject({ error: { details: { reason: "nothing_to_delete" } } });
+    // Only counts in the log, never the words.
+    const log = await runInDurableObject(env.TELEGRAM.getByName(`tg:${chat.id}`), (_o, s) =>
+      s.storage.sql
+        .exec<{ after_json: string }>(
+          `select after_json from _audit where action = 'telegram.messages_delete'`,
+        )
+        .toArray(),
+    );
+    expect(log.map((l) => l.after_json)).toEqual(['{"messages":3}', '{"messages":1}']);
+  });
+
+  it("names no tool input the way the tools name a repeat or a confirmation", () => {
+    for (const op of telegramOperations) {
+      const shape = (op.input as unknown as { shape?: Record<string, unknown> }).shape ?? {};
+      expect(Object.keys(shape), op.tool).not.toContain("request_id");
+      expect(Object.keys(shape), op.tool).not.toContain("confirm_token");
+    }
   });
 
   it("deletes a topic, or erases what is kept of a group, only after the person's own Approve tap in Telegram", async () => {
@@ -2794,6 +2907,7 @@ describe("Telegram groups", () => {
       "telegram_topic_create",
       "telegram_topic_delete",
       "telegram_clear",
+      "telegram_messages_delete",
       "telegram_delete_request",
       "telegram_pin",
       "telegram_unpin",
