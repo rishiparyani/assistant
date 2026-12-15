@@ -1626,3 +1626,7 @@ The owner, after a morning of trying forms in his group: "Let's clear all the te
 - The bot in the group and the model behind its answers have no tools at all, so they cannot ask either.
 - They are hard deletes, like taking a group off the account: these are copies of a Telegram group's own messages, kept only so the assistant can read them, not records people made in the app (rule 13 is about those). The request keeps the words of its private message inside the group's object, with the names it mentions, for a week; the audit keeps ids and counts, never words.
 - Agents do not run them on real data from a coding session.
+
+## 2026-12-15: Duration and time steps
+
+A form asked how long something lasts, and people had to type "5.5 hours". The owner: "Can we have something easier to do this, like a UI way to do this? Like 5.5 hours we know is 5 hours 30 minutes, but people are generally comfortable with 30 minutes instead of 5.5 hours." Two generic step kinds, in the same one message as every other step: `duration` asks the hours, then the minutes (quarters), and answers in words ("5 hrs 30 min"); `time` asks the hour, then the minutes with AM or PM ("7:30 PM"). Both are buttons only unless the step also allows typing (`other`). They know nothing of what the form is for (rule 15).

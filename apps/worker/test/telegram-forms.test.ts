@@ -224,6 +224,93 @@ describe("Guided forms in a Telegram group", () => {
     ]);
   });
 
+  it("takes how long and what time from buttons: hours first, then the rest", async () => {
+    const me = await signUp("Test Form Clock");
+    const chat = newChat("Test Form Clock");
+    const group = await link(me, chat);
+    const WALK = {
+      title: "Walk",
+      steps: [
+        { label: "How long", kind: "duration", hours: 6, other: true },
+        { label: "Start", kind: "time", optional: true },
+      ],
+      text: "Walk for {How long} from {Start}",
+    };
+    // More hours than a row of buttons can sensibly hold is refused.
+    const tooLong = { ...WALK, steps: [{ label: "How long", kind: "duration", hours: 40 }] };
+    expect((await setForm(me.cookie, group.id, tooLong, "walk")).status).toBe(400);
+    expect((await setForm(me.cookie, group.id, WALK, "walk")).status).toBe(200);
+    await say(chat, 11, ANU, "/walk");
+    const msg = fakeLastMessageId();
+    const press = (text: string) => tap(chat, msg, ANU, button(shown(msg).keyboard, text));
+    const labels = () => shown(msg).keyboard.map((row) => row.map((b) => b.text));
+    expect(shown(msg).text).toContain("▸ How long? How many hours?");
+    expect(labels()).toEqual([
+      ["0", "1", "2", "3", "4"],
+      ["5", "6"],
+      ["Something else", "Stop"],
+    ]);
+    const hours = shown(msg).keyboard;
+    await press("5");
+    expect(shown(msg).text).toContain("▸ How long? 5 hrs and how many minutes?");
+    expect(labels()).toEqual([
+      ["0", "15", "30", "45"],
+      ["Back", "Something else", "Stop"],
+    ]);
+    // Back to the hours, and no time at all is not an answer: 0 hours has no 0 minutes.
+    await press("Back");
+    await press("0");
+    expect(labels()[0]).toEqual(["15", "30", "45"]);
+    const zero = shown(msg).keyboard;
+    // A tap on the hours shown before (a slow phone), minutes that are not this hour's, and
+    // made-up numbers answer nothing.
+    await tap(chat, msg, ANU, button(hours, "6"));
+    await tap(chat, msg, ANU, button(zero, "15").replace(/u15$/, "u330"));
+    await tap(chat, msg, ANU, button(zero, "15").replace(/u15$/, "u7"));
+    await tap(chat, msg, ANU, button(zero, "15").replace(/u15$/, "u0"));
+    expect(shown(msg).text).toContain("▸ How long? 0 hrs and how many minutes?");
+    await press("Back");
+    await press("5");
+    // Tapped twice: answered once.
+    const half = button(shown(msg).keyboard, "30");
+    await Promise.all([tap(chat, msg, ANU, half), tap(chat, msg, ANU, half)]);
+    expect(shown(msg).text).toContain("✓ How long: 5 hrs 30 min");
+    expect(shown(msg).text).toContain("▸ Start? Pick the hour.");
+    expect(labels().slice(0, 2)).toEqual([
+      ["1", "2", "3", "4", "5", "6"],
+      ["7", "8", "9", "10", "11", "12"],
+    ]);
+    await press("12");
+    expect(labels()).toEqual([
+      ["12:00 AM", "12:15 AM", "12:30 AM", "12:45 AM"],
+      ["12:00 PM", "12:15 PM", "12:30 PM", "12:45 PM"],
+      ["Back", "Skip", "Stop"],
+    ]);
+    await press("Back");
+    await press("7");
+    const evening = button(shown(msg).keyboard, "7:30 PM");
+    // A time of another hour than the one picked answers nothing.
+    await tap(chat, msg, ANU, evening.replace(/t1930$/, "t2030"));
+    expect(shown(msg).text).toContain("▸ Start? Pick the time.");
+    await tap(chat, msg, ANU, evening);
+    expect(shown(msg).text).toContain("✓ Start: 7:30 PM");
+    expect(shown(msg).text).toContain("Is this right?");
+    // Changed afterwards by typing instead: whole hours read "1 hr", and the hour picked before is forgotten.
+    await press("Change");
+    await press("How long");
+    expect(shown(msg).text).toContain("How many hours?");
+    await press("1");
+    await press("0");
+    expect(shown(msg).text).toContain("✓ How long: 1 hr");
+    await press("Create");
+    expect(fakeSent.at(-1)!.text).toContain("Walk for 1 hr from 7:30 PM");
+    const [entry] = await entriesOf(me.cookie, group.id);
+    expect(entry!.answers).toEqual([
+      { label: "How long", value: "1 hr" },
+      { label: "Start", value: "7:30 PM" },
+    ]);
+  });
+
   it("makes one thing however often Create is tapped or delivered", async () => {
     const { chat, msg } = await toSummary("Test Form Twice");
     const create = button(shown(msg).keyboard, "Create");
