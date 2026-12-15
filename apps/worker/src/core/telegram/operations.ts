@@ -171,13 +171,10 @@ const FormInput = GroupRef.extend({
             });
           else check(s.when, steps[on]!, i, "when");
         }
-        if (s.of) {
-          // The step named is one of the run that made a topic: this form's own, or another form's.
-          const on = steps.find((o) => same(o.label, s.of!.step));
-          if (s.kind !== "topic")
-            ctx.addIssue({ code: "custom", path: [i, "of"], message: "`of` goes on a topic step" });
-          else if (on) check(s.of, on, i, "of");
-        }
+        // `of` is about the runs that made the topics, of this form or another: only they know
+        // what answers that step could have, so nothing of it is checked against this form.
+        if (s.of && s.kind !== "topic")
+          ctx.addIssue({ code: "custom", path: [i, "of"], message: "`of` goes on a topic step" });
       });
     }),
   topic: z.string().trim().max(128).nullish(),

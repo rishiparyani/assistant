@@ -1025,7 +1025,9 @@ describe("Guided forms in a Telegram group", () => {
     const topic = { label: "Where", kind: "topic" };
     expect(await bad({ steps: [kind, topic, { ...topic, label: "Where else" }] })).toBe(400);
     expect(await bad({ steps: [kind, { ...text, of: { step: "Kind", is: ["Trip"] } }] })).toBe(400);
-    expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Nope"] } }] })).toBe(400);
+    // What `of` names is a step of the runs that made the topics, which may be another form's
+    // with the same label and other choices: it is not held against this form's.
+    expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Picnic"] } }] })).toBe(200);
     expect(await bad({ steps: [kind, { ...topic, of: { step: "Kind", is: ["Trip"] } }] })).toBe(200);
     expect(await bad({})).toBe(200);
   });
