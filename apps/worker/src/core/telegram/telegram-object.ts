@@ -3914,10 +3914,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
-  /** Which of the people who linked the group this Telegram account is, if any. */
-  private linkerFrom(tgId: string | null): string | undefined {
-    const mine = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
-    return tgId ? this.owners().find((u) => mine[u] === tgId) : undefined;
+  /**
+   * Who a voice picked in the group is logged for: anyone there may pick one (the owner's
+   * choice, 2026-12-15), and it is the account answering is turned on by (or the first who
+   * linked the group) that the change is kept under, never who in the group tapped.
+   */
+  private voiceActor(tgId: string | null): string | undefined {
+    if (!tgId) return undefined;
+    const owners = this.owners();
+    const user = getMeta(this.sql, "reply_user");
+    return user && owners.includes(user) ? user : owners[0];
   }
 
   /** A voice picked in the group: logged like the same change made from the app (who, and only whether a voice is in use). */
@@ -3936,13 +3942,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * "/persona name" in the group: taken only from the Telegram account of someone who linked
-   * the group (noted when they sent their link code). Returns what the bot says back (`menu`:
-   * with the voices as buttons, for "/persona" alone), or null (anyone else is not answered at
-   * all). In `receive`'s transaction.
+   * "/persona name" in the group, from anyone there. Returns what the bot says back (`menu`:
+   * with the voices as buttons, for "/persona" alone), or null (nobody linked it). In
+   * `receive`'s transaction.
    */
   private personaCommand(m: IncomingMessage): { text: string; menu: boolean } | null {
-    const owner = this.linkerFrom(m.fromId);
+    const owner = this.voiceActor(m.fromId);
     if (!owner) return null;
     const had = getMeta(this.sql, "persona") !== null;
     const names = this.personas().map((p) => p.name);
@@ -4020,8 +4025,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * A tap on one of the voices "/persona" listed: only someone who linked the group changes
-   * it, and only from the newest list. Returns the toast, and the list as it now reads.
+   * A tap on one of the voices "/persona" listed, by anyone in the group: taken only from the
+   * newest list. Returns the toast, and the list as it now reads.
    */
   async voiceTap(
     chat: TelegramChat,
@@ -4033,9 +4038,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.voiceTap(chat, messageId, fromId, data);
     if (getMeta(this.sql, "chat_id") !== chat.id) return { toast: "", redraw: null };
     const done = this.ctx.storage.transactionSync(() => {
-      const owner = this.linkerFrom(fromId);
-      if (!owner)
-        return { toast: "Only the person who set up the bot here can change its voice.", redraw: false };
+      const owner = this.voiceActor(fromId);
+      if (!owner) return { toast: "", redraw: false };
       const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as {
         tg: number;
         names: string[];
@@ -4097,7 +4101,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       ...(forms.some((f) => f.command === "app")
         ? []
         : ["/app: open this group's pages (the lists, plans and notes put up for it)."]),
-      "/persona: pick the voice I answer in (only for the person who set me up here).",
+      "/persona: pick the voice I answer in.",
       "/help: this list.",
     ];
     const user = getMeta(this.sql, "reply_user");
@@ -4224,7 +4228,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }));
   }
 
-  /** Notes which Telegram account sent a person's link code (for "/persona"). */
+  /** Notes which Telegram account sent a person's link code (it approves their deletes in the private chat). */
   async noteLinker(userId: string, tgUserId: string): Promise<void> {
     const home = this.home();
     if (home) return home.stub.noteLinker(userId, tgUserId);
@@ -4743,7 +4747,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const run = this.commandsQueue.then(async () => {
       const chatId = getMeta(this.sql, "chat_id");
       if (!chatId) return false;
-      // While someone has the group linked, "/help" is there too (unless a form has the name).
+      // While someone has the group linked, "/app", "/persona" and "/help" are there too (unless
+      // a form has the name).
       const forms = this.formCommands();
       const list =
         this.owners().length === 0
@@ -4753,42 +4758,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
               ...(forms.some((f) => f.command === "app")
                 ? []
                 : [{ command: "app", description: "Open this group's pages" }]),
+              { command: "persona", description: "Pick the voice the bot answers in" },
               ...(forms.some((f) => f.command === "help")
                 ? []
                 : [{ command: "help", description: "What you can send here" }]),
             ];
-      // Whoever linked the group also sees "/persona" (only they can use it): Telegram shows
-      // a person's own list in place of the group's, so theirs is the whole list plus it.
-      const linkers = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
-      const mine = list.length
-        ? [...new Set(this.owners().flatMap((u) => (linkers[u] ? [linkers[u]] : [])))]
-        : [];
-      const before = JSON.parse(getMeta(this.sql, "commands_members") ?? "[]") as string[];
-      const withVoice = [
-        ...list.filter((c) => c.command !== "help"),
-        { command: "persona", description: "Pick the voice the bot answers in" },
-        ...list.filter((c) => c.command === "help"),
-      ];
-      let told = true;
-      const kept: string[] = [];
-      const tell = async (commands: typeof list, member?: string) => {
-        try {
-          await setCommands(this.env, chatId, commands, member);
-          return true;
-        } catch (err) {
-          if (err instanceof TelegramError) return (told = false);
-          throw err;
-        }
-      };
-      await tell(list);
-      for (const tg of mine) {
-        // Kept as told even when Telegram said no: the next turn puts it right or takes it away.
-        kept.push(tg);
-        await tell(withVoice, tg);
+      try {
+        await setCommands(this.env, chatId, list);
+        return true;
+      } catch (err) {
+        if (err instanceof TelegramError) return false;
+        throw err;
       }
-      for (const tg of before.filter((t) => !mine.includes(t))) if (!(await tell([], tg))) kept.push(tg);
-      setMeta(this.sql, "commands_members", JSON.stringify(kept));
-      return told;
     });
     this.commandsQueue = run.catch(() => undefined);
     return run;
@@ -5709,9 +5690,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       });
       return { unlinked: true as const, messages_removed: last };
     });
-    // Their own list ("/persona") goes with their link, and with the last link the forms'
-    // commands go too (if Telegram can be told; the commands start nothing either way).
-    if (!this.owners().includes(userId)) await this.showCommands();
+    // The forms went with the last link: Telegram stops suggesting their commands (if it can
+    // be told; the commands start nothing either way).
+    if (done.messages_removed && this.owners().length === 0) await this.showCommands();
     // Read now, not remembered: a repeat of an old request says whether they are linked today.
     return { ...done, linked_now: this.owners().includes(userId), seq: this.linkSeq() };
   }

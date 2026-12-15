@@ -49,7 +49,7 @@ async function link(me: Awaited<ReturnType<typeof signUp>>, chat: Chat) {
   const { code } = await json<{ code: string }>(
     await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
   );
-  // Anu's Telegram account sends the code: hers is the one "/persona" is taken from.
+  // Anu's Telegram account sends the code.
   await say(chat, 1, `/link ${code}`, {}, ANU);
   const { groups } = await json<{ groups: { id: string; title: string; replies: boolean }[] }>(
     await call("/api/telegram/groups", { cookie: me.cookie }),
@@ -322,16 +322,14 @@ describe("The bot answering when it is addressed", () => {
     expect(keys(menu.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
     expect(await runDurableObjectAlarm(stubOf(chat))).toBe(false);
     expect(fakeSent).toHaveLength(before + 2);
-    // Someone else's tap changes nothing.
+    // Anyone in the group picks (here not the one who linked it); the tick moves. The same tap
+    // again changes nothing more.
     const picked = await picks();
     await tapOn(menuId, "v:1", BIJU);
-    expect(fakeToasts.at(-1)!.text).toBe("Only the person who set up the bot here can change its voice.");
-    // The one who linked it picks; the tick moves. The same tap again changes nothing more.
-    await tapOn(menuId, "v:1");
     expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Formal from now on.");
     expect(fakeRewrites.at(-1)).toMatchObject({ messageId: menuId });
     expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
-    await tapOn(menuId, "v:1");
+    await tapOn(menuId, "v:1", BIJU);
     expect(await picks()).toBe(picked + 1);
     await naming(chat, 32, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
@@ -355,7 +353,7 @@ describe("The bot answering when it is addressed", () => {
     ).toBeNull();
   });
 
-  it("answers in the voice picked, and takes /persona only from the account that linked the group", async () => {
+  it("answers in the voice picked, and takes /persona from anyone in the group", async () => {
     const { me, chat, group } = await ready("Test Reply Voice");
     expect((await voice(me.cookie, group.id, "Test Cheerful", "Short and cheerful.")).status).toBe(200);
     expect((await voice(me.cookie, group.id, "Test Formal", "Polite and exact.")).status).toBe(200);
@@ -369,14 +367,13 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.at(-1)!.text).toBe(
       "Test Cheerful: Test answer (Short and cheerful.) to: Test Biju: @fake_test_bot hello?",
     );
-    // Someone else in the group can't switch it, and isn't answered.
+    // Anyone in the group can switch it, not only the one who linked it (the owner,
+    // 2026-12-15: "Let everyone switch"); a name that isn't there lists the ones that are.
     const before = fakeSent.length;
-    await say(chat, 21, "/persona Test Formal");
-    expect(fakeSent).toHaveLength(before);
-    // The one who linked it can; a name that isn't there lists the ones that are.
-    await say(chat, 22, "/persona test formal", {}, ANU);
+    await say(chat, 21, "/persona test formal");
     expect(fakeSent.at(-1)!.text).toBe("Answering as Test Formal from now on.");
-    // Switching it in the group is kept like switching it from the app: who, and no names or words.
+    // Switching it in the group is kept like switching it from the app, under the account
+    // answering is turned on by (never who in the group sent it), and no names or words.
     const picks = await runInDurableObject(stubOf(chat), (_o, state) =>
       state.storage.sql
         .exec<{
@@ -386,7 +383,7 @@ describe("The bot answering when it is addressed", () => {
         .toArray(),
     );
     expect(picks).toEqual([{ actor_user_id: me.id, after_json: '{"voice":true}' }]);
-    await say(chat, 22, "/persona test formal", {}, ANU);
+    await say(chat, 21, "/persona test formal");
     expect(fakeSent).toHaveLength(before + 1);
     await say(chat, 23, "/persona grumpy", {}, ANU);
     expect(fakeSent.at(-1)!.text).toBe(
@@ -409,8 +406,8 @@ describe("The bot answering when it is addressed", () => {
     await naming(chat, 27, "fake_test_bot", "plain?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toBe("Test answer to: Test Biju: @fake_test_bot plain?");
-    // So is which Telegram account may switch it: noted once when the code was sent, again
-    // only when another account sends a fresh code, and never which account.
+    // So is which Telegram account sent the link code: noted once when the code was sent,
+    // again only when another account sends a fresh code, and never which account.
     const linkers = () =>
       runInDurableObject(stubOf(chat), (_o, state) =>
         state.storage.sql
