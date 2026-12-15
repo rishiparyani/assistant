@@ -1,0 +1,104 @@
+// The page a form puts up with what it makes (decision 2026-12-15 "A page with what a form
+// makes"): the form's `create.page` is a page written ahead, as data, with {Label} wherever a
+// step's answer goes and {when} for the moment its date and time steps name. Nothing here
+// knows what a form is for.
+import { fill, type FormRun, type FormSpec } from "./forms.ts";
+import { blocksProblem, type PageBlock } from "./pages.ts";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** A wall-clock time in a time zone as a moment with its offset ("2030-01-31T19:00:00+05:30"). */
+function inZone(y: number, m: number, d: number, h: number, min: number, timezone: string): string {
+  const asUtc = Date.UTC(y, m - 1, d, h, min);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(asUtc));
+  const n = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  // How far the zone's clock is from UTC at about that time.
+  const offset = Math.round(
+    (Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute")) - asUtc) / 60_000,
+  );
+  const sign = offset < 0 ? "-" : "+";
+  const abs = Math.abs(offset);
+  return `${y}-${two(m)}-${two(d)}T${two(h)}:${two(min)}:00${sign}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+}
+
+/**
+ * The moment a run's answers name: its first date step, at the time of its first time step
+ * (the start of the day without one). Read from the answers in the words the app itself
+ * wrote for a day or a time tapped ("Sun 20 Dec", "Fri 2 Jan 2027", "7:30 PM"); an answer
+ * someone typed in other words names no moment (null), and nothing is guessed from it.
+ */
+export function whenOf(spec: FormSpec, answers: (string | null)[], now: Date): string | null {
+  const of = (kind: string) => {
+    const i = spec.steps.findIndex((s, k) => s.kind === kind && answers[k]);
+    return i < 0 ? null : answers[i]!;
+  };
+  const day = /^[A-Z][a-z]{2} (\d{1,2}) ([A-Z][a-z]{2})(?: (\d{4}))?$/.exec(of("date") ?? "");
+  if (!day) return null;
+  const d = Number(day[1]);
+  const m = MONTHS.indexOf(day[2]!) + 1;
+  if (!m) return null;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: spec.timezone }).format(now);
+  let y = day[3] ? Number(day[3]) : Number(today.slice(0, 4));
+  // A day offered without its year is the next one to come.
+  if (!day[3] && `${y}-${two(m)}-${two(d)}` < today) y++;
+  const real = new Date(Date.UTC(y, m - 1, d));
+  if (real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d) return null;
+  const time = /^(\d{1,2}):(\d{2}) (AM|PM)$/.exec(of("time") ?? "");
+  const h = time ? (Number(time[1]) % 12) + (time[3] === "PM" ? 12 : 0) : 0;
+  return inZone(y, m, d, h, time ? Number(time[2]) : 0, spec.timezone);
+}
+
+/** Every line of a block filled in; a line left empty goes, and so does a thing that needs one. */
+function filled(value: unknown, put: (s: string) => string, key = ""): unknown {
+  if (typeof value === "string") return key === "type" || key === "id" ? value : put(value);
+  if (Array.isArray(value))
+    return value.map((v) => filled(v, put)).filter((v) => v !== "" && v !== undefined && v !== null);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const f = filled(v, put, k);
+      if (f !== "" && f !== undefined && f !== null) out[k] = f;
+    }
+    // A thing whose name came to nothing is not shown at all.
+    if ("title" in value && !("title" in out)) return undefined;
+    if ("text" in value && !("text" in out)) return undefined;
+    return out;
+  }
+  return value;
+}
+
+/** The page a finished run puts up, or null: the form asks for none, or what it came to can't be a page. */
+export function formPage(
+  run: FormRun,
+  now: Date,
+): { title: string; blocks: PageBlock[]; pin: boolean } | null {
+  const page = run.spec.create.page;
+  if (!page) return null;
+  const when = whenOf(run.spec, run.answers, now);
+  const put = (s: string) => fill(s.replaceAll("{when}", when ?? ""), run.spec, run.answers);
+  const blocks = (filled(page.blocks, put) as PageBlock[]).filter((b) => {
+    // Lists of lines, ticks or choices that came to nothing are left out; a list of rows may start empty.
+    if (b.type === "lines" || b.type === "checklist")
+      return b.items?.length > 0 && (b.type === "lines" || !!b.heading);
+    if (b.type === "choices") return b.options?.length >= 2 && !!b.heading;
+    if (b.type === "events") return b.items?.length > 0 && !!b.heading;
+    if (b.type === "button") return !!b.text && !!b.url;
+    if (b.type === "list") return !!b.heading && Array.isArray(b.rows);
+    return true;
+  });
+  for (const b of blocks)
+    if (b.type === "events") b.items = b.items.filter((i) => i.at && !Number.isNaN(Date.parse(i.at)));
+  const kept = blocks.filter((b) => b.type !== "events" || b.items.length > 0);
+  const title = (page.title ? put(page.title) : "") || run.spec.title;
+  if (!kept.length || blocksProblem(kept) !== null) return null;
+  return { title: title.slice(0, 120), blocks: kept, pin: page.pin };
+}

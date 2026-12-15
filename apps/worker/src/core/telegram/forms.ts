@@ -4,6 +4,7 @@
 // walks them through it in one message. Nothing here knows what a form is for: this file is
 // the plain parts (what a step offers, how a run reads, which buttons it has); the group's
 // object keeps the forms and the runs.
+import type { PageBlock } from "./pages.ts";
 import type { Keyboard } from "./client.ts";
 
 export interface FormStep {
@@ -52,6 +53,12 @@ export interface FormSpec {
     poll?: boolean;
     /** What the poll asks ({Label} filled in); none: the form's title. */
     question?: string | null;
+    /**
+     * A page put up with it (form-page.ts), in the same topic, after the post: its title and
+     * blocks as written ahead, with {Label} for a step's answer and {when} for the moment the
+     * date and time steps name. `pin` pins its post.
+     */
+    page?: { title: string | null; blocks: PageBlock[]; pin: boolean };
   };
 }
 

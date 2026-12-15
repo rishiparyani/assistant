@@ -83,6 +83,7 @@ import {
   type ReplyContext,
 } from "./replies.ts";
 import { systemAsk } from "../assistant/system-call.ts";
+import { formPage } from "./form-page.ts";
 import {
   blockItems,
   blockKey,
@@ -977,6 +978,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     /** The topics where the bot was addressed and will answer. */
     const told = new Set<number | null>();
     let voice: string | null = null;
+    let app: { text: string; links: ButtonInput[] } | null = null;
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
       if (ev.type === "left") return setMeta(this.sql, "left_at", nowIso());
@@ -1028,6 +1030,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // "/help", unless a form made before it was the bot's own goes by that name.
       if (m.command === "help" && !seen && !m.editedAt && m.fromId && forms.start === null)
         voice = this.helpCommand(m.at);
+      // "/app", the same way.
+      if (m.command === "app" && !seen && !m.editedAt && m.fromId && forms.start === null)
+        app = this.appCommand(m);
     });
     // Should the drawing be cut short (the object stopping mid-way), the alarm draws it.
     if (forms.draw.length && (await this.ctx.storage.getAlarm()) === null)
@@ -1042,6 +1047,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (chatId && this.replyRoom()) for (const topic of told) await sendTyping(this.env, chatId, topic);
     }
     if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
+    const opened = app as { text: string; links: ButtonInput[] } | null;
+    if (opened) await this.sayLinks(opened.text, opened.links, m0?.topic ?? null).catch(() => undefined);
     return "kept";
   }
 
@@ -3808,7 +3815,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   private helpText(): string {
     const forms = this.formCommands();
-    const lines = [...forms.map((f) => `/${f.command}: ${f.description}`), "/help: this list"];
+    const lines = [
+      ...forms.map((f) => `/${f.command}: ${f.description}`),
+      ...(forms.some((f) => f.command === "app") ? [] : ["/app: open this group's pages"]),
+      "/help: this list",
+    ];
     const user = getMeta(this.sql, "reply_user");
     return [
       "You can send these here:",
@@ -4458,6 +4469,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ? []
           : [
               ...forms,
+              ...(forms.some((f) => f.command === "app")
+                ? []
+                : [{ command: "app", description: "Open this group's pages" }]),
               ...(forms.some((f) => f.command === "help")
                 ? []
                 : [{ command: "help", description: "What you can send here" }]),
@@ -5177,6 +5191,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       });
       await this.pointPolls();
+      await this.formPageAfter(id, where);
       return;
     }
     if (!stillHere()) return;
@@ -5214,6 +5229,92 @@ export class TelegramGroupObject extends DurableObject<Env> {
         },
       );
     });
+    await this.formPageAfter(id, where);
+  }
+
+  /**
+   * After a form made its post: the page its form asks for (`create.page`, form-page.ts) is
+   * put up in the same topic, for the account that set the form up, once per run. A page
+   * that can't be posted just then (the bot's page not turned on, Telegram not answering)
+   * is left out: what the form made stands without it.
+   */
+  private async formPageAfter(runId: string, topicTg: number | null): Promise<void> {
+    const r = this.sql
+      .exec<RunRow>(`select * from form_runs where id = ? and state = 'done'`, runId)
+      .toArray()[0];
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!r || !chatId) return;
+    const page = formPage(this.runOf(r), new Date());
+    if (!page) return;
+    const owner = this.sql
+      .exec<{ by_user_id: string }>(`select by_user_id from forms where id = ?`, r.form_id)
+      .toArray()[0]?.by_user_id;
+    const topic =
+      topicTg === null
+        ? undefined
+        : this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, topicTg).toArray()[0]?.id;
+    if (!owner || (topicTg !== null && !topic)) return;
+    await this.postPage(
+      { userId: owner, source: "system" },
+      {
+        title: page.title,
+        body: { sections: [], blocks: page.blocks },
+        pin: page.pin,
+        ...(topic ? { topic } : {}),
+      },
+      `form-page:${runId}`,
+      chatId,
+    ).catch(() => undefined);
+  }
+
+  /**
+   * "/app" in the group: the way into its pages, one tap away. Where it was sent has pages of
+   * its own (its topic's): those; otherwise the group's newest. Each is a button that opens
+   * the page. Anyone may ask; asked again within a few seconds it stays quiet. In `receive`'s
+   * transaction.
+   */
+  private appCommand(m: IncomingMessage): { text: string; links: ButtonInput[] } | null {
+    const last = getMeta(this.sql, "app_at");
+    if (last !== null && Math.abs(Date.parse(m.at) - Date.parse(last)) < HELP_GAP_MS) return null;
+    setMeta(this.sql, "app_at", m.at);
+    const chatId = getMeta(this.sql, "chat_id");
+    const bot = getMeta(this.sql, "bot");
+    const pages = (where: string, ...args: (number | null)[]) =>
+      this.sql
+        .exec<{
+          id: string;
+          title: string;
+        }>(`select id, title from pages where deleted_at is null ${where} order by id desc limit 6`, ...args)
+        .toArray();
+    const here = pages("and topic is ?", m.topic ?? null);
+    const shown = here.length ? here : pages("");
+    if (!chatId || !bot || !shown.length) return { text: "No pages have been put up here yet.", links: [] };
+    const base = pageLinkBase(bot, chatId);
+    return {
+      text: here.length ? "Open:" : "The pages of this group:",
+      links: shown.map((p) => ({ text: p.title.slice(0, 60), url: `${base}${p.id}` })),
+    };
+  }
+
+  /** Says something in the group with links under it (a command's answer), and keeps it like any post. */
+  private async sayLinks(text: string, links: ButtonInput[], topic: number | null): Promise<void> {
+    if (!links.length) return this.sayPlain(text, topic);
+    const chatId = getMeta(this.sql, "chat_id");
+    const user = this.owners()[0];
+    if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
+    const sent = await sendMessage(this.env, chatId, text, null, topic, keyboardOf(links, new Map()));
+    if (getMeta(this.sql, "chat_id") !== chatId) return;
+    this.sql.exec(
+      `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
+       values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
+      ulid(),
+      sent.messageId,
+      sent.at,
+      text,
+      user,
+      topic,
+      JSON.stringify(links),
+    );
   }
 
   async unlink(
