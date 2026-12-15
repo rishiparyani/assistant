@@ -17,6 +17,7 @@ import {
   fakeSent,
   fakeToasts,
   fakeTopics,
+  fakeTopicsDeleted,
   webhookSecret,
 } from "../src/core/telegram/client.ts";
 import { groupMoved, redeemCode, unlinkTelegramGroup } from "../src/core/telegram/service.ts";
@@ -1067,6 +1068,85 @@ describe("Telegram groups", () => {
     topics = await topicsOf(me.cookie, group.id);
     expect(topics[0]).toMatchObject({ name: "Parking, new", closed: false });
     expect((await post("tele-topic-closed-3")).status).toBe(201);
+  });
+
+  it("deletes a topic in Telegram once per key, and erases what is kept of a group while its link and forms stay", async () => {
+    const me = await signUp("Test Tele Clear");
+    const { chat, group } = await link(me, forum("Test Clear"));
+    const made = await call(`/api/telegram/groups/${group.id}/topics`, {
+      cookie: me.cookie,
+      body: { name: "Spring clean" },
+      idempotencyKey: "tele-clear-topic",
+    });
+    const { topic } = await json<{ topic: Topic }>(made);
+    const tg = fakeTopics.at(-1)!.topic;
+    await hook(said(chat, 41, "Mops are in the shed", { message_thread_id: tg, is_topic_message: true }));
+    await hook(said(chat, 42, "Outside any topic"));
+    const drop = (key: string, cookie = me.cookie, id = topic.id) =>
+      call(`/api/telegram/groups/${group.id}/topics/${id}`, {
+        method: "DELETE",
+        cookie,
+        idempotencyKey: key,
+      });
+    const gone = fakeTopicsDeleted.length;
+    // Telegram says no: nothing is let go of here.
+    fakeNext.refused = true;
+    const refused = await drop("tele-clear-1");
+    expect(refused.status).toBe(409);
+    expect(await json(refused)).toMatchObject({ error: { details: { reason: "topic_delete_unavailable" } } });
+    expect((await topicsOf(me.cookie, group.id)).map((t) => t.id)).toEqual([topic.id]);
+    // Someone else's group, and a topic that isn't there.
+    const other = await signUp("Test Tele Clear Other");
+    expect((await drop("tele-clear-2", other.cookie)).status).toBe(404);
+    expect((await drop("tele-clear-3", me.cookie, "01ARZ3NDEKTSV4RRFFQ69G5FAV")).status).toBe(404);
+    expect((await drop("tele-clear-4")).status).toBe(200);
+    expect((await drop("tele-clear-4")).status).toBe(200);
+    expect(fakeTopicsDeleted.slice(gone)).toEqual([{ chatId: String(chat.id), topic: tg }]);
+    expect(await topicsOf(me.cookie, group.id)).toEqual([]);
+    expect((await messagesOf(me.cookie, group.id)).map((m) => m.text)).not.toContain("Mops are in the shed");
+    expect((await messagesOf(me.cookie, group.id)).map((m) => m.text)).toContain("Outside any topic");
+
+    // Starting afresh: a form was set up and run, then everything kept is erased.
+    const form = { title: "Chores", steps: [{ label: "Chore", kind: "choice", choices: ["Sweep", "Dust"] }] };
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/forms/chore`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: form,
+        })
+      ).status,
+    ).toBe(200);
+    await hook(said(chat, 43, "/chore"));
+    const entries = async () =>
+      (
+        await json<{ entries: unknown[] }>(
+          await call(`/api/telegram/groups/${group.id}/form-entries`, { cookie: me.cookie }),
+        )
+      ).entries;
+    expect(await entries()).toHaveLength(1);
+    const clear = (cookie = me.cookie) =>
+      call(`/api/telegram/groups/${group.id}/kept`, {
+        method: "DELETE",
+        cookie,
+        idempotencyKey: "tele-clear-5",
+      });
+    expect((await clear(other.cookie)).status).toBe(404);
+    const cleared = await clear();
+    expect(cleared.status).toBe(200);
+    expect(await json(cleared)).toMatchObject({ cleared: true, entries: 1 });
+    expect(await messagesOf(me.cookie, group.id)).toEqual([]);
+    expect(await entries()).toEqual([]);
+    // The link and the form are still there, and the group goes on as before.
+    const forms = await json<{ forms: { command: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),
+    );
+    expect(forms.forms.map((f) => f.command)).toEqual(["chore"]);
+    await hook(said(chat, 44, "A fresh start"));
+    expect((await messagesOf(me.cookie, group.id)).map((m) => m.text)).toEqual(["A fresh start"]);
+    // A tap on the erased run's buttons finds nothing, and breaks nothing.
+    await hook(said(chat, 45, "/chore"));
+    expect(await entries()).toHaveLength(1);
   });
 
   it("makes a topic once per key, and posts and replies inside it", async () => {
@@ -2459,6 +2539,8 @@ describe("Telegram groups", () => {
       "telegram_persona_remove",
       "telegram_topics",
       "telegram_topic_create",
+      "telegram_topic_delete",
+      "telegram_clear",
       "telegram_pin",
       "telegram_unpin",
       "telegram_unlink",

@@ -1616,3 +1616,12 @@ Left out for that scope: the other packages' tests, the other worker tests and t
 ## 2026-12-15: Pins are the assistant's to manage
 
 The owner: "there are too many pins", then "if the assistant can unpin it, then I think we can have multiple pins, and the gigs that are over, we can remove them from the pin." The app could pin (a page posted with `pin`) but never unpin. Two tools, `telegram_pin` and `telegram_unpin`, act on one kept message by id. Which pins should go, and when something is over, is for the person's assistant to decide from what it reads (rule 15: no workflow in code; and a date in a form's answer is the person's words, which the app does not read for meaning). The app keeps no list of pins: Telegram and people pin too.
+
+## 2026-12-15: Starting a group afresh
+
+The owner, after a morning of trying forms in his group: "Let's clear all the test data and start afresh." Nothing could erase what the app keeps of a group short of taking the group off the account, and nothing could delete a topic. Two tools, both asking first (rule 9: deletes from MCP are previewed and confirmed):
+
+- `telegram_topic_delete` deletes one topic in Telegram itself, for everyone, and lets go of what was kept of it.
+- `telegram_clear` erases what the app keeps of the group (messages with taps and votes, the topics known, every form entry). The link, the forms, the voices, the notes and the pages stay, and Telegram itself is untouched.
+
+They are hard deletes, like taking a group off the account: these are copies of a Telegram group's own messages, kept only so the assistant can read them, not records people made in the app (rule 13 is about those). The audit keeps counts, never words. Agents do not run them on real data from a coding session; the owner's assistant does, on his confirmation.

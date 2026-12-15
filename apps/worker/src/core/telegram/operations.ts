@@ -4,7 +4,9 @@
 import { z } from "zod";
 import { defineOperation } from "../operations.ts";
 import {
+  clearTelegramKept,
   createTelegramTopic,
+  deleteTelegramTopic,
   pinTelegramMessage,
   telegramTopics,
   linkCode,
@@ -527,6 +529,28 @@ export const telegramOperations = [
     http: { method: "POST", path: "/telegram/groups/:group_id/topics", status: 201 },
     input: GroupRef.extend({ name: z.string().trim().min(1).max(128) }),
     handler: (ctx, i) => createTelegramTopic(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_topic_delete",
+    tool: "telegram_topic_delete",
+    description:
+      "Delete one topic in a linked Telegram group, in Telegram itself, with everything said in it, for everyone; what was kept of it here goes too. It can't be brought back. The bot must be an admin there who may delete messages. Delete only the topic the person named.",
+    kind: "write",
+    confirm: true,
+    http: { method: "DELETE", path: "/telegram/groups/:group_id/topics/:topic_id" },
+    input: GroupRef.extend({ topic_id: z.string().trim().min(1).max(40) }),
+    handler: (ctx, i) => deleteTelegramTopic(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_clear",
+    tool: "telegram_clear",
+    description:
+      "Erase what is kept here of a linked Telegram group, to start afresh: its messages (with who tapped and voted), the topics known, and everything people filled in through its forms. The link, the forms, the voices, the notes and the pages stay, and nothing changes in Telegram itself (delete topics there first with telegram_topic_delete, while their ids are still known). It can't be brought back, and it is erased for everyone who linked the group.",
+    kind: "write",
+    confirm: true,
+    http: { method: "DELETE", path: "/telegram/groups/:group_id/kept" },
+    input: GroupRef,
+    handler: (ctx, i) => clearTelegramKept(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_pin",

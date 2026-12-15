@@ -24,6 +24,7 @@ import {
   botInfo,
   botIsAdmin,
   createTopic,
+  deleteTopic,
   editKeyboard,
   editMessage,
   isMember,
@@ -1918,6 +1919,86 @@ export class TelegramGroupObject extends DurableObject<Env> {
     } finally {
       if (reserved) this.topicsBeingMade.delete(name.toLowerCase());
     }
+  }
+
+  /**
+   * Deletes a topic in Telegram, with everything said in it, and lets go of what was kept of
+   * it here. The bot must be an admin who may delete messages.
+   */
+  async deleteTopic(
+    actor: Actor,
+    input: { topicId: string },
+    key: string | null,
+  ): Promise<{ topic_id: string; deleted: true }> {
+    try {
+      return await this.outward({
+        userId: actor.userId ?? "",
+        key,
+        hash: await hashOf({ topic_delete: input }),
+        thing: "topic",
+        done: "deleted",
+        prepare: () => this.topicOf(input.topicId).tg_id,
+        call: (chatId, topic) => deleteTopic(this.env, chatId, topic),
+        keep: (_s, topic, sameChat) => {
+          if (sameChat) {
+            const mine = `select tg_id from messages where topic = ?`;
+            this.sql.exec(
+              `delete from poll_votes where poll_id in (select poll_id from polls where tg_id in (${mine}))`,
+              topic,
+            );
+            for (const table of ["answers", "taps", "polls"])
+              this.sql.exec(`delete from ${table} where tg_id in (${mine})`, topic);
+            this.sql.exec(`delete from messages where topic = ?`, topic);
+            this.sql.exec(`delete from topics where tg_id = ?`, topic);
+            // What forms made there is still told, without the topic it pointed at.
+            this.sql.exec(`update form_runs set made_topic = null where made_topic = ?`, topic);
+            this.sql.exec(`update form_runs set into_topic = null where into_topic = ?`, topic);
+          }
+          audit(this.sql, actor, {
+            action: "telegram.topic_delete",
+            entityType: "telegram_topic",
+            entityId: input.topicId,
+            after: { tg_id: topic },
+          });
+          return { topic_id: input.topicId, deleted: true as const };
+        },
+      });
+    } catch (err) {
+      if (err instanceof TelegramError)
+        throw new ObjectError(
+          "conflict",
+          "Telegram didn't delete the topic. The bot must be an admin in the group who may delete messages, and the topic must still be there.",
+          { reason: "topic_delete_unavailable" },
+        );
+      throw err;
+    }
+  }
+
+  /**
+   * Erases what is kept of the group here: its messages (with who tapped and voted), the
+   * topics known, and what people filled in through its forms. The link, the forms, the
+   * voices, the notes and the pages stay; nothing changes in Telegram.
+   */
+  async clearKept(
+    actor: Actor,
+    key: string | null,
+  ): Promise<{ cleared: true; messages: number; entries: number }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ clear_kept: true }), () => {
+      this.need(userId);
+      const count = (table: string) =>
+        this.sql.exec<{ n: number }>(`select count(*) as n from ${table}`).one().n;
+      const [messages, entries] = [count("messages"), count("form_runs")];
+      this.forgetMessages();
+      this.sql.exec(`delete from form_runs`);
+      audit(this.sql, actor, {
+        action: "telegram.clear_kept",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        after: { messages, entries },
+      });
+      return { cleared: true as const, messages, entries };
+    });
   }
 
   /** Pins a kept message in the group, or takes its pin off. The bot must be an admin who may pin. */

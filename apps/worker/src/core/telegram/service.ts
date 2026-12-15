@@ -440,6 +440,25 @@ export async function createTelegramTopic(ctx: OpUserCtx, i: { group_id: string;
   return { group: { id: link.id, title: link.title }, topic };
 }
 
+export async function deleteTelegramTopic(ctx: OpUserCtx, i: { group_id: string; topic_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const done = await telegramGroupOf(ctx.objects, link.chat_id).deleteTopic(
+    { userId: ctx.user.id, source: ctx.source },
+    { topicId: i.topic_id },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...done };
+}
+
+export async function clearTelegramKept(ctx: OpUserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const done = await telegramGroupOf(ctx.objects, link.chat_id).clearKept(
+    { userId: ctx.user.id, source: ctx.source },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...done };
+}
+
 export async function pinTelegramMessage(
   ctx: OpUserCtx,
   i: { group_id: string; message_id: string },
