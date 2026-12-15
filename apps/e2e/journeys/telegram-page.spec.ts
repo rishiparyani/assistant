@@ -1,6 +1,7 @@
 // A page opened inside Telegram: two things ticked quickly stay ticked, even when the answers
 // come back the wrong way round and the first to arrive does not hold the other tick yet.
-// And when a tick's answer never comes, it is sent again before the page is read, never guessed.
+// And when a tick's answer never comes, it is sent again before the page is read, never guessed;
+// the same holds for a change to a list on the page, and list changes go one at a time.
 // Telegram's own script and the page's answers are stood in for here, with made-up data.
 import { expect, test } from "@playwright/test";
 import { expectNoSideways } from "./helpers";
@@ -235,4 +236,429 @@ test("of two quick ticks one saved and one didn't: the one that didn't goes agai
   await held[2]!();
   await expect(bread).toHaveAttribute("aria-pressed", "false");
   expect(asked).toEqual(["Test bread:true", "Test milk:true", "Test bread:false"]);
+});
+
+test("a list row removed without a connection goes once the change is sent again", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let down = false;
+  let rows = [
+    { id: "a", title: "Test soup", tag: "", people: [] },
+    { id: "b", title: "Test salad", tag: "", people: [] },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "menu", heading: "Menu", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    down ? route.abort("internetdisconnected") : route.fulfill({ json: answer() }),
+  );
+  const asked: string[] = [];
+  await page.route("**/api/telegram/app/edit", (route) => {
+    if (down) return route.abort("internetdisconnected");
+    const { edit } = route.request().postDataJSON() as { edit: { kind: string; id?: string } };
+    asked.push(edit.kind);
+    if (edit.kind === "remove") rows = rows.filter((r) => r.id !== edit.id);
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  await expect(page.getByText("Test soup")).toBeVisible();
+  const remove = async () => {
+    await page.getByRole("button", { name: "Edit" }).first().click();
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, remove it" }).click();
+  };
+  down = true;
+  await remove();
+  await expect(page.getByRole("status")).toContainText("didn't save");
+  const again = page.getByRole("button", { name: "Try again" });
+  await expect(again).toBeVisible();
+
+  // Back on a connection: the same change goes again, and the row is gone.
+  down = false;
+  await again.click();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  await expect(page.getByText("Test soup")).toHaveCount(0);
+  expect(asked).toEqual(["remove"]);
+  await expectNoSideways(page);
+});
+
+test("list changes made quickly are sent one at a time, in the order they were made", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows = [
+    { id: "a", title: "Test soup", tag: "", people: [] },
+    { id: "b", title: "Test salad", tag: "", people: [] },
+    { id: "c", title: "Test bread", tag: "", people: [] },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "menu", heading: "Menu", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  const arrived: string[] = [];
+  const held: (() => Promise<void>)[] = [];
+  await page.route("**/api/telegram/app/edit", async (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { id: string } };
+    arrived.push(edit.id);
+    await new Promise<void>((go) => {
+      held.push(async () => {
+        rows = rows.filter((r) => r.id !== edit.id);
+        await route.fulfill({ json: answer() });
+        go();
+      });
+    });
+  });
+
+  await page.goto("/api/telegram/app");
+  const remove = async () => {
+    await page.getByRole("button", { name: "Edit" }).first().click();
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, remove it" }).click();
+  };
+  await remove();
+  await remove();
+  await expect(page.getByText("Test soup")).toHaveCount(0);
+  await expect(page.getByText("Test salad")).toHaveCount(0);
+  // The second waits for the first to be answered.
+  await page.waitForTimeout(400);
+  expect(arrived).toEqual(["a"]);
+  await held[0]!();
+  await expect.poll(() => arrived).toEqual(["a", "b"]);
+  await held[1]!();
+  await expect(page.getByText("Test bread")).toBeVisible();
+  await expect(page.getByText("Test salad")).toHaveCount(0);
+  await expectNoSideways(page);
+});
+
+test("a list shows only one person's rows when their name is picked, and keeps what is being typed when an answer comes", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows = [
+    {
+      id: "a",
+      title: "Test soup",
+      people: [
+        { role: "Cook", name: "Test Ada" },
+        { role: "Host", name: "Test Cy" },
+      ],
+    },
+    { id: "b", title: "Test salad", people: [{ role: "Cook", name: "Test Ben" }] },
+    { id: "c", title: "Test bread", people: [{ role: "Cook", name: "Test Ben" }] },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [
+        {
+          type: "list",
+          key: "menu",
+          heading: "Menu",
+          rows,
+          can_edit: true,
+          people: [{ name: "Test Ada" }, { name: "Test Ben" }, { name: "Test Cy", every: true }],
+          undo: null,
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  let release: (() => Promise<void>) | null = null;
+  await page.route("**/api/telegram/app/edit", async (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { id: string } };
+    await new Promise<void>((go) => {
+      release = async () => {
+        rows = rows.filter((r) => r.id !== edit.id);
+        await route.fulfill({ json: answer() });
+        go();
+      };
+    });
+  });
+
+  await page.goto("/api/telegram/app");
+  await expect(page.getByText("Test soup")).toBeVisible();
+  await page.getByRole("button", { name: "Test Ben", exact: true }).click();
+  await expect(page.getByText("Test soup")).toBeHidden();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  // Someone marked as on every row sees every row, though one row also names them.
+  await page.getByRole("button", { name: "Test Cy", exact: true }).click();
+  await expect(page.getByText("on every row")).toBeVisible();
+  await expect(page.getByText("Test soup")).toBeVisible();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect(page.getByText("Test soup")).toBeVisible();
+
+  // The soup is removed; while that is on its way, the salad's form is opened and typed in.
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("button", { name: "Yes, remove it" }).click();
+  await expect.poll(() => release !== null).toBe(true);
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  const title = page.getByLabel("Title", { exact: true });
+  await expect(title).toHaveValue("Test salad");
+  await title.fill("Test salad with herbs");
+  await release!();
+  await page.waitForTimeout(400);
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Test salad with herbs");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Test salad")).toBeVisible();
+  await expect(page.getByText("Test soup")).toHaveCount(0);
+  await expectNoSideways(page);
+});
+
+test("a part of a list row keeps its note and link when it is given another name", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows: Record<string, unknown>[] = [
+    {
+      id: "a",
+      title: "Test starters",
+      parts: [
+        { title: "Test soup", tag: "5m", note: "Test note", url: "https://example.test/soup" },
+        { title: "Test salad", sub: "Test line" },
+        { title: "Test salad", url: "https://example.test/second" },
+        { title: "Test bread | butter", tag: "2m" },
+      ],
+    },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "menu", heading: "Menu", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  await page.route("**/api/telegram/app/edit", (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { row: Record<string, unknown> } };
+    rows = [edit.row];
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  // Two parts with one title each keep their own details when nothing is changed.
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => (rows[0]!.parts as { url?: string }[])[2]?.url).toBe("https://example.test/second");
+  expect((rows[0]!.parts as { sub?: string }[])[1]).toEqual({ title: "Test salad", sub: "Test line" });
+  // A bar in a part's title stays in the title.
+  expect((rows[0]!.parts as unknown[])[3]).toEqual({ title: "Test bread | butter", tag: "2m" });
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByLabel(/^Parts/).fill("Test broth | 5m\nTest salad | ");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Test broth")).toBeVisible();
+  expect(rows[0]!.parts).toEqual([
+    { title: "Test broth", tag: "5m", note: "Test note", url: "https://example.test/soup" },
+    { title: "Test salad", sub: "Test line" },
+  ]);
+  await expectNoSideways(page);
+});
+
+test("two people with the same part on a list row are both still there after the row is saved", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows: Record<string, unknown>[] = [
+    {
+      id: "a",
+      title: "Test washing up",
+      sub: "Test first\nTest second",
+      tag_mark: "Test late",
+      note: "Test soak the pans\nTest dry by hand",
+      people: [
+        { role: "Helper", name: "Test Anu" },
+        { role: "Helper", name: "Test Biju" },
+        { role: "Cook", name: "Test Cy" },
+      ],
+    },
+  ];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "jobs", heading: "Jobs", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  await page.route("**/api/telegram/app/edit", (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { row: Record<string, unknown> } };
+    rows = [edit.row];
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => (rows[0]!.people as unknown[]).length).toBe(3);
+  expect(rows[0]!.people).toEqual([
+    { role: "Helper", name: "Test Anu" },
+    { role: "Helper", name: "Test Biju" },
+    { role: "Cook", name: "Test Cy" },
+  ]);
+  // Lines in the note and in the line under the title are kept as they were.
+  expect(rows[0]!.note).toBe("Test soak the pans\nTest dry by hand");
+  expect(rows[0]!.sub).toBe("Test first\nTest second");
+  // So is the word beside the tag, on a row that has no tag.
+  expect(rows[0]!.tag_mark).toBe("Test late");
+  // The second helper has a box of their own, and can be changed.
+  await expect(page.getByRole("button", { name: "Save" })).toBeHidden();
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByLabel("Helper", { exact: true }).nth(1).fill("Test Dev");
+  await page.locator("#f-note").fill("Test soak the pans\nTest dry them\nTest put away");
+  // What is typed stays when the list is drawn again under the open form.
+  await page.getByRole("button", { name: "Compact" }).click();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("button", { name: "Yes, remove it" })).toBeVisible();
+  await expect(page.locator("#f-note")).toHaveValue("Test soak the pans\nTest dry them\nTest put away");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => (rows[0]!.people as { name: string }[])[1]!.name).toBe("Test Dev");
+  expect(rows[0]!.note).toBe("Test soak the pans\nTest dry them\nTest put away");
+  await expectNoSideways(page);
+});
+
+test("a list row's tag opened and left as it was changes nothing, and a new one is saved", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  let rows: Record<string, unknown>[] = [
+    { id: "a", title: "Test washing up", tag: "A\nB", tag_mark: "Test late" },
+  ];
+  const sent: Record<string, unknown>[] = [];
+  const answer = () => ({
+    page: {
+      title: "Test dinner",
+      group: "Test group",
+      updated_at: "2026-01-05T10:00:00.000Z",
+      blocks: [{ type: "list", key: "jobs", heading: "Jobs", rows, can_edit: true, people: [], undo: null }],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: answer() }));
+  await page.route("**/api/telegram/app/edit", (route) => {
+    const { edit } = route.request().postDataJSON() as { edit: { row: Record<string, unknown> } };
+    sent.push(edit.row);
+    rows = [edit.row];
+    return route.fulfill({ json: answer() });
+  });
+
+  await page.goto("/api/telegram/app");
+  // Opened and left: its lines and the word beside it are what they were, and nothing is sent.
+  await page.locator("button.tag").click();
+  await page.getByLabel("Tag", { exact: true }).press("Enter");
+  await expect(page.locator("button.tag")).toBeVisible();
+  await page.locator("button.tag").click();
+  await page.getByLabel("Tag", { exact: true }).fill("9m");
+  await page.getByLabel("Tag", { exact: true }).press("Enter");
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toEqual({ id: "a", title: "Test washing up", tag: "9m" });
+  await expectNoSideways(page);
+});
+
+test("everything to tap on a list takes 44 px, in the full view and the compact one", async ({ page }) => {
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {} } };`,
+    }),
+  );
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          title: "Test dinner",
+          group: "Test group",
+          updated_at: "2026-01-05T10:00:00.000Z",
+          blocks: [
+            {
+              type: "list",
+              key: "jobs",
+              heading: "Jobs",
+              rows: [
+                {
+                  id: "a",
+                  title: "Test washing up",
+                  tag: "5m",
+                  people: [{ role: "Helper", name: "Test Anu" }],
+                },
+              ],
+              can_edit: true,
+              people: [{ name: "Test Anu", role: "Helper" }],
+              undo: null,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/api/telegram/app");
+  // The point 21 px from a thing's middle, up, down and to each side, is still that thing.
+  const taken = (sel: string) =>
+    page.evaluate((q) => {
+      const out: string[] = [];
+      for (const el of document.querySelectorAll(q)) {
+        const b = el.getBoundingClientRect();
+        const x = b.left + b.width / 2;
+        const y = b.top + b.height / 2;
+        for (const [dx, dy] of [
+          [0, -21],
+          [0, 21],
+          [-21, 0],
+          [21, 0],
+        ] as const)
+          if (document.elementFromPoint(x + dx, y + dy) !== el)
+            out.push(`${q} "${el.textContent}" ${dx},${dy}`);
+      }
+      return out;
+    }, sel);
+  for (const view of ["full", "compact"]) {
+    expect(await page.locator(".chip").count()).toBeGreaterThan(3);
+    expect(await taken(".chip"), view).toEqual([]);
+    expect(await taken(".grip"), view).toEqual([]);
+    expect(await taken("button.tag"), view).toEqual([]);
+    if (view === "full") {
+      expect(await taken(".lnk"), view).toEqual([]);
+      await page.getByRole("button", { name: "Compact" }).click();
+    }
+  }
+  await expectNoSideways(page);
 });

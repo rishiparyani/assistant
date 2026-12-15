@@ -64,9 +64,13 @@ import { systemAsk } from "../assistant/system-call.ts";
 import {
   blockItems,
   blockKey,
+  applyListEdit,
   blocksView,
   plainSections,
   type BlockView,
+  type ListEdit,
+  type ListRights,
+  type ListRow,
   type MarkRow,
   type PageBody,
 } from "./pages.ts";
@@ -290,6 +294,44 @@ const MIGRATIONS: Migrations = [
     primary key (page_id, block, item, who)
   ) without rowid;
   `,
+  // The group's guests (`who` is a Telegram account): people in the group who only read its
+  // pages. Everyone else in the group may change a page's lists. And the changes made: each
+  // with the rows as they were before it, so the newest can be taken back. `key` is the
+  // page's own name for the change (sent again, it is the same change).
+  `
+  create table guests (
+    who text primary key,
+    name text not null
+  ) without rowid;
+  create table page_changes (
+    id text primary key,
+    page_id text not null,
+    block text not null,
+    key text not null,
+    by text not null,
+    name text not null,
+    kind text not null,
+    before text not null,
+    undone integer not null default 0,
+    at text not null
+  ) without rowid;
+  create unique index page_changes_key_idx on page_changes (page_id, key);
+  create index page_changes_page_idx on page_changes (page_id, id);
+  `,
+  // Changes in the order they were made (`n` only grows; two ids made in one millisecond
+  // say nothing of their order), and the names of the changes already dealt with, kept a
+  // day apart from the record of changes, which holds only the newest few.
+  `
+  alter table page_changes add column n integer not null default 0;
+  create index page_changes_n_idx on page_changes (page_id, n);
+  create table page_edit_keys (
+    page_id text not null,
+    key text not null,
+    at text not null,
+    primary key (page_id, key)
+  ) without rowid;
+  create index page_edit_keys_at_idx on page_edit_keys (at);
+  `,
 ];
 
 /** The newest messages kept per group; older ones are dropped as new ones arrive. */
@@ -406,6 +448,18 @@ export interface PageSeen {
   updated_at: string;
   /** For the person looking: the newest number any of their changes here carried. */
   seq?: number;
+}
+
+/** Changes kept per page (each holds the rows before it), for the record and for Undo. */
+const CHANGES_KEPT = 20;
+/** Changes to lists a group may make from its pages in a day (each leaves an audit line). */
+const EDITS_A_DAY = 500;
+/** Who may change a page's lists, and what was changed lately (never the words: who, what kind, when). */
+export interface PageChangeView {
+  by: string;
+  kind: string;
+  at: string;
+  undone: boolean;
 }
 
 export interface TelegramPageView {
@@ -858,6 +912,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_mark_seen`);
+        this.sql.exec(`delete from guests`);
+        this.sql.exec(`delete from page_changes`);
+        this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
@@ -2022,6 +2079,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         entityId: input.pageId,
         after: { sections: input.body.sections.length, blocks: input.body.blocks?.length ?? 0 },
       });
+      // Written afresh: what was changed on the page before can no longer be taken back.
+      this.sql.exec(`update page_changes set undone = 1 where page_id = ?`, input.pageId);
       // Marks on what the page no longer has go with it.
       const kept = new Map((input.body.blocks ?? []).map((b) => [blockKey(b), new Set(blockItems(b))]));
       for (const m of this.pageMarks(input.pageId))
@@ -2096,6 +2155,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
       this.sql.exec(`delete from page_mark_seen where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_changes where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_edit_keys where page_id = ?`, pageId);
       audit(this.sql, actor, {
         action: "telegram.page_remove",
         entityType: "telegram_page",
@@ -2154,7 +2215,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
       sections: body.sections,
-      blocks: blocksView(body.blocks ?? [], this.pageMarks(pageId), viewer),
+      blocks: blocksView(body.blocks ?? [], this.pageMarks(pageId), viewer, this.listRights(pageId, viewer)),
       updated_at: page.updated_at,
       ...(viewer === null
         ? {}
@@ -2169,12 +2230,237 @@ export class TelegramGroupObject extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Whether this person may change pages' lists. Called only after `pageFor` has asked
+   * Telegram that they are in the group right now: everyone in it may, except its guests.
+   */
+  private mayEdit(tgId: string): boolean {
+    return this.sql.exec(`select 1 from guests where who = ?`, tgId).toArray().length === 0;
+  }
+
+  private listRights(pageId: string, viewer: string | null): ListRights {
+    const canEdit = viewer !== null && this.mayEdit(viewer);
+    const undo = new Map<string, { by: string; kind: string }>();
+    if (canEdit)
+      for (const c of this.sql
+        .exec<{
+          block: string;
+          name: string;
+          kind: string;
+        }>(`select block, name, kind from page_changes where page_id = ? and undone = 0 order by n`, pageId)
+        .toArray())
+        undo.set(c.block, { by: c.name, kind: c.kind });
+    return { canEdit, undo };
+  }
+
+  private guestNames(): string[] {
+    return this.sql
+      .exec<{ name: string }>(`select name from guests order by name`)
+      .toArray()
+      .map((g) => g.name);
+  }
+
+  private pageChanges(pageId: string): PageChangeView[] {
+    return this.sql
+      .exec<{
+        name: string;
+        kind: string;
+        at: string;
+        undone: number;
+      }>(
+        `select name, kind, at, undone from page_changes where page_id = ? order by n desc limit ?`,
+        pageId,
+        CHANGES_KEPT,
+      )
+      .toArray()
+      .map((c) => ({ by: c.name, kind: c.kind, at: c.at, undone: c.undone === 1 }));
+  }
+
+  async guests(userId: string): Promise<{ guests: string[] }> {
+    this.need(userId);
+    return { guests: this.guestNames() };
+  }
+
+  /**
+   * Says who in the group is a guest: someone who reads its pages and changes nothing on
+   * their lists. Everyone else in the group may change them. A name is matched, whole,
+   * against the people who have written in the group since it was linked (and the guests
+   * there already are); one that fits nobody, or two people, is refused with the names there
+   * are (rule 10). The whole list is replaced, so leaving someone out makes them a member again.
+   */
+  async setGuests(
+    actor: Actor,
+    input: { people: string[] },
+    key: string | null,
+  ): Promise<{ guests: string[] }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ guests: input }), () => {
+      this.need(userId);
+      const known = new Map<string, string>();
+      for (const g of this.sql.exec<{ who: string; name: string }>(`select who, name from guests`).toArray())
+        known.set(g.who, g.name);
+      for (const w of this.sql
+        .exec<{
+          from_id: string;
+          from_name: string;
+        }>(
+          // The name on each person's newest message (SQLite takes the other columns from the
+          // row max() picked), not the name that sorts last: people change what they are called.
+          `select from_id, from_name, max(tg_id) as last from messages
+           where from_id is not null and by_user_id is null group by from_id order by last desc limit 200`,
+        )
+        .toArray())
+        known.set(w.from_id, w.from_name);
+      const people = [...known].map(([who, name]) => ({ who, name }));
+      const found = input.people.map((name) => {
+        const hits = people.filter((k) => k.name.toLowerCase() === name.toLowerCase());
+        if (hits.length !== 1)
+          throw new ObjectError(
+            "validation_failed",
+            `${hits.length ? `More than one person here is called "${name}"` : `Nobody called "${name}" has written in this group since it was linked`}. The people who have: ${
+              people
+                .map((k) => k.name)
+                .slice(0, 40)
+                .join(", ") || "nobody yet"
+            }`,
+          );
+        return hits[0]!;
+      });
+      this.sql.exec(`delete from guests`);
+      for (const f of found)
+        this.sql.exec(`insert or replace into guests (who, name) values (?, ?)`, f.who, f.name.slice(0, 200));
+      audit(this.sql, actor, {
+        action: "telegram.guests_set",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never the names: only how many.
+        after: { guests: found.length },
+      });
+      return { guests: this.guestNames() };
+    });
+  }
+
+  /**
+   * Someone changes a list on a page they opened inside Telegram. The same check as reading
+   * it (Telegram is asked whether they are in the group now), and they must not be one of
+   * the group's guests (rule 3): anyone else gets the same "no". Rows are
+   * named by id, so two people's changes both land; `key` is the page's own name for this
+   * change, and the same one sent again changes nothing. Undo takes back the newest change
+   * still standing on that list.
+   */
+  async editPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    input: { block: string; key: string; edit: ListEdit },
+  ): Promise<PageSeen | "full" | null> {
+    const home = this.home();
+    if (home) return home.stub.editPage(pageId, viewer, input);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.mayEdit(viewer.tgId)) return null;
+    let found = true;
+    let tooMany = false;
+    this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const block = (body.blocks ?? []).find((b) => b.type === "list" && blockKey(b) === input.block);
+      if (!block || block.type !== "list") return void (found = false);
+      const seen = this.sql
+        .exec(`select 1 from page_edit_keys where page_id = ? and key = ?`, pageId, input.key)
+        .toArray().length;
+      if (seen) return;
+      const today = nowIso().slice(0, 10);
+      const count = JSON.parse(getMeta(this.sql, "page_edits") ?? "{}") as { day?: string; n?: number };
+      const soFar = count.day === today ? (count.n ?? 0) : 0;
+      if (soFar >= EDITS_A_DAY) return void (tooMany = true);
+      // Dealt with from here on, whatever comes of it: the same change sent again within a
+      // day changes nothing, however many others came after it. Each counts for the day.
+      const day = 24 * 60 * 60 * 1000;
+      this.sql.exec(`delete from page_edit_keys where at < ?`, new Date(Date.now() - day).toISOString());
+      this.sql.exec(
+        `insert into page_edit_keys (page_id, key, at) values (?, ?, ?)`,
+        pageId,
+        input.key,
+        nowIso(),
+      );
+      setMeta(this.sql, "page_edits", JSON.stringify({ day: today, n: soFar + 1 }));
+      const edit = input.edit;
+      let rows: ListRow[] | null;
+      let undoing: string | null = null;
+      if (edit.kind === "undo") {
+        const last = this.sql
+          .exec<{
+            id: string;
+            before: string;
+          }>(
+            `select id, before from page_changes where page_id = ? and block = ? and undone = 0
+             order by n desc limit 1`,
+            pageId,
+            input.block,
+          )
+          .toArray()[0];
+        if (!last) return;
+        rows = JSON.parse(last.before) as ListRow[];
+        undoing = last.id;
+      } else rows = applyListEdit(block.rows, edit);
+      if (!rows) return;
+      const now = nowIso();
+      const n = Number(getMeta(this.sql, "page_change_n") ?? "0") + 1;
+      setMeta(this.sql, "page_change_n", String(n));
+      this.sql.exec(
+        `insert into page_changes (id, page_id, block, key, by, name, kind, before, undone, at, n)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ulid(),
+        pageId,
+        input.block,
+        input.key,
+        viewer.tgId,
+        viewer.name.slice(0, 200),
+        edit.kind,
+        JSON.stringify(block.rows),
+        // An undo is kept for the record, and is not itself taken back.
+        edit.kind === "undo" ? 1 : 0,
+        now,
+        n,
+      );
+      if (undoing) this.sql.exec(`update page_changes set undone = 1 where id = ?`, undoing);
+      block.rows = rows;
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        now,
+        pageId,
+      );
+      this.sql.exec(
+        `delete from page_changes where page_id = ?1 and id in (
+           select id from page_changes where page_id = ?1 order by n desc limit -1 offset ?2)`,
+        pageId,
+        CHANGES_KEPT,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        {
+          action: "telegram.page_edit",
+          entityType: "telegram_page",
+          entityId: pageId,
+          // Never the words: only the kind of change, and how many rows there are now.
+          after: { kind: edit.kind, rows: rows.length },
+        },
+      );
+    });
+    if (tooMany) return "full";
+    return found ? this.pageSeen(pageId, viewer.tgId) : null;
+  }
+
   /** A page with what people marked on it, for someone who has the group linked. */
-  async readPage(userId: string, pageId: string): Promise<{ page: PageSeen }> {
+  async readPage(
+    userId: string,
+    pageId: string,
+  ): Promise<{ page: PageSeen; guests: string[]; changes: PageChangeView[] }> {
     this.need(userId);
     const page = this.pageSeen(pageId, null);
     if (!page) throw new ObjectError("not_found", "No such page in this group");
-    return { page };
+    return { page, guests: this.guestNames(), changes: this.pageChanges(pageId) };
   }
 
   /**
@@ -3093,8 +3379,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         from_id: string;
         from_name: string;
       }>(
-        `select from_id, max(from_name) as from_name from messages where from_id is not null and by_user_id is null
-          group by from_id order by max(tg_id) desc limit ?`,
+        `select from_id, from_name, max(tg_id) as last from messages where from_id is not null and by_user_id is null
+          group by from_id order by last desc limit ?`,
         MENTIONS_MAX,
       )
       .toArray()
@@ -3246,6 +3532,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_mark_seen`);
+        this.sql.exec(`delete from guests`);
+        this.sql.exec(`delete from page_changes`);
+        this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(REPLY_OFF);
         this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg')`);
         this.sql.exec(`delete from forms`);

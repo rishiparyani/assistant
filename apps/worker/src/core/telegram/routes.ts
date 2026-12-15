@@ -18,6 +18,7 @@ import {
 } from "./client.ts";
 import { groupMoved, pollVoted, redeemCode } from "./service.ts";
 import { pageHtml } from "./page-html.ts";
+import { ListEditSchema } from "./pages.ts";
 import {
   TELEGRAM_APP_PATH,
   readPageParam,
@@ -454,6 +455,41 @@ export const telegramRoutes = new Hono<AppEnv>()
     } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // Someone changes a list on the page they have open. The same proof and check as reading
+  // it, and the object checks their right to change it; the answer is the page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/edit`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; block?: unknown; key?: unknown; edit?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = readPageParam(who?.startParam ?? null);
+    const edit = ListEditSchema.safeParse(body?.edit);
+    const { block, key } = body ?? {};
+    if (!who || !where || typeof block !== "string" || block.length > 200) return none();
+    if (typeof key !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(key)) return none();
+    if (!edit.success)
+      return c.json(
+        { error: { code: "validation_failed", message: "That can't be saved as written." } },
+        400,
+      );
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).editPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { block, key, edit: edit.data },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    if (page === "full")
+      return c.json({ error: { code: "rate_limited", message: "That's enough changes for one day." } }, 429);
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   });
 

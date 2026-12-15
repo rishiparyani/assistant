@@ -1,7 +1,7 @@
 // Telegram groups for outside assistants (decision 2026-12-14): the webhook, linking a group
 // with a code, reading and posting, and who may. Telegram itself is a stand-in
 // (TELEGRAM_FAKE); every name and message here is made up.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
@@ -20,6 +20,7 @@ import {
 } from "../src/core/telegram/client.ts";
 import { groupMoved, redeemCode, unlinkTelegramGroup } from "../src/core/telegram/service.ts";
 import { ensureTelegramWebhook, linkCommand, toIncoming, toTopicEvent } from "../src/core/telegram/routes.ts";
+import { ListRowSchema } from "../src/core/telegram/pages.ts";
 import { telegramOperations } from "../src/core/telegram/operations.ts";
 import { toolList } from "../src/core/mcp/server.ts";
 
@@ -2044,6 +2045,257 @@ describe("Telegram groups", () => {
     expect(mine.page.seq).toBeUndefined();
   });
 
+  const ROWS = [
+    { id: "a", title: "Welcome", tag: "5m", people: [{ role: "Lead", name: "Test Anu" }] },
+    { id: "b", title: "Budget", tag: "20m" },
+    { id: "p", divider: "Tea" },
+    { id: "c", title: "Repairs", parts: [{ title: "Lift", tag: "5m" }] },
+    { id: "d", title: "Parking", spare: true },
+  ];
+  type Listed = {
+    page: {
+      blocks: { key: string; rows: { id: string; tag?: string }[]; can_edit: boolean; undo: unknown }[];
+    };
+  };
+
+  it("takes a list part's title on one line and its tag without a bar", () => {
+    const row = (part: Record<string, unknown>) =>
+      ListRowSchema.safeParse({ id: "a", title: "Test snacks", parts: [part] }).success;
+    expect(row({ title: "Test bread | butter", tag: "5m" })).toBe(true);
+    expect(row({ title: "Test bread\nTest butter" })).toBe(false);
+    expect(row({ title: "Test bread", tag: "5|m" })).toBe(false);
+  });
+
+  it("knows a person in the group by the name on their newest message", async () => {
+    const me = await signUp("Test Tele Renamed");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 940, "Hello", { from: { id: 611, first_name: "Test Zoe" } }));
+    await hook(said(chat, 941, "Hello again", { from: { id: 611, first_name: "Test Amy" } }));
+    const guests = (people: string[], key: string) =>
+      call(`/api/telegram/groups/${group.id}/guests`, {
+        method: "PUT",
+        cookie: me.cookie,
+        body: { people },
+        idempotencyKey: key,
+      });
+    // The name they go by now is the one that works; the one they dropped fits nobody.
+    expect((await guests(["Test Zoe"], "tele-renamed-0")).status).toBe(400);
+    expect(await json(await guests(["Test Amy"], "tele-renamed-1"))).toMatchObject({ guests: ["Test Amy"] });
+  });
+
+  it("lets everyone in the group but its guests change a page's list, keeps who changed what, and undoes", async () => {
+    const me = await signUp("Test Tele List");
+    const { chat, group } = await link(me);
+    await hook(said(chat, 900, "I'm here", { from: ANU }));
+    await hook(said(chat, 901, "Me too", { from: BIJU }));
+    const made = await postPage(me.cookie, group.id, "tele-list-1", {
+      sections: undefined,
+      blocks: [{ type: "list", heading: "Running order", rows: ROWS }],
+    });
+    expect(made.status).toBe(201);
+    const { page } = await json<{ page: Page }>(made);
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const anu = () => initData(ANU.id, param, { name: "Test Anu" });
+    const biju = () => initData(BIJU.id, param, { name: "Test Biju" });
+    let n = 0;
+    const edit = async (init: string, e: Record<string, unknown>, key = `test-key-${++n}`) =>
+      call(`${APP}/edit`, { body: { init_data: init, block: "Running order", key, edit: e } });
+    const order = (seen: Listed) => seen.page.blocks[0]!.rows.map((r) => r.id).join("");
+    const guests = (people: string[], key: string) =>
+      call(`/api/telegram/groups/${group.id}/guests`, {
+        method: "PUT",
+        cookie: me.cookie,
+        body: { people },
+        idempotencyKey: key,
+      });
+
+    // Being in the group is all it takes: nobody signed up for anything.
+    expect((await json<Listed>(await open(await anu()))).page.blocks[0]).toMatchObject({
+      can_edit: true,
+      undo: null,
+    });
+    // A guest's name that fits nobody is refused, with the names there are.
+    const wrong = await guests(["Test Nobody"], "tele-list-ed-0");
+    expect(wrong.status).toBe(400);
+    expect(JSON.stringify(await wrong.json())).toContain("Test Anu");
+    expect(await json(await guests(["test biju"], "tele-list-ed-1"))).toMatchObject({
+      guests: ["Test Biju"],
+    });
+
+    // Anu changes it; Biju, a guest, reads and can't.
+    const moved = await edit(await anu(), { kind: "move", id: "b", after: null }, "test-key-move");
+    expect(moved.status).toBe(200);
+    expect(order(await json<Listed>(moved))).toBe("bapcd");
+    expect((await edit(await biju(), { kind: "remove", id: "a" })).status).toBe(404);
+    expect((await json<Listed>(await open(await biju()))).page.blocks[0]!.can_edit).toBe(false);
+    // The same change sent again is the same change.
+    await edit(await anu(), { kind: "move", id: "a", after: null }, "test-key-move");
+    expect(order(await json<Listed>(await open(await anu())))).toBe("bapcd");
+    // Add (the same row again adds nothing), change, remove; a row that is gone changes nothing.
+    await edit(await anu(), { kind: "add", row: { id: "e", title: "Any other business" }, after: "c" });
+    await edit(await anu(), { kind: "add", row: { id: "e", title: "Any other business" }, after: null });
+    await edit(await anu(), { kind: "set", row: { id: "a", title: "Welcome", tag: "7m" } });
+    const removed = await json<Listed>(await edit(await anu(), { kind: "remove", id: "p" }));
+    expect(order(removed)).toBe("baced");
+    expect(removed.page.blocks[0]!.rows.find((r) => r.id === "a")!.tag).toBe("7m");
+    expect(order(await json<Listed>(await edit(await anu(), { kind: "remove", id: "p" })))).toBe("baced");
+    expect(order(await json<Listed>(await edit(await anu(), { kind: "move", id: "zz", after: null })))).toBe(
+      "baced",
+    );
+    // What can't be drawn is never kept.
+    expect((await edit(await anu(), { kind: "set", row: { id: "a", title: "" } })).status).toBe(400);
+    expect(
+      (
+        await edit(await anu(), {
+          kind: "set",
+          row: { id: "a", title: "x", links: [{ text: "x", url: "javascript:alert(1)" }] },
+        })
+      ).status,
+    ).toBe(400);
+    expect((await edit(await anu(), { kind: "set", row: { id: "a", title: "x", html: "<b>" } })).status).toBe(
+      400,
+    );
+
+    // No longer a guest (the list is replaced): two people's changes both land.
+    expect(await json(await guests([], "tele-list-ed-2"))).toMatchObject({ guests: [] });
+    await Promise.all([
+      edit(await anu(), { kind: "move", id: "d", after: null }),
+      edit(await biju(), { kind: "set", row: { id: "c", title: "Repairs and paint" } }),
+    ]);
+    const both = await json<Listed & { page: { blocks: { rows: { title?: string }[] }[] } }>(
+      await open(await anu()),
+    );
+    expect(order(both)).toBe("dbace");
+    expect(JSON.stringify(both.page.blocks[0]!.rows)).toContain("Repairs and paint");
+
+    // Undo takes back the newest change still standing, one at a time, and says whose it was.
+    expect(both.page.blocks[0]!.undo).toMatchObject({ by: expect.stringMatching(/^Test (Anu|Biju)$/) });
+    await edit(await anu(), { kind: "remove", id: "e" });
+    expect(order(await json<Listed>(await edit(await biju(), { kind: "undo" })))).toBe("dbace");
+
+    // The person who put it up sees the guests and the last changes: who, what kind, never the words.
+    const read = await json<{
+      guests: string[];
+      changes: { by: string; kind: string; undone: boolean }[];
+    }>(await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie }));
+    expect(read.guests).toEqual([]);
+    expect(read.changes.slice(0, 2)).toMatchObject([
+      { by: "Test Biju", kind: "undo" },
+      { by: "Test Anu", kind: "remove", undone: true },
+    ]);
+    const stub = env.TELEGRAM.getByName(`tg:${chat.id}`);
+    const logged = await runInDurableObject(stub, (_o, state) =>
+      JSON.stringify(
+        state.storage.sql
+          .exec(`select * from _audit where action in ('telegram.page_edit', 'telegram.guests_set')`)
+          .toArray(),
+      ),
+    );
+    expect(logged).toContain("telegram.page_edit");
+    expect(logged).toContain("telegram.guests_set");
+    expect(logged).not.toContain("Repairs");
+    expect(logged).not.toContain("Test Anu");
+    expect(logged).not.toContain("Test Biju");
+
+    // Only so many changes a day in a group: the rest are refused, and change nothing.
+    await runInDurableObject(stub, (_o, state) => {
+      state.storage.sql.exec(
+        `insert or replace into _meta (key, value) values ('page_edits', ?)`,
+        JSON.stringify({ day: new Date().toISOString().slice(0, 10), n: 500 }),
+      );
+    });
+    expect((await edit(await anu(), { kind: "remove", id: "a" })).status).toBe(429);
+    expect(order(await json<Listed>(await open(await anu())))).toBe("dbace");
+    await runInDurableObject(stub, (_o, state) => {
+      state.storage.sql.exec(`delete from _meta where key = 'page_edits'`);
+    });
+
+    // Made a guest while the page is open: it reads, and changes no more. A guest already on
+    // the list can be named again though they are matched by it alone.
+    expect((await guests(["Test Anu"], "tele-list-ed-3")).status).toBe(200);
+    expect((await guests(["Test Anu"], "tele-list-ed-3b")).status).toBe(200);
+    expect((await edit(await anu(), { kind: "remove", id: "a" })).status).toBe(404);
+    expect((await json<Listed>(await open(await anu()))).page.blocks[0]!.can_edit).toBe(false);
+    expect(
+      await json(await call(`/api/telegram/groups/${group.id}/guests`, { cookie: me.cookie })),
+    ).toMatchObject({ guests: ["Test Anu"] });
+    // Someone who left the group gets nothing, guest or not; Telegram is asked each time.
+    expect((await edit(await biju(), { kind: "move", id: "a", after: null })).status).toBe(200);
+    fakeMembers.delete(`${chat.id}:${BIJU.id}`);
+    expect((await edit(await biju(), { kind: "remove", id: "a" })).status).toBe(404);
+    expect((await open(await biju())).status).toBe(404);
+    // Another account can't say who the guests are, or see them.
+    const other = await signUp("Test Tele List Other");
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/guests`, {
+          method: "PUT",
+          cookie: other.cookie,
+          body: { people: [] },
+          idempotencyKey: "tele-list-ed-4",
+        })
+      ).status,
+    ).toBe(404);
+    expect((await call(`/api/telegram/groups/${group.id}/guests`, { cookie: other.cookie })).status).toBe(
+      404,
+    );
+    // Taken off every account, the guest list goes with the rest.
+    const stubG = env.TELEGRAM.getByName(`tg:${chat.id}`);
+    await call(`/api/telegram/groups/${group.id}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+      idempotencyKey: "tele-list-unlink",
+    });
+    expect(
+      await runInDurableObject(
+        stubG,
+        (_o, state) => state.storage.sql.exec<{ n: number }>(`select count(*) as n from guests`).one().n,
+      ),
+    ).toBe(0);
+  });
+
+  it("ignores a list change sent again after many others, and takes back changes made in one instant newest first", async () => {
+    const me = await signUp("Test Tele List Order");
+    const { chat, group } = await link(me);
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-order-1", {
+        sections: undefined,
+        blocks: [{ type: "list", heading: "Running order", rows: ROWS }],
+      }),
+    );
+    const param = paramOf(page.link);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const anu = () => initData(ANU.id, param, { name: "Test Anu" });
+    let n = 0;
+    const edit = async (e: Record<string, unknown>, key = `test-order-${++n}`) =>
+      json<Listed>(
+        await call(`${APP}/edit`, { body: { init_data: await anu(), block: "Running order", key, edit: e } }),
+      );
+    const order = (seen: Listed) => seen.page.blocks[0]!.rows.map((r) => r.id).join("");
+    const first = (id: string) => ({ kind: "move", id, after: null });
+
+    // More changes after it than the record of changes holds; then it arrives once more.
+    expect(order(await edit(first("d"), "test-order-old"))).toBe("dabpc");
+    let now = "";
+    for (let i = 0; i < 22; i++) now = order(await edit(first(i % 2 ? "b" : "a")));
+    expect(now).toBe("badpc");
+    expect(order(await edit(first("d"), "test-order-old"))).toBe("badpc");
+
+    // Six changes in the same millisecond, then taken back one by one: newest first.
+    const at = Date.now();
+    const frozen = vi.spyOn(Date, "now").mockReturnValue(at);
+    try {
+      const was = [now];
+      for (let i = 0; i < 6; i++) was.push(order(await edit(first(["c", "p", "d"][i % 3]!))));
+      expect(new Set(was).size).toBeGreaterThan(3);
+      for (let i = 5; i >= 0; i--) expect(order(await edit({ kind: "undo" }))).toBe(was[i]);
+    } finally {
+      frozen.mockRestore();
+    }
+  });
+
   it("refuses a page with nothing on it, two blocks of one name, or a link that isn't https", async () => {
     const me = await signUp("Test Tele Blocks Bad");
     const { group } = await link(me);
@@ -2166,6 +2418,8 @@ describe("Telegram groups", () => {
       "telegram_page_update",
       "telegram_pages",
       "telegram_page_read",
+      "telegram_guests",
+      "telegram_guests_set",
       "telegram_page_remove",
       "telegram_form_set",
       "telegram_forms",
