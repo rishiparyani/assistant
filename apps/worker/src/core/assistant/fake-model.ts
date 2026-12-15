@@ -115,6 +115,9 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
     const text = last.content ?? "";
     const asked = text.slice(text.lastIndexOf("<<<") + 3, text.lastIndexOf(">>>")).trim();
     if (asked.includes("Test silent")) return say("");
+    // "Test long answer": an answer that stopped at its output limit in the middle of a word.
+    if (asked.includes("Test long answer"))
+      return { ...say("Test first point is done. Test second point is half wri"), cut: true };
     // "Test model down": no model can answer.
     if (asked.includes("Test model down"))
       throw new ModelError(`${model.label}: 401 for "Test private words"`);

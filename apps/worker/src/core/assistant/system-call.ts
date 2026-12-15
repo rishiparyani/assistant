@@ -3,16 +3,36 @@
 // settled against the caps and logged to the budget as that person's call; a short output
 // cap, since these answers are a line or a verdict. Returns null when no model could answer.
 import { callModel, ModelError, type ChatMessage } from "./client.ts";
-import { FREE_NEURONS_PER_DAY, costPaise, estimateTokens, keyed, modelsFor, neuronsFor } from "./models.ts";
+import {
+  FREE_NEURONS_PER_DAY,
+  type ModelEntry,
+  costPaise,
+  estimateTokens,
+  keyed,
+  modelsFor,
+  neuronsFor,
+} from "./models.ts";
 import { aiSettings } from "../context.ts";
 import { nameKey } from "@assistant/shared";
+
+/** Output a thinking model may spend before it answers, on top of the answer's own room. */
+const THINKING_ROOM = 2000;
+
+/**
+ * The output cap for a short answer: the model's own cap would reserve far more than it needs.
+ * A model that may think before it answers spends output on that too, so it gets room for its
+ * thinking on top (up to its own cap): given only the answer's room it ran out mid-answer.
+ */
+export function outputRoom(m: ModelEntry, answer: number): number {
+  return m.thinking === false ? answer : Math.min(m.maxOutput, answer + THINKING_ROOM);
+}
 
 export async function systemAsk(
   env: Env,
   userId: string,
   messages: ChatMessage[],
   maxOutput: number,
-): Promise<{ content: string | null; why: string }> {
+): Promise<{ content: string | null; why: string; cut?: boolean }> {
   const s = aiSettings(env);
   const keys = {
     anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
@@ -23,20 +43,19 @@ export async function systemAsk(
   const size = estimateTokens(JSON.stringify(messages));
   let why = "no model could answer";
   for (const m of modelsFor(1, s)) {
-    // A short answer: the model's own cap would reserve far more than it needs.
-    const model = { ...m, maxOutput };
+    const model = { ...m, maxOutput: outputRoom(m, maxOutput) };
     if (m.provider === "cerebras") continue;
     if (keyed(m) && !keys[keyed(m)!]) continue;
     let reservation: string | null = null;
     if (m.route === "free") {
-      if ((await budget.neurons()) + neuronsFor(m, size, maxOutput) > FREE_NEURONS_PER_DAY) {
+      if ((await budget.neurons()) + neuronsFor(m, size, model.maxOutput) > FREE_NEURONS_PER_DAY) {
         why = "the free daily allowance is used";
         continue;
       }
     } else {
       const res = await budget.reserve(
         userId,
-        costPaise(m, { input: size, output: maxOutput }, s.usdInr),
+        costPaise(m, { input: size, output: model.maxOutput }, s.usdInr),
         s.capPaise,
         s.personCapPaise,
       );
@@ -68,7 +87,7 @@ export async function systemAsk(
     try {
       const answer = await callModel(env.AI, s, model, messages, [], undefined, keys);
       await log(answer.usage, "ok");
-      return { content: answer.content, why: "" };
+      return { content: answer.content, why: "", ...(answer.cut ? { cut: true } : {}) };
     } catch (e) {
       await log({ input: 0, output: 0 }, "error");
       if (!(e instanceof ModelError)) throw e;

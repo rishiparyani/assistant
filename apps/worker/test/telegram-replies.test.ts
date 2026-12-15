@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeLastMessageId, fakeSent, webhookSecret } from "../src/core/telegram/client.ts";
+import { fakeLastMessageId, fakeSent, fakeTyping, webhookSecret } from "../src/core/telegram/client.ts";
 import { addressesBot, personaCommand } from "../src/core/telegram/routes.ts";
-import { fakeReply, replyMessages, splitNote, voiced } from "../src/core/telegram/replies.ts";
+import { fakeReply, replyMessages, splitNote, voiced, wholeAnswer } from "../src/core/telegram/replies.ts";
+import { outputRoom } from "../src/core/assistant/system-call.ts";
+import { MODELS } from "../src/core/assistant/models.ts";
 
 const HOOK = "/api/telegram/webhook";
 let chatSeq = 0;
@@ -465,6 +467,85 @@ describe("The bot answering when it is addressed", () => {
         { topic: 9, replyTo: 71, text: "Test answer to: Test Biju: @fake_test_bot second there" },
       ],
     );
+  });
+
+  it("shows typing… from the moment it is addressed, in the topic, and again while the answer is written", async () => {
+    const { chat } = await ready("Test Reply Typing");
+    const mine = () => fakeTyping.filter((t) => t.chatId === String(chat.id));
+    // Not addressed: no sign of an answer.
+    await say(chat, 90, "Is the water back on?");
+    expect(mine()).toEqual([]);
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    await say(chat, 91, "@fake_test_bot is it back?", {
+      entities: mention,
+      message_thread_id: 7,
+      is_topic_message: true,
+    });
+    expect(mine()).toEqual([{ chatId: String(chat.id), topic: 7 }]);
+    // The same message delivered again shows nothing more: it is answered once.
+    await say(chat, 91, "@fake_test_bot is it back?", {
+      entities: mention,
+      message_thread_id: 7,
+      is_topic_message: true,
+    });
+    expect(mine()).toHaveLength(1);
+    const before = fakeSent.length;
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    // Shown again as the model starts writing, then the answer.
+    expect(mine()).toEqual([
+      { chatId: String(chat.id), topic: 7 },
+      { chatId: String(chat.id), topic: 7 },
+    ]);
+    expect(fakeSent.slice(before)).toHaveLength(1);
+  });
+
+  it("promises no answer with typing… when the hour's answers are used", async () => {
+    const { chat } = await ready("Test Reply Typing Full");
+    const stub = stubOf(chat);
+    await runInDurableObject(stub, (_o, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        `insert into _meta (key, value) values ('reply_sent', ?) on conflict (key) do update set value = excluded.value`,
+        JSON.stringify(Array.from({ length: 20 }, (_, i) => now - i * 1000)),
+      );
+    });
+    await naming(chat, 95, "fake_test_bot", "anyone?");
+    expect(fakeTyping.filter((t) => t.chatId === String(chat.id))).toEqual([]);
+  });
+
+  it("posts an answer that stopped at its limit up to its last whole sentence", async () => {
+    const { chat } = await ready("Test Reply Cut");
+    const before = fakeSent.length;
+    await naming(chat, 97, "fake_test_bot", "Test long answer please");
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    expect(fakeSent.slice(before).map((m) => m.text)).toEqual(["Test first point is done."]);
+  });
+
+  it("ends a cut or overlong answer on a whole sentence, and gives a thinking model room to think", () => {
+    expect(wholeAnswer("  All good.  ", false)).toBe("All good.");
+    expect(wholeAnswer("First. Second is half wri", true)).toBe("First.");
+    expect(wholeAnswer("One line\nand a half li", true)).toBe("One line");
+    // A finished answer that only looked cut keeps everything.
+    expect(wholeAnswer("Done here.", true)).toBe("Done here.");
+    // No sentence end in reach: the last whole word, marked as cut short.
+    expect(wholeAnswer("words without any end anywhere", true)).toBe("words without any end…");
+    // Too long for one Telegram message: the sentences that fit.
+    const long = "A sentence of words. ".repeat(300);
+    const kept = wholeAnswer(long, false);
+    expect(kept.length).toBeLessThanOrEqual(3500);
+    expect(kept.endsWith("words.")).toBe(true);
+    // A note line cut short is dropped with the rest of the unfinished end.
+    expect(splitNote(wholeAnswer("Sure, noted.\nNOTE: the tank is cleaned on", true))).toEqual({
+      say: "Sure, noted.",
+      note: null,
+    });
+    const haiku = MODELS.find((m) => m.id === "claude-haiku-5-5")!;
+    const glm = MODELS.find((m) => m.id === "@cf/zai-org/glm-4.7-flash")!;
+    // It thinks before it writes: room on top of the answer's, never past its own cap.
+    expect(outputRoom(haiku, 700)).toBe(2700);
+    expect(outputRoom(haiku, 3000)).toBe(4000);
+    // Told not to think: the answer's room is all it needs.
+    expect(outputRoom(glm, 700)).toBe(700);
   });
 
   it("says nothing when the model has nothing, never asks twice, and leaves a form's answer to the form", async () => {
