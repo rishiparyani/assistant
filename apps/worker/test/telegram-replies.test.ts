@@ -8,7 +8,10 @@ import { call, json, signUp } from "./http.ts";
 import {
   fakeDeleteHold,
   fakeLastMessageId,
+  fakeNext,
+  fakeRewrites,
   fakeSent,
+  fakeToasts,
   fakeTyping,
   webhookSecret,
 } from "../src/core/telegram/client.ts";
@@ -47,7 +50,7 @@ async function link(me: Awaited<ReturnType<typeof signUp>>, chat: Chat) {
   const { code } = await json<{ code: string }>(
     await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
   );
-  // Anu's Telegram account sends the code: hers is the one "/persona" is taken from.
+  // Anu's Telegram account sends the code.
   await say(chat, 1, `/link ${code}`, {}, ANU);
   const { groups } = await json<{ groups: { id: string; title: string; replies: boolean }[] }>(
     await call("/api/telegram/groups", { cookie: me.cookie }),
@@ -279,7 +282,163 @@ describe("The bot answering when it is addressed", () => {
     ).not.toContain("Voice:");
   });
 
-  it("answers in the voice picked, and takes /persona only from the account that linked the group", async () => {
+  // Decision 2026-12-15 "/persona is suggested to the person who linked the group".
+  it("lists the voices as buttons on /persona, and answers no command as a question", async () => {
+    const { me, chat, group } = await ready("Test Reply Voice Menu");
+    await voice(me.cookie, group.id, "Test Cheerful", "Short and cheerful.");
+    await voice(me.cookie, group.id, "Test Formal", "Polite and exact.");
+    await turn(me.cookie, group.id, { persona: "Test Cheerful" });
+    let taps = 0;
+    const tapOn = (messageId: number, data: string, from: Who = ANU, id?: string, seq?: number, at = chat) =>
+      hook({
+        ...(seq ? { update_id: seq } : {}),
+        callback_query: {
+          id: id ?? `vtap-${++taps}`,
+          from,
+          message: { message_id: messageId, chat: at },
+          data,
+        },
+      });
+    const now = async () =>
+      (await json<Replies>(await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie })))
+        .persona;
+    const keys = (k?: { text: string }[][]) => k?.map((r) => r.map((b) => b.text));
+    const picks = () =>
+      runInDurableObject(
+        stubOf(chat),
+        (_o, state) =>
+          state.storage.sql
+            .exec<{ n: number }>(`select count(*) as n from _audit where action = 'telegram.persona_pick'`)
+            .one().n,
+      );
+    // "/persona" chosen from Telegram's list (so it names the bot), as a reply to the bot: the
+    // voices come as buttons, and the command is not also answered as a question.
+    const before = fakeSent.length;
+    await say(
+      chat,
+      30,
+      "/persona@fake_test_bot",
+      {
+        entities: [{ type: "bot_command", offset: 0, length: 22 }],
+        reply_to_message: { message_id: 5, from: BOT },
+      },
+      ANU,
+    );
+    await say(chat, 31, "/help@fake_test_bot", { reply_to_message: { message_id: 5, from: BOT } });
+    expect(fakeSent).toHaveLength(before + 2);
+    const menu = fakeSent[before]!;
+    const menuId = fakeLastMessageId() - 1;
+    expect(menu.text).toBe("Answering as Test Cheerful. Pick the voice I answer in:");
+    expect(keys(menu.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(false);
+    expect(fakeSent).toHaveLength(before + 2);
+    // Anyone in the group picks (here not the one who linked it); the tick moves. The same tap
+    // again changes nothing more.
+    const picked = await picks();
+    await tapOn(menuId, "v:1", BIJU);
+    expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Formal from now on.");
+    expect(fakeRewrites.at(-1)).toMatchObject({ messageId: menuId });
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    await tapOn(menuId, "v:1", BIJU);
+    expect(await picks()).toBe(picked + 1);
+    // A tap delivered again after another pick, or an older one arriving late, never undoes
+    // the newer pick.
+    const early = ++updateSeq;
+    await tapOn(menuId, "v:0", BIJU, "vtap-early", early);
+    expect(await now()).toBe("Test Cheerful");
+    await tapOn(menuId, "v:1");
+    await tapOn(menuId, "v:0", BIJU, "vtap-early", early);
+    expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Cheerful from now on.");
+    await tapOn(menuId, "v:0", ANU, "vtap-late", early);
+    expect(await now()).toBe("Test Formal");
+    // Two picks close together, the first one's redraw slow: the list ends on the newer pick.
+    let release = () => {};
+    fakeNext.editHold = new Promise<void>((done) => (release = done));
+    const slow = tapOn(menuId, "v:0");
+    for (let i = 0; i < 200 && fakeNext.editHold; i++) await new Promise((w) => setTimeout(w, 5));
+    expect(fakeNext.editHold).toBeNull();
+    const quick = tapOn(menuId, "v:1", BIJU);
+    await new Promise((w) => setTimeout(w, 50));
+    release();
+    await Promise.all([slow, quick]);
+    expect(await now()).toBe("Test Formal");
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    // Telegram not reached while the list is redrawn: the pick stands, and the alarm draws it.
+    fakeNext.editDown = 1;
+    const shownBefore = fakeRewrites.length;
+    await tapOn(menuId, "v:0");
+    expect(await now()).toBe("Test Cheerful");
+    expect(fakeRewrites).toHaveLength(shownBefore);
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    // The pick is kept but the drawing is never asked for (the Worker stopped in between):
+    // the alarm draws it.
+    await runDurableObjectAlarm(stubOf(chat));
+    const group0 = stubOf(chat) as unknown as {
+      voiceTap: (c: unknown, m: number, f: string, d: string, t: string, q: number) => Promise<unknown>;
+    };
+    const cut = { id: String(chat.id), title: chat.title, type: chat.type, forum: false };
+    await group0.voiceTap(cut, menuId, String(ANU.id), "v:1", "vtap-cut", ++updateSeq);
+    expect(await now()).toBe("Test Formal");
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    // One pick's drawing slow, and a newer pick whose drawing is never asked for: the slow one
+    // finishing doesn't settle the newer one's, so the alarm still draws it.
+    let letGo = () => {};
+    fakeNext.editHold = new Promise<void>((done) => (letGo = done));
+    const held = tapOn(menuId, "v:0");
+    for (let i = 0; i < 200 && fakeNext.editHold; i++) await new Promise((w) => setTimeout(w, 5));
+    await group0.voiceTap(cut, menuId, String(BIJU.id), "v:1", "vtap-cut-2", ++updateSeq);
+    letGo();
+    await held;
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    await tapOn(menuId, "v:1");
+    await naming(chat, 32, "fake_test_bot", "and now?");
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");
+    // A newer list makes the old one stale; a voice taken away meanwhile isn't picked.
+    await say(chat, 33, "/persona", {}, ANU);
+    const newer = fakeLastMessageId();
+    await tapOn(menuId, "v:p");
+    expect(fakeToasts.at(-1)!.text).toBe("This list is old. Send /persona for the voices now.");
+    await call(`/api/telegram/groups/${group.id}/personas/Test%20Cheerful`, {
+      method: "DELETE",
+      cookie: me.cookie,
+    });
+    await tapOn(newer, "v:0");
+    expect(fakeToasts.at(-1)!.text).toBe("That voice is gone. Send /persona for the voices now.");
+    await tapOn(newer, "v:p");
+    expect(fakeToasts.at(-1)!.text).toBe("Answering plainly from now on.");
+    expect(await now()).toBeNull();
+    // Telegram moves the group to a new chat: the list posted there still redraws when tapped.
+    const next = newChat("Test Reply Voice Menu");
+    await hook({ message: { message_id: 40, date: 1_800_000_040, chat, migrate_to_chat_id: next.id } });
+    await say(next, 1, "/persona", {}, ANU);
+    const moved = fakeLastMessageId();
+    expect(fakeSent.at(-1)!.chatId).toBe(String(next.id));
+    await tapOn(moved, "v:0", ANU, undefined, undefined, next);
+    expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Formal from now on.");
+    expect(fakeRewrites.at(-1)).toMatchObject({ chatId: String(next.id), messageId: moved });
+    // The group taken off the account and linked again: a late tap on the old list does nothing.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const again = await link(me, next);
+    await voice(me.cookie, again.id, "Test Calm", "Slow and calm.");
+    await turn(me.cookie, again.id, { persona: "Test Calm" });
+    const drawn = fakeRewrites.length;
+    await tapOn(moved, "v:p", ANU, undefined, undefined, next);
+    expect(fakeToasts.at(-1)!.text).toBe("This list is old. Send /persona for the voices now.");
+    expect(fakeRewrites).toHaveLength(drawn);
+    expect(
+      (await json<Replies>(await call(`/api/telegram/groups/${again.id}/replies`, { cookie: me.cookie })))
+        .persona,
+    ).toBe("Test Calm");
+  });
+
+  it("answers in the voice picked, and takes /persona from anyone in the group", async () => {
     const { me, chat, group } = await ready("Test Reply Voice");
     expect((await voice(me.cookie, group.id, "Test Cheerful", "Short and cheerful.")).status).toBe(200);
     expect((await voice(me.cookie, group.id, "Test Formal", "Polite and exact.")).status).toBe(200);
@@ -293,14 +452,13 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.at(-1)!.text).toBe(
       "Test Cheerful: Test answer (Short and cheerful.) to: Test Biju: @fake_test_bot hello?",
     );
-    // Someone else in the group can't switch it, and isn't answered.
+    // Anyone in the group can switch it, not only the one who linked it (the owner,
+    // 2026-12-15: "Let everyone switch"); a name that isn't there lists the ones that are.
     const before = fakeSent.length;
-    await say(chat, 21, "/persona Test Formal");
-    expect(fakeSent).toHaveLength(before);
-    // The one who linked it can; a name that isn't there lists the ones that are.
-    await say(chat, 22, "/persona test formal", {}, ANU);
+    await say(chat, 21, "/persona test formal");
     expect(fakeSent.at(-1)!.text).toBe("Answering as Test Formal from now on.");
-    // Switching it in the group is kept like switching it from the app: who, and no names or words.
+    // Switching it in the group is kept like switching it from the app, under the account
+    // answering is turned on by (never who in the group sent it), and no names or words.
     const picks = await runInDurableObject(stubOf(chat), (_o, state) =>
       state.storage.sql
         .exec<{
@@ -310,7 +468,7 @@ describe("The bot answering when it is addressed", () => {
         .toArray(),
     );
     expect(picks).toEqual([{ actor_user_id: me.id, after_json: '{"voice":true}' }]);
-    await say(chat, 22, "/persona test formal", {}, ANU);
+    await say(chat, 21, "/persona test formal");
     expect(fakeSent).toHaveLength(before + 1);
     await say(chat, 23, "/persona grumpy", {}, ANU);
     expect(fakeSent.at(-1)!.text).toBe(
@@ -318,6 +476,7 @@ describe("The bot answering when it is addressed", () => {
     );
     await say(chat, 24, "/persona", {}, ANU);
     expect(fakeSent.at(-1)!.text).toContain("Answering as Test Formal.");
+    expect(fakeSent.at(-1)!.keyboard).toBeDefined();
     await naming(chat, 25, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");
@@ -332,8 +491,8 @@ describe("The bot answering when it is addressed", () => {
     await naming(chat, 27, "fake_test_bot", "plain?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toBe("Test answer to: Test Biju: @fake_test_bot plain?");
-    // So is which Telegram account may switch it: noted once when the code was sent, again
-    // only when another account sends a fresh code, and never which account.
+    // So is which Telegram account sent the link code: noted once when the code was sent,
+    // again only when another account sends a fresh code, and never which account.
     const linkers = () =>
       runInDurableObject(stubOf(chat), (_o, state) =>
         state.storage.sql

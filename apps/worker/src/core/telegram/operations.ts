@@ -500,7 +500,7 @@ export const telegramOperations = [
     id: "core.telegram_persona_set",
     tool: "telegram_persona_set",
     description:
-      "Add a voice the bot can answer in for a linked Telegram group, or replace the one with the same name: a name and a few lines on how it sounds (`style`), and optionally an `emoji` and other names it goes by (`also`). Each answer starts with the emoji and the name, put there by the app. A voice changes how answers sound, never what is true. Choose it with telegram_replies_set; in the group, the person who linked it can also send /persona and any of its names.",
+      "Add a voice the bot can answer in for a linked Telegram group, or replace the one with the same name: a name and a few lines on how it sounds (`style`), and optionally an `emoji` and other names it goes by (`also`). Each answer starts with the emoji and the name, put there by the app. A voice changes how answers sound, never what is true. Choose it with telegram_replies_set; in the group, anyone can also send /persona and any of its names, or /persona alone to pick from the voices as buttons.",
     kind: "write",
     http: { method: "PUT", path: "/telegram/groups/:group_id/personas/:name" },
     input: GroupRef.extend({

@@ -1194,16 +1194,19 @@ describe("Guided forms in a Telegram group", () => {
     const shownOf = async (r: Response) => (await json<{ commands_shown: boolean }>(r)).commands_shown;
     const APP = { command: "app", description: "Open this group's pages" };
     const HELP = { command: "help", description: "What you can send here" };
+    // "/persona" is for anyone in the group (the owner, 2026-12-15: "Let everyone switch").
+    const PERSONA = { command: "persona", description: "Pick the voice the bot answers in" };
     // From the link on, "/help" is suggested, and answers anyone in the group.
-    expect(fakeCommands.get(String(chat.id))).toEqual([APP, HELP]);
+    expect(fakeCommands.get(String(chat.id))).toEqual([APP, PERSONA, HELP]);
     await say(chat, 5, BIJU, "/help");
     expect(fakeSent.at(-1)!.text).toBe(
-      "You can send these here:\n/app: open this group's pages\n/help: this list",
+      "Here is what you can send here:\n\n/app: open this group's pages (the lists, plans and notes put up for it).\n/persona: pick the voice I answer in.\n/help: this list.",
     );
     expect(await shownOf(await setForm(me.cookie, group.id))).toBe(true);
     expect(fakeCommands.get(String(chat.id))).toEqual([
       { command: "dinner", description: "Dinner plan" },
       APP,
+      PERSONA,
       HELP,
     ]);
     // Asked again at once, it stays quiet; later it lists the form by its title; the same
@@ -1215,7 +1218,7 @@ describe("Guided forms in a Telegram group", () => {
     await say(chat, 60, ANU, "/help");
     expect(fakeSent).toHaveLength(quiet + 1);
     expect(fakeSent.at(-1)!.text).toBe(
-      "You can send these here:\n/dinner: Dinner plan\n/app: open this group's pages\n/help: this list",
+      "Here is what you can send here:\n\n/dinner: Dinner plan. I ask a few questions with buttons, then post it.\n/app: open this group's pages (the lists, plans and notes put up for it).\n/persona: pick the voice I answer in.\n/help: this list.",
     );
     // A form can't take the name.
     expect((await setForm(me.cookie, group.id, DINNER, "help")).status).toBe(400);
@@ -1230,7 +1233,7 @@ describe("Guided forms in a Telegram group", () => {
     });
     expect(missed.status).toBe(200);
     expect(await shownOf(missed)).toBe(false);
-    expect(fakeCommands.get(String(chat.id))).toHaveLength(3);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(4);
     fakeCommandsDown.on = false;
     // The same request again makes no second form, and puts the list right.
     const again = await call(`/api/telegram/groups/${group.id}/forms/walk`, {
@@ -1244,6 +1247,7 @@ describe("Guided forms in a Telegram group", () => {
       { command: "dinner", description: "Dinner plan" },
       { command: "walk", description: "Evening walk" },
       APP,
+      PERSONA,
       HELP,
     ]);
     // Two changes at once end on the list as it is, whichever reached Telegram last.
@@ -1261,12 +1265,13 @@ describe("Guided forms in a Telegram group", () => {
       { command: "dinner", description: "Dinner plan" },
       { command: "lunch", description: "Lunch plan" },
       APP,
+      PERSONA,
       HELP,
     ]);
     // Someone who didn't link the group changes nothing.
     const other = await signUp("Test Form Hints Stranger");
     expect((await setForm(other.cookie, group.id, DINNER, "sneak")).status).toBe(404);
-    expect(fakeCommands.get(String(chat.id))).toHaveLength(4);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(5);
     // The group taken off the account: its forms go, and so do the suggestions.
     expect(
       (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
