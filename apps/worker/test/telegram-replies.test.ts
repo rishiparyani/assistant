@@ -389,6 +389,21 @@ describe("The bot answering when it is addressed", () => {
     await tapOn(moved, "v:0", ANU, undefined, undefined, next);
     expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Formal from now on.");
     expect(fakeRewrites.at(-1)).toMatchObject({ chatId: String(next.id), messageId: moved });
+    // The group taken off the account and linked again: a late tap on the old list does nothing.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const again = await link(me, next);
+    await voice(me.cookie, again.id, "Test Calm", "Slow and calm.");
+    await turn(me.cookie, again.id, { persona: "Test Calm" });
+    const drawn = fakeRewrites.length;
+    await tapOn(moved, "v:p", ANU, undefined, undefined, next);
+    expect(fakeToasts.at(-1)!.text).toBe("This list is old. Send /persona for the voices now.");
+    expect(fakeRewrites).toHaveLength(drawn);
+    expect(
+      (await json<Replies>(await call(`/api/telegram/groups/${again.id}/replies`, { cookie: me.cookie })))
+        .persona,
+    ).toBe("Test Calm");
   });
 
   it("answers in the voice picked, and takes /persona from anyone in the group", async () => {

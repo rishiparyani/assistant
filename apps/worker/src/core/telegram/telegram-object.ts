@@ -1277,8 +1277,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ])
       this.sql.exec(`delete from ${table}`);
     // The marks of what was erased go with the numbers they were about (a group that moved
-    // counts its messages from one again).
-    this.sql.exec(`delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics')`);
+    // counts its messages from one again), and so does the voices list "/persona" posted: its
+    // buttons do nothing from here on.
+    this.sql.exec(
+      `delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics', 'voices_menu', 'voice_taps')`,
+    );
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
       `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
