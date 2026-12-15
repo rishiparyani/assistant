@@ -197,24 +197,46 @@ describe("The bot answering when it is addressed", () => {
         ">>>",
       ].join("\n"),
     );
-    // Long pages take only the room that is left: what is kept and what was said are still there.
+    // Long pages take only the room that is left: whole pages first, the one that does not fit
+    // cut and marked, the rest named; what is kept and what was said are still there.
+    const rota = (n: number) => ({
+      id: `P${n}`,
+      title: `Test rota ${n}`,
+      sections: [{ items: Array.from({ length: 50 }, () => "x".repeat(200)) }],
+    });
     const long = replyMessages({
       group: "Test group",
       today: "Monday",
       persona: null,
       kept: [{ text: "Test the gate code is on the notice board", from: "Test Anu", on: "2030-01-01" }],
       answered: [],
-      pages: [
-        { title: "Test rota", sections: [{ items: Array.from({ length: 50 }, () => "x".repeat(200)) }] },
+      pages: [rota(1), rota(2), rota(3), rota(4), rota(5)],
+      entries: [
+        { title: "Test dinner plan", by: "Test Anu", answers: [{ label: "Day", value: "Test Friday" }] },
       ],
-      entries: [],
-      recent: [{ from: "Test Biju", text: "Test see you at six" }],
+      recent: [
+        { id: "M1", from: "Test Biju", text: "Test see you at six" },
+        { id: "M2", from: "Test Biju", text: `Test long ${"z".repeat(400)}` },
+        ...Array.from({ length: 23 }, (_, n) => ({
+          id: `N${n}`,
+          from: "Test Anu",
+          text: `Test said ${n} ${"w".repeat(300)}`,
+        })),
+      ],
       asked: [{ from: "Test Anu", text: "Where is the gate code?" }],
     })[1]!.content as string;
     expect(long).toContain("Test the gate code is on the notice board");
-    expect(long).toContain("Test see you at six");
-    expect(long).toContain("Page: Test rota");
-    expect(long.length).toBeLessThan(9300);
+    // Every one of the last things said is there, each cut short and saying so.
+    expect(long).toContain("Test Biju: Test see you at six\n");
+    expect(long).toContain(`Test Biju: Test long ${"z".repeat(290)} [cut: 110 more characters, message M2]`);
+    expect(long).toContain("Test said 0 ");
+    expect(long).toContain("Test said 22 ");
+    expect(long).toContain("Page: Test rota 1");
+    expect(long).toMatch(/\[cut: the rest of this page is not here, page P\d\]/);
+    expect(long).toContain("Left out for room: ");
+    expect(long).toContain("Test rota 5 (page P5)");
+    expect(long).toContain("Test dinner plan (from Test Anu): Day: Test Friday");
+    expect(long.length).toBeLessThan(30_500);
     // More kept than fits: the newest are the ones handed over, in the order they were kept.
     const many = replyMessages({
       group: "Test group",
@@ -566,7 +588,10 @@ describe("The bot answering when it is addressed", () => {
         },
       ],
       pages: [
-        { title: "Test long page", sections: [{ items: Array.from({ length: 400 }, () => "x".repeat(60)) }] },
+        {
+          title: "Test long page",
+          sections: [{ items: Array.from({ length: 1200 }, () => "x".repeat(60)) }],
+        },
       ],
       entries: [],
       recent: [],
@@ -577,7 +602,7 @@ describe("The bot answering when it is addressed", () => {
       "Answered here (buttons and polls, as they stand now):\n- Test coming on Saturday?\n    Coming: Test Anu\n    Not coming: nobody yet\n    Not answered yet: Test Biju",
     );
     expect(notes.indexOf("Answered here")).toBeLessThan(notes.indexOf("Pages put up"));
-    expect(notes.length).toBeLessThan(9500);
+    expect(notes.length).toBeLessThan(30_500);
   });
 
   it("shows typing… from the moment it is addressed, in the topic, and again while the answer is written", async () => {

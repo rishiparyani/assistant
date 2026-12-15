@@ -4049,10 +4049,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!asked.length) return null;
     const recent = this.sql
       .exec<{
+        id: string;
         from_name: string;
         text: string;
       }>(
-        `select from_name, text from messages where topic is ? and tg_id < ? and text <> ''
+        `select id, from_name, text from messages where topic is ? and tg_id < ? and text <> ''
          order by tg_id desc limit 25`,
         p.topic,
         p.tgIds[0]!,
@@ -4095,6 +4096,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           waiting: a.waiting,
         })),
       pages: pages.map((r) => ({
+        id: r.id,
         title: r.title,
         sections: plainSections(JSON.parse(r.body) as PageBody, this.pageMarks(r.id)),
       })),
@@ -4107,7 +4109,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           answers: spec.steps.map((s, i) => ({ label: s.label, value: answers[i] ?? null })),
         };
       }),
-      recent: recent.map((m) => ({ from: m.from_name, text: m.text })),
+      recent: recent.map((m) => ({ id: m.id, from: m.from_name, text: m.text })),
       asked,
     };
   }
