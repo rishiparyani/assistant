@@ -4038,10 +4038,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
     data: string,
     tapId: string,
     seq: number,
-  ): Promise<{ toast: string; redraw: { text: string; keyboard: Keyboard } | null }> {
+  ): Promise<{ toast: string; redraw: boolean }> {
     const home = this.home();
     if (home) return home.stub.voiceTap(chat, messageId, fromId, data, tapId, seq);
-    if (getMeta(this.sql, "chat_id") !== chat.id) return { toast: "", redraw: null };
+    if (getMeta(this.sql, "chat_id") !== chat.id) return { toast: "", redraw: false };
     const done = this.ctx.storage.transactionSync(() => {
       const taps = JSON.parse(getMeta(this.sql, "voice_taps") ?? "[]") as { id: string; toast: string }[];
       const again = taps.find((t) => t.id === tapId);
@@ -4060,12 +4060,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       return picked;
     });
-    if (!done.redraw) return { toast: done.toast, redraw: null };
-    const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as { names: string[] } | null;
-    return {
-      toast: done.toast,
-      redraw: { text: this.voicesText(), keyboard: this.voicesKeyboard(shown?.names ?? []) },
-    };
+    return done;
   }
 
   /** What a tap on the voices list picks (in `voiceTap`'s transaction). */
@@ -4098,13 +4093,33 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return { toast: `Answering as ${hit.name} from now on.`, redraw: true };
   }
 
-  /** Draws the voices list again after a pick (the tick moves). Not shown is not a failure. */
-  async redrawVoices(messageId: number, view: { text: string; keyboard: Keyboard }): Promise<void> {
+  private voicesDrawing: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Draws the voices list again after a pick (the tick moves). One drawing at a time, each
+   * reading the voice in use when its turn comes, so a slow one never lands an older tick
+   * over a newer pick. Not shown is not a failure.
+   */
+  async redrawVoices(messageId: number): Promise<void> {
     const home = this.home();
-    if (home) return home.stub.redrawVoices(messageId, view);
-    const chatId = getMeta(this.sql, "chat_id");
-    if (!chatId) return;
-    await editMessage(this.env, chatId, messageId, view.text, view.keyboard).catch(() => false);
+    if (home) return home.stub.redrawVoices(messageId);
+    const run = this.voicesDrawing.then(async () => {
+      const chatId = getMeta(this.sql, "chat_id");
+      const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as {
+        tg: number;
+        names: string[];
+      } | null;
+      if (!chatId || shown?.tg !== messageId) return;
+      await editMessage(
+        this.env,
+        chatId,
+        messageId,
+        this.voicesText(),
+        this.voicesKeyboard(shown.names),
+      ).catch(() => false);
+    });
+    this.voicesDrawing = run.catch(() => undefined);
+    await run;
   }
 
   /**

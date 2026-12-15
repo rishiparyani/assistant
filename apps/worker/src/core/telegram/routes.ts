@@ -281,7 +281,7 @@ async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, se
       seq,
     );
     await answerTap(env, tap.id, picked.toast);
-    if (picked.redraw) await group.redrawVoices(m.message_id, picked.redraw);
+    if (picked.redraw) await group.redrawVoices(m.message_id);
     return;
   }
   const done = await group.tap(

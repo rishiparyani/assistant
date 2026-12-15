@@ -8,6 +8,7 @@ import { call, json, signUp } from "./http.ts";
 import {
   fakeDeleteHold,
   fakeLastMessageId,
+  fakeNext,
   fakeRewrites,
   fakeSent,
   fakeToasts,
@@ -350,6 +351,18 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Cheerful from now on.");
     await tapOn(menuId, "v:0", ANU, "vtap-late", early);
     expect(await now()).toBe("Test Formal");
+    // Two picks close together, the first one's redraw slow: the list ends on the newer pick.
+    let release = () => {};
+    fakeNext.editHold = new Promise<void>((done) => (release = done));
+    const slow = tapOn(menuId, "v:0");
+    for (let i = 0; i < 200 && fakeNext.editHold; i++) await new Promise((w) => setTimeout(w, 5));
+    expect(fakeNext.editHold).toBeNull();
+    const quick = tapOn(menuId, "v:1", BIJU);
+    await new Promise((w) => setTimeout(w, 50));
+    release();
+    await Promise.all([slow, quick]);
+    expect(await now()).toBe("Test Formal");
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
     await naming(chat, 32, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");
