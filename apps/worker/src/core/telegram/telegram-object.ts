@@ -51,6 +51,7 @@ import {
   hourPicked,
   todayIn,
   createdText,
+  createdQuestion,
   createdTopic,
   drawRun,
   optionsOf,
@@ -410,6 +411,11 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index gone_messages_at_idx on gone_messages (at);
   `,
+  // A form that posts a poll makes two messages: its words, then the poll. The first is noted
+  // so that Create tapped again after the poll failed doesn't post the words twice.
+  `
+  alter table form_runs add column made_text_tg_id integer;
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -510,6 +516,7 @@ type RunRow = {
   note: string;
   made_topic: number | null;
   made_tg_id: number | null;
+  made_text_tg_id: number | null;
   draw: number;
   rev: number;
   visit: number;
@@ -1155,7 +1162,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
       `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
-         stage = '', draw = 0, awaiting = 0, tg_id = null, made_tg_id = null, made_topic = null, into_topic = null,
+         stage = '', draw = 0, awaiting = 0, tg_id = null, made_tg_id = null, made_text_tg_id = null, made_topic = null, into_topic = null,
          start_tg_id = null`,
     );
   }
@@ -4003,7 +4010,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       fromName: r.from_name,
       step: r.step,
       visit: r.visit,
-      locked: r.made_topic !== null,
+      locked: r.made_topic !== null || r.made_text_tg_id !== null,
       menu: r.menu === 1,
       cal: r.cal,
       awaiting: r.awaiting === 1,
@@ -4490,29 +4497,120 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const body = createdText(run);
     const named = run.spec.create.mention ? this.mentionLine(body.length + 2) : { text: "", mentions: [] };
     const text = named.text ? `${body}\n\n${named.text}` : body;
-    const buttons: ButtonInput[] = run.spec.create.buttons.map((b) => ({ text: b }));
+    // The choices under the post: buttons, or one of Telegram's own polls after it (never
+    // anonymous, so who chose what can be read back like the buttons' taps).
+    const asPoll = run.spec.create.poll === true && run.spec.create.buttons.length >= 2;
+    const buttons: ButtonInput[] = asPoll ? [] : run.spec.create.buttons.map((b) => ({ text: b }));
     const where = topic ?? r0.topic;
-    this.sql.exec(`update form_runs set stage = 'post' where id = ?`, id);
+    const owner = () =>
+      this.sql
+        .exec<{ by_user_id: string }>(`select by_user_id from forms where id = ?`, r0.form_id)
+        .toArray()[0]?.by_user_id ?? "";
     let sent: { messageId: number; at: string };
-    try {
-      sent = await sendMessage(
-        this.env,
-        chatId,
-        text,
-        null,
-        where,
-        buttons.length ? keyboardOf(buttons, new Map()) : null,
-        named.mentions,
-      );
-    } catch (err) {
-      return refused(
-        err,
-        r0.made_topic === null && r0.into_topic !== null
-          ? "Telegram didn't take it in the topic picked. Tap Create again, or Change to pick another."
-          : topic !== null
-            ? "The topic is made, but Telegram didn't take the post. Tap Create again."
-            : "Telegram didn't take it. Tap Create again.",
-      );
+    if (asPoll && r0.made_text_tg_id !== null) {
+      // The words were posted by an earlier Create whose poll Telegram didn't take.
+      sent = { messageId: r0.made_text_tg_id, at: nowIso() };
+    } else {
+      this.sql.exec(`update form_runs set stage = 'post' where id = ?`, id);
+      try {
+        sent = await sendMessage(
+          this.env,
+          chatId,
+          text,
+          null,
+          where,
+          buttons.length ? keyboardOf(buttons, new Map()) : null,
+          named.mentions,
+        );
+      } catch (err) {
+        return refused(
+          err,
+          r0.made_topic === null && r0.into_topic !== null
+            ? "Telegram didn't take it in the topic picked. Tap Create again, or Change to pick another."
+            : topic !== null
+              ? "The topic is made, but Telegram didn't take the post. Tap Create again."
+              : "Telegram didn't take it. Tap Create again.",
+        );
+      }
+    }
+    if (asPoll) {
+      if (!stillHere()) return;
+      const posted = sent;
+      if (r0.made_text_tg_id === null)
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec(
+            `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic)
+             values (?, ?, ?, null, 'Bot', 'text', ?, null, ?, ?)
+             on conflict (tg_id) do nothing`,
+            ulid(),
+            posted.messageId,
+            posted.at,
+            text,
+            owner(),
+            where,
+          );
+          this.prune();
+          this.sql.exec(
+            `update form_runs set stage = '', made_text_tg_id = ? where id = ?`,
+            posted.messageId,
+            id,
+          );
+        });
+      const poll = { question: createdQuestion(run), options: run.spec.create.buttons, multiple: false };
+      // Set before the poll is posted: should this stop right after it is kept, the alarm
+      // still makes it findable by its votes.
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 20_000);
+      this.sql.exec(`update form_runs set stage = 'poll' where id = ?`, id);
+      let made: { messageId: number; at: string; pollId: string };
+      try {
+        made = await sendPoll(this.env, chatId, poll, where);
+      } catch (err) {
+        return refused(
+          err,
+          "The post is made, but Telegram didn't take the poll under it. Tap Create again.",
+        );
+      }
+      if (!stillHere()) return;
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(
+          `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic)
+           values (?, ?, ?, null, 'Bot', 'poll', ?, ?, ?)
+           on conflict (tg_id) do nothing`,
+          ulid(),
+          made.messageId,
+          made.at,
+          poll.question,
+          owner(),
+          where,
+        );
+        this.sql.exec(
+          `insert into polls (tg_id, poll_id, options, multiple, pointed) values (?, ?, ?, 0, 0)
+           on conflict (tg_id) do nothing`,
+          made.messageId,
+          made.pollId,
+          JSON.stringify(poll.options),
+        );
+        this.prune();
+        this.moveRun(id, { state: "done", stage: "", made_tg_id: made.messageId });
+        audit(
+          this.sql,
+          { userId: null, source: "system" },
+          {
+            action: "telegram.form_entry",
+            entityType: "telegram_form",
+            entityId: r0.form_id,
+            // Never the answers: only that the form was filled in, and what it made.
+            after: {
+              run: id,
+              topic: topic !== null && r0.made_topic === null && r0.into_topic === null,
+              tg_id: made.messageId,
+              poll: true,
+            },
+          },
+        );
+      });
+      await this.pointPolls();
+      return;
     }
     if (!stillHere()) return;
     this.ctx.storage.transactionSync(() => {

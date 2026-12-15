@@ -185,6 +185,15 @@ const FormInput = GroupRef.extend({
   text: z.string().trim().max(1000).nullish(),
   buttons: z.array(Short).max(6).default([]),
   mention: z.boolean().default(false),
+  poll: z.boolean().default(false),
+  poll_question: z.string().trim().max(300).nullish(),
+}).superRefine((f, ctx) => {
+  if (f.poll && new Set(f.buttons).size < 2)
+    ctx.addIssue({
+      code: "custom",
+      path: ["buttons"],
+      message: "A poll needs at least two different choices in `buttons`",
+    });
 });
 
 const cleanSections = (sections: z.infer<typeof Sections>) =>
@@ -353,7 +362,7 @@ export const telegramOperations = [
     id: "core.telegram_form_set",
     tool: "telegram_form_set",
     description:
-      'Set up a guided form in a linked Telegram group (or replace the one with the same command): people in the group send /command and the bot asks them the steps one at a time, in one message, with buttons. A step is `choice` (up to 8 buttons; `other` also lets them type), `date` (the coming days as buttons, only the given `weekdays` 0 Sunday to 6 Saturday when set, and always a calendar to pick any day in the next two years; `other` also lets them type), `text` (they type a line), `duration` (how long: the hours as buttons, 0 up to `hours`, 8 unless set and 12 at most, then the minutes 0, 15, 30 or 45; the answer reads like "5 hrs 30 min"; `other` also lets them type), `time` (a time of day: the hour as buttons, then the minutes and AM or PM; the answer reads like "7:30 PM"; `other` also lets them type) or `topic` (the open topics this group\'s forms made, newest first, as buttons, and None; when one is picked the post goes in that topic and no new one is made; `of: {step, is}` offers only the topics made by a run, of this form or another, with one of those answers to the step with that label; one per form). A step with `when: {step, is}` is asked only when the answer to that earlier step (its label) is one of `is`, so one form can ask different things for different kinds; a step that is not asked has no answer and {Label} of it is empty. They see a summary with Create and Change. On Create the bot posts the answers: `text` is what it posts and `topic` the name of a new topic to post it in (both can hold {Label} for a step\'s answer; leave `topic` out for no new topic, which needs topics turned on and the bot as an admin who may manage them), `buttons` are choices under that post for everyone to tap, and `mention` names the people who have written in the group so they are told. Anyone in the group can run it, so use only what the person asked for, and nothing private in the choices. Telegram then suggests the group\'s commands when someone there types "/" (the form\'s title beside each); `commands_shown` is false when Telegram could not be told, and the same call again puts it right. What people fill in is read with telegram_form_entries.',
+      "Set up a guided form in a linked Telegram group (or replace the one with the same command): people in the group send /command and the bot asks them the steps one at a time, in one message, with buttons. A step is `choice` (up to 8 buttons; `other` also lets them type), `date` (the coming days as buttons, only the given `weekdays` 0 Sunday to 6 Saturday when set, and always a calendar to pick any day in the next two years; `other` also lets them type), `text` (they type a line), `duration` (how long: the hours as buttons, 0 up to `hours`, 8 unless set and 12 at most, then the minutes 0, 15, 30 or 45; the answer reads like \"5 hrs 30 min\"; `other` also lets them type), `time` (a time of day: the hour as buttons, then the minutes and AM or PM; the answer reads like \"7:30 PM\"; `other` also lets them type) or `topic` (the open topics this group's forms made, newest first, as buttons, and None; when one is picked the post goes in that topic and no new one is made; `of: {step, is}` offers only the topics made by a run, of this form or another, with one of those answers to the step with that label; one per form). A step with `when: {step, is}` is asked only when the answer to that earlier step (its label) is one of `is`, so one form can ask different things for different kinds; a step that is not asked has no answer and {Label} of it is empty. They see a summary with Create and Change. On Create the bot posts the answers: `text` is what it posts and `topic` the name of a new topic to post it in (both can hold {Label} for a step's answer; leave `topic` out for no new topic, which needs topics turned on and the bot as an admin who may manage them), `buttons` are choices under that post for everyone to tap (with `poll: true` they are instead one of Telegram's own polls posted right after it, never anonymous: everyone sees the counts and who chose what, and can change their choice; it needs two or more `buttons`, asks `poll_question`, which can hold {Label}, or the title when that is left out, and its votes are read with telegram_read on the entry's message), and `mention` names the people who have written in the group so they are told. Anyone in the group can run it, so use only what the person asked for, and nothing private in the choices. Telegram then suggests the group's commands when someone there types \"/\" (the form's title beside each); `commands_shown` is false when Telegram could not be told, and the same call again puts it right. What people fill in is read with telegram_form_entries.",
     kind: "write",
     http: { method: "PUT", path: "/telegram/groups/:group_id/forms/:command" },
     input: FormInput,
@@ -375,7 +384,13 @@ export const telegramOperations = [
             ...(s.when ? { when: s.when } : {}),
             ...(s.kind === "topic" && s.of ? { of: s.of } : {}),
           })),
-          create: { topic: i.topic || null, text: i.text || null, buttons: i.buttons, mention: i.mention },
+          create: {
+            topic: i.topic || null,
+            text: i.text || null,
+            buttons: i.buttons,
+            mention: i.mention,
+            ...(i.poll ? { poll: true, question: i.poll_question || null } : {}),
+          },
         },
       }),
   }),

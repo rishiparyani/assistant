@@ -9,6 +9,7 @@ import {
   fakeCommands,
   fakeCommandsDown,
   fakeLastMessageId,
+  fakePollDown,
   fakeNext,
   fakeRewrites,
   fakeSent,
@@ -839,6 +840,61 @@ describe("Guided forms in a Telegram group", () => {
         .one(),
     );
     expect(rows.n).toBe(0);
+  });
+
+  // Decision 2026-12-15 "A form's choices as a poll".
+  it("posts the form's choices as a poll under its words, once, and reads the votes back", async () => {
+    const POLL = { ...DINNER, topic: null, poll: true, poll_question: "{Meal} on {Day}: are you in?" };
+    // A poll needs two different choices.
+    const lone = await signUp("Test Form Poll Lone");
+    const loneGroup = await link(lone, newChat("Test Form Poll Lone"));
+    expect((await setForm(lone.cookie, loneGroup.id, { ...POLL, buttons: ["I'm in"] })).status).toBe(400);
+    const { me, chat, group, msg } = await toSummary("Test Form Poll", POLL);
+    const day = shown(msg).text.match(/Day: ([^\n]+)/)?.[1] ?? "";
+    // Telegram takes the words but not the poll: the person is told, and can't change answers
+    // whose words are already posted.
+    const before = fakeSent.length;
+    fakePollDown.on = true;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeSent).toHaveLength(before + 1);
+    expect(fakeSent.at(-1)!.text).toContain("From Test Anu");
+    expect(fakeSent.at(-1)!.keyboard ?? []).toEqual([]);
+    expect(shown(msg).text).toContain("didn't take the poll");
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((k) => k.text),
+    ).not.toContain("Change");
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({
+      status: "in_progress",
+      message_id: null,
+    });
+    // Create again posts only the poll: never the words twice. Tapped twice at once, one poll.
+    const create = button(shown(msg).keyboard, "Create");
+    await Promise.all([tap(chat, msg, ANU, create), tap(chat, msg, ANU, create)]);
+    expect(fakeSent).toHaveLength(before + 2);
+    expect(fakeSent.at(-1)).toMatchObject({
+      text: `Dinner on ${day}: are you in?`,
+      poll: { options: ["I'm in", "Can't make it"], multiple: false },
+    });
+    const [entry] = await entriesOf(me.cookie, group.id);
+    expect(entry).toMatchObject({ status: "created" });
+    // The entry points at the poll, and the votes are read there; a changed vote stands.
+    const pollId = `fake-poll-${fakeLastMessageId()}`;
+    const vote = (who: Who, option_ids: number[]) =>
+      hook({ poll_answer: { poll_id: pollId, user: who, option_ids } });
+    await vote(ANU, [0]);
+    await vote(BIJU, [0]);
+    await vote(BIJU, [1]);
+    const { messages } = await json<{
+      messages: { id: string; kind: string; poll?: { options: { text: string; people: string[] }[] } }[];
+    }>(await call(`/api/telegram/groups/${group.id}/messages`, { cookie: me.cookie }));
+    const poll = messages.find((m) => m.id === entry!.message_id)!;
+    expect(poll.kind).toBe("poll");
+    expect(poll.poll?.options).toEqual([
+      { text: "I'm in", people: ["Test Anu"] },
+      { text: "Can't make it", people: ["Test Biju"] },
+    ]);
   });
 
   // Decision 2026-12-15 "The group's commands are suggested".

@@ -191,6 +191,9 @@ export async function sendMessage(
  * Posts a poll (Telegram's own: people vote in the group). Never anonymous, so the votes can
  * be read back. Returns Telegram's ids for the message and for the poll.
  */
+/** TESTS ONLY: the stand-in says no to the next poll (and to nothing else). */
+export const fakePollDown = { on: false };
+
 export async function sendPoll(
   env: TelegramClientEnv,
   chatId: string,
@@ -198,6 +201,10 @@ export async function sendPoll(
   topic: number | null = null,
 ): Promise<{ messageId: number; at: string; pollId: string }> {
   if (isFake(env)) {
+    if (fakePollDown.on) {
+      fakePollDown.on = false;
+      throw new TelegramError(400, "refused");
+    }
     const messageId = ++fakeMessageId;
     return fakeCall(
       () =>

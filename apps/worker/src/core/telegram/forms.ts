@@ -48,6 +48,10 @@ export interface FormSpec {
     buttons: string[];
     /** Name the people who have written in the group, so they are told. */
     mention: boolean;
+    /** The choices are one of Telegram's own polls under the post, not buttons. */
+    poll?: boolean;
+    /** What the poll asks ({Label} filled in); none: the form's title. */
+    question?: string | null;
   };
 }
 
@@ -357,6 +361,12 @@ export function createdText(run: FormRun): string {
   const body = own || [spec.title, ...answered(spec, answers)].join("\n");
   // Room is left for the names under it (a message holds 4096 characters).
   return `${body}\n\nFrom ${run.fromName}`.slice(0, 3000);
+}
+
+/** What the poll under the post asks (Telegram takes 300 characters). */
+export function createdQuestion(run: FormRun): string {
+  const own = run.spec.create.question ? fill(run.spec.create.question, run.spec, run.answers) : "";
+  return (own || run.spec.title).slice(0, 300);
 }
 
 /** The name of the topic made for it. */
