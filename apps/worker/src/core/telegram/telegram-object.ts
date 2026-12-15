@@ -3325,8 +3325,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const at = this.atStep(spec, 0);
     this.sql.exec(
       `insert into form_runs (id, form_id, command, spec, from_id, from_name, start_tg_id, topic, step,
-         awaiting, options, answers, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+         awaiting, options, option_topics, answers, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
       id,
       form.id,
       form.command,
@@ -3337,6 +3337,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       m.topic ?? null,
       at.awaiting!,
       at.options!,
+      at.option_topics!,
       JSON.stringify(spec.steps.map(() => null)),
       now,
       now,

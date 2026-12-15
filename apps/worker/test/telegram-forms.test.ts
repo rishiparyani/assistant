@@ -874,6 +874,25 @@ describe("Guided forms in a Telegram group", () => {
     // It reads back in the trip's topic: the same one as the trip's own entry.
     expect(entries[0]!.topic_id).toBeTruthy();
     expect(entries[0]!.topic_id).toBe(entries[3]!.topic_id);
+
+    // A form may open with the topic step: its buttons stand for the topics from the first showing.
+    const first = {
+      title: "Add to a trip",
+      steps: [
+        { label: "Where", kind: "topic", of: { step: "Kind", is: ["Trip"] } },
+        { label: "What", kind: "text" },
+      ],
+    };
+    expect((await setForm(me.cookie, group.id, first, "add")).status).toBe(200);
+    await say(chat, 15, ANU, "/add");
+    msg = fakeLastMessageId();
+    expect(texts(msg)).toEqual([night.name, day.name, "None", "Stop"]);
+    await pick(chat, msg, night.name);
+    await say(chat, msg + 101, ANU, "Bring the test kettle");
+    await pick(chat, msg, "Create");
+    expect(fakeTopics).toHaveLength(topics);
+    expect(fakeSent.at(-1)).toMatchObject({ topic: night.topic });
+    expect(fakeSent.at(-1)!.text).toContain("What: Bring the test kettle");
   });
 
   it("makes nothing in a topic that was closed after it was picked, and lets go of the pick when the kind changes", async () => {
