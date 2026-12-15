@@ -512,6 +512,15 @@ function PageList(h) {
     draw: draw,
     /** Whether someone is in the middle of typing a change. */
     busy: function () { return Object.keys(ui).some(function (k) { return ui[k].editing || ui[k].tag; }); },
+    /** Another page is being opened: nothing open or typed on this one goes along (a form, a name picked, the large view). */
+    reset: function () {
+      if (Object.keys(ui).some(function (k) { return ui[k].big; })) {
+        awake(false);
+        try { h.app.exitFullscreen(); } catch (e) {}
+      }
+      ui = {};
+      lock = null;
+    },
     /** Puts the large view away. */
     close: function (b) { big(b, false); },
     /** The list shown large, if one is: the page then shows only it. */

@@ -590,6 +590,7 @@ const SCRIPT = String.raw`
     cur = id === first ? null : id;
     late = null;
     pend = {};
+    lists.reset();
     window.scrollTo(0, 0);
     load(false);
   }

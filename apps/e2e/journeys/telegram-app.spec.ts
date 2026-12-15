@@ -409,6 +409,53 @@ test("moving to another of the group's pages: not while a tick is still saving, 
   expect(pages.at(-1)).toBeNull();
 });
 
+test("a row being changed on one page is not carried to another page with a list of the same name", async ({
+  page,
+}) => {
+  await telegram(page);
+  // Both pages have a list called the same, with a row of the same id.
+  const other = () => ({
+    ...small(),
+    blocks: [
+      {
+        type: "list",
+        key: "order",
+        heading: "Order",
+        can_edit: true,
+        undo: null,
+        rows: [{ id: "a", title: "Test picnic rug", tag: "1" }],
+      },
+    ],
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({ json: { page: asked(route).page === "P2" ? other() : big(new Set()) } }),
+  );
+  const edits: Record<string, unknown>[] = [];
+  await page.route("**/api/telegram/app/edit", (route) => {
+    edits.push(asked(route));
+    return route.fulfill({ json: { page: other() } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.getByRole("tab", { name: /Order/ }).click();
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByLabel("Title", { exact: true }).fill("Test soup, typed on the first page");
+
+  await page.getByRole("button", { name: /Test group · 2 pages/ }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Test picnic/ })
+    .click();
+  await expect(page.getByRole("heading", { name: "Test picnic", exact: true })).toBeVisible();
+  // The other page's row as it is: no form open on it, nothing typed elsewhere in it.
+  await expect(page.getByText("Test picnic rug")).toBeVisible();
+  await expect(page.getByLabel("Title", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save" })).toHaveCount(0);
+  // Opened here, the form holds this page's row.
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Test picnic rug");
+  expect(edits).toHaveLength(0);
+});
+
 test("the page looks again by itself; when that fails it keeps what it has and says so", async ({ page }) => {
   await page.clock.install({ time: NOW });
   await telegram(page);
