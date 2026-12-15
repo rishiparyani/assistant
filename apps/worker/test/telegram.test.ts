@@ -2953,6 +2953,7 @@ describe("Telegram groups", () => {
     const tools = toolList(telegramOperations);
     expect(tools.map((t) => t.name)).toEqual([
       "telegram_link_code",
+      "telegram_setup_link",
       "telegram_groups",
       "telegram_read",
       "telegram_send",
