@@ -4612,13 +4612,38 @@ export class TelegramGroupObject extends DurableObject<Env> {
                 ? []
                 : [{ command: "help", description: "What you can send here" }]),
             ];
-      try {
-        await setCommands(this.env, chatId, list);
-        return true;
-      } catch (err) {
-        if (err instanceof TelegramError) return false;
-        throw err;
+      // Whoever linked the group also sees "/persona" (only they can use it): Telegram shows
+      // a person's own list in place of the group's, so theirs is the whole list plus it.
+      const linkers = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
+      const mine = list.length
+        ? [...new Set(this.owners().flatMap((u) => (linkers[u] ? [linkers[u]] : [])))]
+        : [];
+      const before = JSON.parse(getMeta(this.sql, "commands_members") ?? "[]") as string[];
+      const withVoice = [
+        ...list.filter((c) => c.command !== "help"),
+        { command: "persona", description: "Pick the voice the bot answers in" },
+        ...list.filter((c) => c.command === "help"),
+      ];
+      let told = true;
+      const kept: string[] = [];
+      const tell = async (commands: typeof list, member?: string) => {
+        try {
+          await setCommands(this.env, chatId, commands, member);
+          return true;
+        } catch (err) {
+          if (err instanceof TelegramError) return (told = false);
+          throw err;
+        }
+      };
+      await tell(list);
+      for (const tg of mine) {
+        // Kept as told even when Telegram said no: the next turn puts it right or takes it away.
+        kept.push(tg);
+        await tell(withVoice, tg);
       }
+      for (const tg of before.filter((t) => !mine.includes(t))) if (!(await tell([], tg))) kept.push(tg);
+      setMeta(this.sql, "commands_members", JSON.stringify(kept));
+      return told;
     });
     this.commandsQueue = run.catch(() => undefined);
     return run;
@@ -5539,9 +5564,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       });
       return { unlinked: true as const, messages_removed: last };
     });
-    // The forms went with the last link: Telegram stops suggesting their commands (if it can
-    // be told; the commands start nothing either way).
-    if (done.messages_removed && this.owners().length === 0) await this.showCommands();
+    // Their own list ("/persona") goes with their link, and with the last link the forms'
+    // commands go too (if Telegram can be told; the commands start nothing either way).
+    if (!this.owners().includes(userId)) await this.showCommands();
     // Read now, not remembered: a repeat of an old request says whether they are linked today.
     return { ...done, linked_now: this.owners().includes(userId), seq: this.linkSeq() };
   }

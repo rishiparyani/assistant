@@ -1194,8 +1194,12 @@ describe("Guided forms in a Telegram group", () => {
     const shownOf = async (r: Response) => (await json<{ commands_shown: boolean }>(r)).commands_shown;
     const APP = { command: "app", description: "Open this group's pages" };
     const HELP = { command: "help", description: "What you can send here" };
-    // From the link on, "/help" is suggested, and answers anyone in the group.
+    const PERSONA = { command: "persona", description: "Pick the voice the bot answers in" };
+    const mine = () => fakeCommands.get(`${chat.id}:${ANU.id}`);
+    // From the link on, "/help" is suggested, and answers anyone in the group. The person who
+    // linked it (from Anu's Telegram account) also sees "/persona", which only they can use.
     expect(fakeCommands.get(String(chat.id))).toEqual([APP, HELP]);
+    expect(mine()).toEqual([APP, PERSONA, HELP]);
     await say(chat, 5, BIJU, "/help");
     expect(fakeSent.at(-1)!.text).toBe(
       "You can send these here:\n/app: open this group's pages\n/help: this list",
@@ -1206,6 +1210,24 @@ describe("Guided forms in a Telegram group", () => {
       APP,
       HELP,
     ]);
+    expect(mine()).toEqual([{ command: "dinner", description: "Dinner plan" }, APP, PERSONA, HELP]);
+    // A second person links it from their own Telegram account: both see it; when they take
+    // the group off their account, their list goes and the first one's stays.
+    const second = await signUp("Test Form Hints Second");
+    const { code } = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: second.cookie, body: {} }),
+    );
+    await say(chat, 2, BIJU, `/link ${code}`);
+    expect(fakeCommands.get(`${chat.id}:${BIJU.id}`)).toEqual(mine());
+    const { groups: theirs } = await json<{ groups: { id: string; title: string }[] }>(
+      await call("/api/telegram/groups", { cookie: second.cookie }),
+    );
+    const off = theirs.find((g) => g.title === chat.title)!.id;
+    expect(
+      (await call(`/api/telegram/groups/${off}`, { method: "DELETE", cookie: second.cookie })).status,
+    ).toBe(200);
+    expect(fakeCommands.has(`${chat.id}:${BIJU.id}`)).toBe(false);
+    expect(mine()).toEqual([{ command: "dinner", description: "Dinner plan" }, APP, PERSONA, HELP]);
     // Asked again at once, it stays quiet; later it lists the form by its title; the same
     // message delivered again is answered once.
     const quiet = fakeSent.length;
@@ -1272,6 +1294,7 @@ describe("Guided forms in a Telegram group", () => {
       (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
     ).toBe(200);
     expect(fakeCommands.get(String(chat.id))).toEqual([]);
+    expect(mine()).toBeUndefined();
     const after = fakeSent.length;
     await say(chat, 200, BIJU, "/help");
     expect(fakeSent).toHaveLength(after);
