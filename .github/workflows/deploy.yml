@@ -30,6 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: github.ref_name == 'main'
+    permissions:
+      contents: read
+      actions: read
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
     steps:
@@ -37,16 +40,29 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # A deploy started by hand (a new secret, say) changes no code: when this same commit
+      # already went through this workflow's checks on its push and passed, they are not run
+      # again. Anything else, or any doubt, runs them all.
       - id: scope
         env:
           BASE: ${{ github.event.before }}
-        run: echo "scope=$(scripts/ci-scope.sh "$BASE")" | tee -a "$GITHUB_OUTPUT"
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          scope="$(scripts/ci-scope.sh "$BASE")"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            passed="$(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?branch=main&head_sha=$SHA&event=push&status=success&per_page=1" --jq '.total_count' 2>/dev/null || echo 0)"
+            [ "$passed" -ge 1 ] 2>/dev/null && scope=none
+          fi
+          echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
   # The checks, on main only (a branch's run the PR's CI already; the dev app holds fake data).
   # The worker's tests are the slow part, so they run in three parts at once (decision
   # 2026-10-22 "A quicker pipeline").
   check:
     needs: scope
-    if: github.ref_name == 'main'
+    if: github.ref_name == 'main' && needs.scope.outputs.scope != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -66,7 +82,7 @@ jobs:
         run: pnpm -r --filter '!@assistant/worker' --if-present test
   worker-tests:
     needs: scope
-    if: github.ref_name == 'main'
+    if: github.ref_name == 'main' && needs.scope.outputs.scope != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
