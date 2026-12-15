@@ -17,7 +17,7 @@ import {
   telegramConfigured,
   webhookSecret,
 } from "./client.ts";
-import { groupMoved, pollVoted, redeemCode } from "./service.ts";
+import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "./service.ts";
 import { pageHtml } from "./page-html.ts";
 import { ListEditSchema } from "./pages.ts";
 import {
@@ -157,6 +157,12 @@ const isGroup = (c: TgChat) => c.type === "group" || c.type === "supergroup";
 export function linkCommand(text: string | undefined): string | null {
   const m = /^\/link(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(text?.trim() ?? "");
   return m ? (m[1] ?? "") : null;
+}
+
+/** "/start PARAM" or "/start@botname PARAM": what a link that adds the bot to a group carried. */
+export function startCommand(text: string | undefined): { param: string; bot: string | null } | null {
+  const m = /^\/start(?:@(\w+))?\s+(\S{1,64})\s*$/i.exec(text?.trim() ?? "");
+  return m ? { param: m[2]!, bot: m[1] ?? null } : null;
 }
 
 function sameSecret(a: string, b: string): boolean {
@@ -313,6 +319,23 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
   }
   if (!isGroup(m.chat)) return;
   const chat = chatOf(m.chat);
+  // The bot was added with a setup link: Telegram sends "/start" with what the link carried.
+  const start = edited ? null : startCommand(m.text);
+  const setup =
+    start && (!start.bot || start.bot.toLowerCase() === (await ourName(env)))
+      ? readSetupParam(start.param)
+      : null;
+  if (setup) {
+    // Never kept: it carries a code.
+    const linked = await redeemCode(env, setup.code, chat, m.from ? String(m.from.id) : null, true);
+    if (!linked) {
+      await say(env, chat.id, "That link has run out or was already used. Ask for a new one.");
+      return;
+    }
+    await tellGroup(env, chat);
+    await finishSetup(env, linked, chat, setup);
+    return;
+  }
   const code = edited ? null : linkCommand(m.text);
   if (code !== null) {
     // Never kept: it carries a code. The bot says what happened, so everyone in the group

@@ -391,6 +391,28 @@ export async function deleteMessages(
   await post(env, "deleteMessages", { chat_id: chatId, message_ids: messageIds });
 }
 
+/** TESTS ONLY: whether members may send polls in each chat as the stand-in was last told, and whether it says no. */
+export const fakeMemberPolls = new Map<string, boolean>();
+export const fakePermissionsDown = { on: false, unreachable: false };
+
+/**
+ * Lets the group's members send polls of their own, or not (admins always may). Every other
+ * permission the group has stays as it is: Telegram takes the whole set, so it is read first.
+ */
+export async function setMemberPolls(env: TelegramClientEnv, chatId: string, on: boolean): Promise<void> {
+  if (isFake(env)) {
+    if (fakePermissionsDown.unreachable) throw new TelegramError(0, "unreachable");
+    if (fakePermissionsDown.on) throw new TelegramError(400, "refused");
+    return void fakeMemberPolls.set(chatId, on);
+  }
+  const chat = await post<{ permissions?: Record<string, boolean> }>(env, "getChat", { chat_id: chatId });
+  await post(env, "setChatPermissions", {
+    chat_id: chatId,
+    permissions: { ...(chat.permissions ?? {}), can_send_polls: on },
+    use_independent_chat_permissions: true,
+  });
+}
+
 /** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
 export const fakeBot = { miniApp: true, admin: true };
 export const fakeMembers = new Set<string>();

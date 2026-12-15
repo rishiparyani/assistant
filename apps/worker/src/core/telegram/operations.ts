@@ -10,6 +10,7 @@ import {
   pinTelegramMessage,
   telegramTopics,
   linkCode,
+  setupLink,
   pollTelegramGroup,
   postTelegramPage,
   readTelegramPage,
@@ -209,6 +210,16 @@ export const telegramOperations = [
     http: { method: "POST", path: "/telegram/link-code", status: 201 },
     input: z.object({}),
     handler: (ctx) => linkCode(ctx),
+  }),
+  defineOperation({
+    id: "core.telegram_setup_link",
+    tool: "telegram_setup_link",
+    description:
+      "Set another Telegram group up like one I already linked, with one link (one use, an hour). The person makes the new group in Telegram (turning on Topics if the forms make topics), opens `link`, picks the group and confirms: that adds the bot as an admin (topics, pins, deleting, members' permissions), links the group to my account, copies this group's forms, voices and whether the bot answers, has Telegram suggest the commands, and the bot says in the group that it is linked and what can be sent there. `member_polls: false` also stops the group's members (not its admins) sending polls of their own. Nothing said in either group is copied. Ask for a new link for each group.",
+    kind: "write",
+    http: { method: "POST", path: "/telegram/groups/:group_id/setup-link", status: 201 },
+    input: GroupRef.extend({ member_polls: z.boolean().nullish() }),
+    handler: (ctx, i) => setupLink(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_groups",

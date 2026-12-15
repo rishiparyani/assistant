@@ -747,6 +747,14 @@ type Receipts = { sends: SendReceipt[]; writes: WriteReceipt[] };
 /** How long a used link code is remembered here (codes last ten minutes; re-deliveries, hours). */
 const CODE_MEMORY_MS = 3 * 24 * 60 * 60 * 1000;
 
+/** A group's setup as it is copied into another group: its forms, voices, and whether the bot answers. */
+export interface TelegramSetup {
+  forms: { command: string; spec: FormSpec }[];
+  personas: Persona[];
+  persona: string | null;
+  replies: boolean;
+}
+
 export class TelegramGroupObject extends DurableObject<Env> {
   /** The test-phase reset: erases everything this object holds (core/objects/storage.ts). */
   async wipe(): Promise<boolean> {
@@ -3502,6 +3510,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const last = getMeta(this.sql, "help_at");
     if (last !== null && Math.abs(Date.parse(at) - Date.parse(last)) < HELP_GAP_MS) return null;
     setMeta(this.sql, "help_at", at);
+    return this.helpText();
+  }
+
+  private helpText(): string {
     const forms = this.formCommands();
     const lines = [...forms.map((f) => `/${f.command}: ${f.description}`), "/help: this list"];
     const user = getMeta(this.sql, "reply_user");
@@ -3512,6 +3524,106 @@ export class TelegramGroupObject extends DurableObject<Env> {
         ? ["", "Write to me with @ and my name to ask me something."]
         : []),
     ].join("\n");
+  }
+
+  /** What the bot says once a group was set up from another: that it is ready, and what can be sent. */
+  async welcomeText(userId: string): Promise<string> {
+    this.need(userId);
+    return `Hello everyone. This group is ready.\n\n${this.helpText()}`;
+  }
+
+  /**
+   * This group's setup, to copy into another group of the same person: its forms, its voices,
+   * the voice in use and whether the bot answers. Nothing said here, and nothing a form made.
+   */
+  async setup(userId: string): Promise<TelegramSetup> {
+    this.need(userId);
+    return {
+      forms: this.sql
+        .exec<{
+          command: string;
+          spec: string;
+        }>(`select command, spec from forms where deleted_at is null order by command`)
+        .toArray()
+        .map((r) => ({ command: r.command, spec: JSON.parse(r.spec) as FormSpec })),
+      personas: this.personas(),
+      persona: this.personaNow()?.name ?? null,
+      replies: getMeta(this.sql, "reply_user") !== null,
+    };
+  }
+
+  /**
+   * Copies another group's setup in. A form here with the same command is replaced, a voice
+   * here that already goes by one of a copied voice's names stays as it is, and nothing is
+   * turned off: what does not fit (the group is full) is left out and counted. Once per key.
+   */
+  async applySetup(
+    actor: Actor,
+    input: TelegramSetup,
+    key: string | null,
+  ): Promise<{ forms: number; voices: number; left_out: number }> {
+    const userId = actor.userId ?? "";
+    // The key alone names the copy (one link): the other group may have changed by the time
+    // the same link is delivered again, and the first copy then stands.
+    return idempotent(this.ctx.storage, key, await hashOf({ setup: "once" }), () => {
+      this.need(userId);
+      const now = nowIso();
+      let forms = 0;
+      let leftOut = 0;
+      for (const f of input.forms) {
+        const spec = JSON.stringify(f.spec);
+        const had = this.sql
+          .exec<{ id: string }>(`select id from forms where command = ? and deleted_at is null`, f.command)
+          .toArray()[0];
+        const live = this.sql
+          .exec<{ n: number }>(`select count(*) as n from forms where deleted_at is null`)
+          .one().n;
+        if (!had && live >= FORMS_MAX) {
+          leftOut++;
+          continue;
+        }
+        if (had) this.sql.exec(`update forms set spec = ?, updated_at = ? where id = ?`, spec, now, had.id);
+        else
+          this.sql.exec(
+            `insert into forms (id, command, spec, by_user_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?)`,
+            ulid(),
+            f.command,
+            spec,
+            userId,
+            now,
+            now,
+          );
+        forms++;
+      }
+      const voices = this.personas();
+      let added = 0;
+      for (const v of input.personas) {
+        const names = personaKeys(v);
+        if (voices.some((p) => personaKeys(p).some((n) => names.includes(n)))) continue;
+        if (voices.length >= PERSONAS_MAX) {
+          leftOut++;
+          continue;
+        }
+        voices.push(v);
+        added++;
+      }
+      if (added) setMeta(this.sql, "personas", JSON.stringify(voices));
+      // The voice in use and answering are only ever turned on by a copy, and only where
+      // this group has none of its own yet.
+      if (input.persona && getMeta(this.sql, "persona") === null) {
+        const hit = personaCalled(voices, input.persona);
+        if (hit) setMeta(this.sql, "persona", personaKey(hit.name));
+      }
+      if (input.replies && getMeta(this.sql, "reply_user") === null) setMeta(this.sql, "reply_user", userId);
+      audit(this.sql, actor, {
+        action: "telegram.setup_apply",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never the words: only how much was copied.
+        after: { forms, voices: added, left_out: leftOut, replies: getMeta(this.sql, "reply_user") !== null },
+      });
+      return { forms, voices: added, left_out: leftOut };
+    });
   }
 
   /** The group's form commands with what each is for (the form's title). */

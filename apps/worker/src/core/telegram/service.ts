@@ -5,11 +5,13 @@ import { ulid } from "@assistant/shared";
 import type { OpUserCtx } from "../operations.ts";
 import type { UserCtx } from "../context.ts";
 import { AppError } from "../errors.ts";
+import { toAppError } from "../objects/errors.ts";
 import { getSetting } from "../settings.ts";
 import { hashToken } from "../tokens.ts";
 import { telegramGroupOf, type ButtonInput, type PageBody, type TelegramChat } from "./telegram-object.ts";
 import type { FormSpec } from "./forms.ts";
 import { blocksProblem } from "./pages.ts";
+import { setMemberPolls, TelegramError, type TelegramClientEnv } from "./client.ts";
 
 const CODE_MINUTES = 10;
 /** No look-alikes (0/O, 1/I/L), so a code read off a screen types right. */
@@ -35,14 +37,15 @@ export const normalizeCode = (raw: string) =>
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, "");
 
-/** A code to send in the group, and what to do with it. */
-export async function linkCode(ctx: UserCtx) {
+/**
+ * A new one-use code for this person, good for so many minutes. A code is kept only as its
+ * hash, so a repeated request can't be answered with the same code again. Instead every code
+ * given stays good for its time: a retry, or two answers arriving out of order, never leaves
+ * the person holding a dead one. At most a few at a time (the oldest go first).
+ */
+async function issueCode(ctx: UserCtx, minutes: number): Promise<{ code: string; expires: string }> {
   const code = newCode();
-  const expires = new Date(Date.now() + CODE_MINUTES * 60_000).toISOString();
-  // A code is kept only as its hash, so a repeated request can't be answered with the same
-  // code again. Instead every code given stays good for its ten minutes: a retry, or two
-  // answers arriving out of order, never leaves the person holding a dead one. At most a few
-  // at a time (the oldest go first).
+  const expires = new Date(Date.now() + minutes * 60_000).toISOString();
   await ctx.d1.batch([
     ctx.d1.prepare(`delete from telegram_link_codes where expires_at < ?`).bind(new Date().toISOString()),
     ctx.d1
@@ -55,6 +58,12 @@ export async function linkCode(ctx: UserCtx) {
       .prepare(`insert into telegram_link_codes (code_hash, user_id, expires_at) values (?, ?, ?)`)
       .bind(await hashToken(code), ctx.user.id, expires),
   ]);
+  return { code, expires };
+}
+
+/** A code to send in the group, and what to do with it. */
+export async function linkCode(ctx: UserCtx) {
+  const { code, expires } = await issueCode(ctx, CODE_MINUTES);
   const bot = await getSetting(ctx.d1, "telegram_bot_username");
   return {
     code,
@@ -80,7 +89,9 @@ export async function redeemCode(
   chat: TelegramChat,
   /** The Telegram account that sent the code: the one "/persona" is later taken from. */
   fromTgId: string | null = null,
-): Promise<{ name: string; already: boolean } | null> {
+  /** The caller has more to do with this code (a setup to copy) and uses it up itself: `spendCode`. */
+  keep = false,
+): Promise<{ name: string; already: boolean; userId: string; key: string; hash: string } | null> {
   const code = normalizeCode(rawCode);
   if (code.length !== CODE_LENGTH) return null;
   const hash = await hashToken(code);
@@ -119,9 +130,96 @@ export async function redeemCode(
     .bind(key, row.user_id)
     .first();
   await listLink(env.DB, key, row.user_id, { linked: true, seq: linked.seq, title: chat.title });
-  await env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
+  if (!keep) await spendCode(env, hash);
   // "Already" only when it was whole before: a link finished by a re-delivery is new to them.
-  return { name: person.name, already: linked.already && !!listed };
+  return { name: person.name, already: linked.already && !!listed, userId: row.user_id, key, hash };
+}
+
+const spendCode = (env: Pick<Env, "DB">, hash: string) =>
+  env.DB.prepare(`delete from telegram_link_codes where code_hash = ?`).bind(hash).run();
+
+const SETUP_MINUTES = 60;
+/** What the bot is made admin for by a setup link: topics, pins, deleting, and members' permissions. */
+const SETUP_RIGHTS = "manage_topics+pin_messages+delete_messages+restrict_members";
+const SETUP_PARAM = /^([0-9A-Z]{8})_([0-9A-HJKMNP-TV-Z]{26})(_n)?$/;
+
+/** What a setup link carries after "startgroup=": the code, the group copied from, and whether members keep their polls. */
+export function readSetupParam(raw: string): { code: string; from: string; memberPolls: boolean } | null {
+  const m = SETUP_PARAM.exec(raw);
+  return m ? { code: m[1]!, from: m[2]!, memberPolls: !m[3] } : null;
+}
+
+/**
+ * A link that adds the bot to another Telegram group as an admin, links that group to me, and
+ * copies this group's setup into it (its forms, voices and whether the bot answers). One use.
+ */
+export async function setupLink(ctx: UserCtx, i: { group_id: string; member_polls?: boolean | null }) {
+  const link = await myLink(ctx, i.group_id);
+  // Asked of the group itself first: a group I can no longer read gives no link.
+  await telegramGroupOf(ctx.objects, link.chat_id).setup(ctx.user.id);
+  const bot = await getSetting(ctx.d1, "telegram_bot_username");
+  if (!bot) throw new AppError("conflict", "The Telegram bot isn't set up yet. Ask the app team.");
+  const { code, expires } = await issueCode(ctx, SETUP_MINUTES);
+  const param = `${code}_${link.id}${i.member_polls === false ? "_n" : ""}`;
+  return {
+    link: `https://t.me/${bot}?startgroup=${param}&admin=${SETUP_RIGHTS}`,
+    expires_at: expires,
+    copies_from: link.title,
+    steps: [
+      "In Telegram, make the new group (and turn on Topics in its settings if the forms make topics).",
+      `Open the link within ${SETUP_MINUTES} minutes, pick the new group, and confirm the bot's admin rights.`,
+      "The bot then says the group is linked, copies the setup, and posts what people can send there. The link works once: ask for a new one for each group.",
+    ],
+  };
+}
+
+/**
+ * The rest of a setup link, after the group was linked and told: this person's other group's
+ * setup is copied in, members' polls turned off if asked, and the group told what it can
+ * send. Every step can be repeated (Telegram delivers again when one fails), and the code is
+ * used up last.
+ */
+export async function finishSetup(
+  env: Pick<Env, "DB" | "TELEGRAM"> & TelegramClientEnv,
+  linked: { userId: string; key: string; hash: string },
+  chat: TelegramChat,
+  setup: { from: string; memberPolls: boolean },
+): Promise<void> {
+  const group = telegramGroupOf(env, linked.key);
+  const actor = { userId: linked.userId, source: "system" as const };
+  // Only a group this same person has linked is copied from; any other id copies nothing.
+  const from = await env.DB.prepare(
+    `select chat_id from telegram_links where id = ? and user_id = ? and deleted_at is null`,
+  )
+    .bind(setup.from, linked.userId)
+    .first<{ chat_id: string }>();
+  const copy =
+    from && from.chat_id !== linked.key
+      ? await telegramGroupOf(env, from.chat_id)
+          .setup(linked.userId)
+          // Only the group's own "no" (they took it off since) means nothing to copy; anything
+          // else fails here, so Telegram's next delivery finishes it while the code is still good.
+          .catch((err: unknown) => {
+            if (toAppError(err)?.code === "not_found") return null;
+            throw err;
+          })
+      : null;
+  if (copy) await group.applySetup(actor, copy, `setup:${linked.hash}`);
+  if (!setup.memberPolls)
+    // Needs the admin right the link asks for; when Telegram says no, the group simply keeps
+    // its polls. Telegram not reached or busy is not a no: the next delivery tries again.
+    await setMemberPolls(env, chat.id, false).catch((err: unknown) => {
+      if (!(err instanceof TelegramError) || (err.kind !== "refused" && err.kind !== "gone")) throw err;
+    });
+  await group.syncCommands().catch(() => false);
+  try {
+    await group.send(actor, { text: await group.welcomeText(linked.userId) }, `welcome:${linked.hash}`);
+  } catch (err) {
+    // The group's own "no" (not posted, or maybe posted): it works without it, and "/help"
+    // says the same. Anything else is tried again with the next delivery.
+    if (!toAppError(err)) throw err;
+  }
+  await spendCode(env, linked.hash);
 }
 
 /**
