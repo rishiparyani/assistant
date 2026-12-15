@@ -30,6 +30,8 @@ export interface ModelAnswer {
   usage: { input: number; output: number; cached: number; cacheWrite?: number };
   /** Opaque blocks to hand back with this turn's tool results (see ChatMessage.opaque). */
   opaque?: unknown[];
+  /** The answer stopped at the output limit: what it says is cut short. */
+  cut?: boolean;
 }
 
 export class ModelError extends Error {}
@@ -54,7 +56,10 @@ function streamError(ev: unknown): ModelError {
 export type OnText = (text: string) => void;
 
 type WorkersAiResult = {
-  choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] } }[];
+  choices?: {
+    message?: { content?: string | null; tool_calls?: ToolCall[] };
+    finish_reason?: string | null;
+  }[];
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -130,6 +135,7 @@ export async function callModel(
       output: raw.usage?.completion_tokens ?? 0,
       cached: raw.usage?.prompt_tokens_details?.cached_tokens ?? 0,
     },
+    ...(raw.choices?.[0]?.finish_reason === "length" ? { cut: true } : {}),
   };
 }
 
@@ -232,6 +238,7 @@ async function callChatCompletions(
       output: raw.usage?.completion_tokens ?? 0,
       cached: raw.usage?.prompt_tokens_details?.cached_tokens ?? 0,
     },
+    ...(raw.choices?.[0]?.finish_reason === "length" ? { cut: true } : {}),
   };
 }
 
@@ -473,6 +480,7 @@ export function fromAnthropic(raw: AnthropicResult): ModelAnswer {
       cacheWrite,
     },
     ...(opaque.length ? { opaque } : {}),
+    ...(raw.stop_reason === "max_tokens" ? { cut: true } : {}),
   };
 }
 

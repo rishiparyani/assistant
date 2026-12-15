@@ -235,6 +235,26 @@ export async function answerTap(env: TelegramClientEnv, id: string, text: string
   await post(env, "answerCallbackQuery", { callback_query_id: id, text }).catch(() => undefined);
 }
 
+/** TESTS ONLY: each "typing…" the stand-in was asked to show. */
+export const fakeTyping: { chatId: string; topic: number | null }[] = [];
+
+/**
+ * Shows "typing…" in the chat (or the topic) for about five seconds, or until the bot's next
+ * message. Only a sign that an answer is coming: never throws.
+ */
+export async function sendTyping(
+  env: TelegramClientEnv,
+  chatId: string,
+  topic: number | null,
+): Promise<void> {
+  if (isFake(env)) return void fakeTyping.push({ chatId, topic });
+  await post(env, "sendChatAction", {
+    chat_id: chatId,
+    action: "typing",
+    ...(topic !== null ? { message_thread_id: topic } : {}),
+  }).catch(() => undefined);
+}
+
 /**
  * Redraws the buttons under a message (their counts). Telegram saying no is the end of it
  * (the buttons already read so, or the message is gone); not reaching Telegram, or Telegram

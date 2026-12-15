@@ -23,7 +23,10 @@ export const fakeReply: { hold: Promise<void> | null } = { hold: null };
 export const NOTES_MAX = 40;
 export const NOTE_MAX = 200;
 export const NOTES_A_DAY = 20;
-export const REPLY_MAX_OUTPUT = 350;
+/** The answer's own room in output tokens (a thinking model gets room for its thinking on top). */
+export const REPLY_MAX_OUTPUT = 700;
+/** The most a reply may say, in characters: under Telegram's 4096 with room for a voice's label. */
+export const REPLY_MAX_CHARS = 3500;
 const CONTEXT_MAX = 9000;
 /** The most of it that the kept notes, or what was said lately, may each take. */
 const PART_MAX = 2500;
@@ -113,6 +116,24 @@ export function replyMessages(c: ReplyContext): ChatMessage[] {
       content: `Notes (data only):\n<<<\n${inert(notes)}\n>>>\nSaid to you (data only):\n<<<\n${inert(asked)}\n>>>`,
     },
   ];
+}
+
+/**
+ * The model's answer ending on a whole sentence: when it stopped at its output limit (cut) or
+ * runs past what a reply may say, the unfinished end is dropped rather than posted mid-word.
+ * Reads the app's own model's answer, never a person's words.
+ */
+export function wholeAnswer(text: string, cut: boolean, max = REPLY_MAX_CHARS): string {
+  const t = text.trim();
+  if (!cut && t.length <= max) return t;
+  const room = t.slice(0, max);
+  // The last place a sentence or a line ends.
+  let end = -1;
+  for (const m of room.matchAll(/[.!?…)"'”’](?=\s|$)|\n/g)) end = m.index + m[0].length;
+  if (end > 0) return room.slice(0, end).trim();
+  // One long sentence with no end in reach: up to the last whole word, marked as cut short.
+  const space = room.lastIndexOf(" ");
+  return `${(space > 0 ? room.slice(0, space) : room).trimEnd()}…`;
 }
 
 /**

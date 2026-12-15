@@ -34,6 +34,7 @@ import {
   setPinned,
   sendMessage,
   sendPoll,
+  sendTyping,
   type Keyboard,
   type Mention,
   isFake,
@@ -67,6 +68,7 @@ import {
   NOTES_MAX,
   NOTES_A_DAY,
   splitNote,
+  wholeAnswer,
   personaCalled,
   personaKeys,
   voiced,
@@ -487,6 +489,8 @@ const CREATES_A_DAY = 30;
 const MENTIONS_MAX = 20;
 /** Answering when addressed: how long messages are gathered before one answer, and how many answers an hour. */
 const REPLY_WAIT_MS = 4000;
+/** How often "typing…" is shown again while an answer is written (Telegram keeps it ~5 s). */
+const TYPING_EVERY_MS = 4000;
 /** How many topics can have an answer waiting at once; more are not answered. */
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
@@ -950,7 +954,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     }
     let forms: { start: string | null; draw: string[] } = { start: null, draw: [] };
     const m0 = ev.type === "message" ? ev.message : null;
-    let told = false;
+    /** The topics where the bot was addressed and will answer. */
+    const told = new Set<number | null>();
     let voice: string | null = null;
     this.ctx.storage.transactionSync(() => {
       this.setChat(chat);
@@ -997,7 +1002,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // The bot was addressed (once per message, however often it is delivered). A line a
       // form took as its answer was for the form, even when sent as a reply to the bot.
       const forForm = forms.start !== null || forms.draw.length > 0;
-      if (m.addressed && !seen && !m.editedAt && !forForm) told = this.noteAddressed(m.tgId, m.topic ?? null);
+      if (m.addressed && !seen && !m.editedAt && !forForm && this.noteAddressed(m.tgId, m.topic ?? null))
+        told.add(m.topic ?? null);
       if (m.persona !== undefined && !m.editedAt && !seen) voice = this.personaCommand(m);
       // "/help", unless a form made before it was the bot's own goes by that name.
       if (m.command === "help" && !seen && !m.editedAt && m.fromId && forms.start === null)
@@ -1008,7 +1014,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + 20_000);
     // The message is kept whatever becomes of the form's own message.
     await this.formAfter(forms).catch(() => undefined);
-    if (told) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
+    if (told.size) {
+      await this.wakeBy(Date.now() + REPLY_WAIT_MS);
+      // "typing…" from the first moment, so the group sees an answer is coming (the answer
+      // waits a few seconds for more messages, then shows it again while the model writes).
+      const chatId = getMeta(this.sql, "chat_id");
+      if (chatId && this.replyRoom()) for (const topic of told) await sendTyping(this.env, chatId, topic);
+    }
     if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
     return "kept";
   }
@@ -3698,6 +3710,30 @@ export class TelegramGroupObject extends DurableObject<Env> {
     );
   }
 
+  /** When the replies of the last hour went out. */
+  private repliesSent(now: number): number[] {
+    return (JSON.parse(getMeta(this.sql, "reply_sent") ?? "[]") as number[]).filter(
+      (t) => t > now - 3600_000,
+    );
+  }
+
+  /** Room for another reply this hour: otherwise "typing…" would promise one that waits. */
+  private replyRoom(): boolean {
+    return this.repliesSent(Date.now()).length < REPLIES_PER_HOUR;
+  }
+
+  /**
+   * "typing…" in the chat while the model writes: Telegram shows it for about five seconds, so
+   * it is sent again every few seconds until the returned stop is called. Failures are ignored.
+   */
+  private keepTyping(chatId: string | null, topic: number | null): () => void {
+    if (!chatId) return () => undefined;
+    const send = () => void sendTyping(this.env, chatId, topic);
+    send();
+    const every = setInterval(send, TYPING_EVERY_MS);
+    return () => clearInterval(every);
+  }
+
   /** Notes a message that addressed the bot; true when it is to be answered. In `receive`'s transaction. */
   private noteAddressed(tgId: number, topic: number | null): boolean {
     const user = getMeta(this.sql, "reply_user");
@@ -3798,9 +3834,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const user = getMeta(this.sql, "reply_user");
     if (!user || !this.owners().includes(user) || getMeta(this.sql, "left_at") !== null) return void clear();
     const now = Date.now();
-    const sent = (JSON.parse(getMeta(this.sql, "reply_sent") ?? "[]") as number[]).filter(
-      (t) => t > now - 3600_000,
-    );
+    const sent = this.repliesSent(now);
     // Too many this hour: it waits until the oldest is an hour old.
     if (sent.length >= REPLIES_PER_HOUR) return this.wakeBy(sent[0]! + 3600_000 + 1000);
     // This one batch is taken; another topic's waits for the next look.
@@ -3820,10 +3854,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const erased = getMeta(this.sql, "notes_erased") ?? "0";
     let outcome = "nothing_asked";
     let why = "";
+    let stopTyping = () => undefined as void;
     try {
       if (!context) return;
       outcome = "no_model";
+      stopTyping = this.keepTyping(chatId, p.topic);
       const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT);
+      stopTyping();
       const content = asked.content;
       why = content === null ? asked.why : "";
       if (isFake(this.env) && fakeReply.hold) {
@@ -3831,7 +3868,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         fakeReply.hold = null;
         await hold;
       }
-      const { say: text, note } = splitNote(content?.trim().slice(0, 1500) ?? "");
+      // An answer that stopped at its limit, or runs too long, ends on its last whole sentence.
+      const { say: text, note } = splitNote(wholeAnswer(content ?? "", !!asked.cut));
       // Turned off, or the group taken off, while the model was thinking: nothing is said or kept.
       if (getMeta(this.sql, "reply_user") !== user || !sameGroup()) return void (outcome = "turned_off");
       // No model could answer (a limit reached, a key refused): the person is told, rather
@@ -3847,6 +3885,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
       outcome = "answered";
     } finally {
+      stopTyping();
       // Only how it went, never a word of it.
       if (getMeta(this.sql, "reply_user") === user)
         setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome, ...(why ? { why } : {}) }));
