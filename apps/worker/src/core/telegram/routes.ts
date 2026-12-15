@@ -272,7 +272,14 @@ async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, se
   }
   // A voice picked from the list "/persona" posted.
   if (tap.data.startsWith("v:")) {
-    const picked = await group.voiceTap(chatOf(m.chat), m.message_id, String(tap.from.id), tap.data);
+    const picked = await group.voiceTap(
+      chatOf(m.chat),
+      m.message_id,
+      String(tap.from.id),
+      tap.data,
+      tap.id,
+      seq,
+    );
     await answerTap(env, tap.id, picked.toast);
     if (picked.redraw) await group.redrawVoices(m.message_id, picked.redraw);
     return;

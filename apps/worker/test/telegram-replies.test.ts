@@ -288,10 +288,19 @@ describe("The bot answering when it is addressed", () => {
     await voice(me.cookie, group.id, "Test Formal", "Polite and exact.");
     await turn(me.cookie, group.id, { persona: "Test Cheerful" });
     let taps = 0;
-    const tapOn = (messageId: number, data: string, from: Who = ANU) =>
+    const tapOn = (messageId: number, data: string, from: Who = ANU, id?: string, seq?: number, at = chat) =>
       hook({
-        callback_query: { id: `vtap-${++taps}`, from, message: { message_id: messageId, chat }, data },
+        ...(seq ? { update_id: seq } : {}),
+        callback_query: {
+          id: id ?? `vtap-${++taps}`,
+          from,
+          message: { message_id: messageId, chat: at },
+          data,
+        },
       });
+    const now = async () =>
+      (await json<Replies>(await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie })))
+        .persona;
     const keys = (k?: { text: string }[][]) => k?.map((r) => r.map((b) => b.text));
     const picks = () =>
       runInDurableObject(
@@ -331,6 +340,16 @@ describe("The bot answering when it is addressed", () => {
     expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
     await tapOn(menuId, "v:1", BIJU);
     expect(await picks()).toBe(picked + 1);
+    // A tap delivered again after another pick, or an older one arriving late, never undoes
+    // the newer pick.
+    const early = ++updateSeq;
+    await tapOn(menuId, "v:0", BIJU, "vtap-early", early);
+    expect(await now()).toBe("Test Cheerful");
+    await tapOn(menuId, "v:1");
+    await tapOn(menuId, "v:0", BIJU, "vtap-early", early);
+    expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Cheerful from now on.");
+    await tapOn(menuId, "v:0", ANU, "vtap-late", early);
+    expect(await now()).toBe("Test Formal");
     await naming(chat, 32, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");
@@ -347,10 +366,16 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeToasts.at(-1)!.text).toBe("That voice is gone. Send /persona for the voices now.");
     await tapOn(newer, "v:p");
     expect(fakeToasts.at(-1)!.text).toBe("Answering plainly from now on.");
-    expect(
-      (await json<Replies>(await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie })))
-        .persona,
-    ).toBeNull();
+    expect(await now()).toBeNull();
+    // Telegram moves the group to a new chat: the list posted there still redraws when tapped.
+    const next = newChat("Test Reply Voice Menu");
+    await hook({ message: { message_id: 40, date: 1_800_000_040, chat, migrate_to_chat_id: next.id } });
+    await say(next, 1, "/persona", {}, ANU);
+    const moved = fakeLastMessageId();
+    expect(fakeSent.at(-1)!.chatId).toBe(String(next.id));
+    await tapOn(moved, "v:0", ANU, undefined, undefined, next);
+    expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Formal from now on.");
+    expect(fakeRewrites.at(-1)).toMatchObject({ chatId: String(next.id), messageId: moved });
   });
 
   it("answers in the voice picked, and takes /persona from anyone in the group", async () => {

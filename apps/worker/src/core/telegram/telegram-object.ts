@@ -4026,44 +4026,39 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   /**
    * A tap on one of the voices "/persona" listed, by anyone in the group: taken only from the
-   * newest list. Returns the toast, and the list as it now reads.
+   * newest list. `tapId` is Telegram's own for the tap and `seq` its number for the delivery:
+   * the same tap delivered again is answered as before, and a tap older than the last one
+   * taken changes nothing, so neither undoes a newer pick. Returns the toast, and the list as
+   * it now reads.
    */
   async voiceTap(
     chat: TelegramChat,
     messageId: number,
     fromId: string,
     data: string,
+    tapId: string,
+    seq: number,
   ): Promise<{ toast: string; redraw: { text: string; keyboard: Keyboard } | null }> {
     const home = this.home();
-    if (home) return home.stub.voiceTap(chat, messageId, fromId, data);
+    if (home) return home.stub.voiceTap(chat, messageId, fromId, data, tapId, seq);
     if (getMeta(this.sql, "chat_id") !== chat.id) return { toast: "", redraw: null };
     const done = this.ctx.storage.transactionSync(() => {
-      const owner = this.voiceActor(fromId);
-      if (!owner) return { toast: "", redraw: false };
-      const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as {
-        tg: number;
-        names: string[];
-      } | null;
-      if (!shown || shown.tg !== messageId)
-        return { toast: "This list is old. Send /persona for the voices now.", redraw: false };
-      const had = getMeta(this.sql, "persona") !== null;
-      const pick = /^v:(p|\d{1,3})$/.exec(data)?.[1];
-      if (pick === undefined) return { toast: "", redraw: false };
-      if (pick === "p") {
-        if (had) {
-          this.usePersona(null);
-          this.votedVoice(owner, had);
-        }
-        return { toast: "Answering plainly from now on.", redraw: true };
-      }
-      const name = shown.names[Number(pick)];
-      const hit = name === undefined ? null : personaCalled(this.personas(), name);
-      if (!hit) return { toast: "That voice is gone. Send /persona for the voices now.", redraw: false };
-      if (getMeta(this.sql, "persona") !== personaKey(hit.name)) {
-        this.usePersona(hit.name);
-        this.votedVoice(owner, had);
-      }
-      return { toast: `Answering as ${hit.name} from now on.`, redraw: true };
+      const taps = JSON.parse(getMeta(this.sql, "voice_taps") ?? "[]") as { id: string; toast: string }[];
+      const again = taps.find((t) => t.id === tapId);
+      if (again) return { toast: again.toast, redraw: false };
+      if (seq < Number(getMeta(this.sql, "voice_seq") ?? "0"))
+        return {
+          toast: `Answering ${this.personaNow() ? `as ${this.personaNow()!.name}` : "plainly"}.`,
+          redraw: false,
+        };
+      const picked = this.pickVoice(messageId, fromId, data);
+      if (picked.redraw) setMeta(this.sql, "voice_seq", String(seq));
+      setMeta(
+        this.sql,
+        "voice_taps",
+        JSON.stringify([{ id: tapId, toast: picked.toast }, ...taps].slice(0, 20)),
+      );
+      return picked;
     });
     if (!done.redraw) return { toast: done.toast, redraw: null };
     const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as { names: string[] } | null;
@@ -4073,8 +4068,40 @@ export class TelegramGroupObject extends DurableObject<Env> {
     };
   }
 
+  /** What a tap on the voices list picks (in `voiceTap`'s transaction). */
+  private pickVoice(messageId: number, fromId: string, data: string): { toast: string; redraw: boolean } {
+    const owner = this.voiceActor(fromId);
+    if (!owner) return { toast: "", redraw: false };
+    const shown = JSON.parse(getMeta(this.sql, "voices_menu") ?? "null") as {
+      tg: number;
+      names: string[];
+    } | null;
+    if (!shown || shown.tg !== messageId)
+      return { toast: "This list is old. Send /persona for the voices now.", redraw: false };
+    const had = getMeta(this.sql, "persona") !== null;
+    const pick = /^v:(p|\d{1,3})$/.exec(data)?.[1];
+    if (pick === undefined) return { toast: "", redraw: false };
+    if (pick === "p") {
+      if (had) {
+        this.usePersona(null);
+        this.votedVoice(owner, had);
+      }
+      return { toast: "Answering plainly from now on.", redraw: true };
+    }
+    const name = shown.names[Number(pick)];
+    const hit = name === undefined ? null : personaCalled(this.personas(), name);
+    if (!hit) return { toast: "That voice is gone. Send /persona for the voices now.", redraw: false };
+    if (getMeta(this.sql, "persona") !== personaKey(hit.name)) {
+      this.usePersona(hit.name);
+      this.votedVoice(owner, had);
+    }
+    return { toast: `Answering as ${hit.name} from now on.`, redraw: true };
+  }
+
   /** Draws the voices list again after a pick (the tick moves). Not shown is not a failure. */
   async redrawVoices(messageId: number, view: { text: string; keyboard: Keyboard }): Promise<void> {
+    const home = this.home();
+    if (home) return home.stub.redrawVoices(messageId, view);
     const chatId = getMeta(this.sql, "chat_id");
     if (!chatId) return;
     await editMessage(this.env, chatId, messageId, view.text, view.keyboard).catch(() => false);
