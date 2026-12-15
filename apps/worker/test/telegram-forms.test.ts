@@ -854,6 +854,7 @@ describe("Guided forms in a Telegram group", () => {
     // Telegram takes the words but not the poll: the person is told, and can't change answers
     // whose words are already posted.
     const before = fakeSent.length;
+    const change = button(shown(msg).keyboard, "Change");
     fakePollDown.on = true;
     await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
     expect(fakeSent).toHaveLength(before + 1);
@@ -869,6 +870,14 @@ describe("Guided forms in a Telegram group", () => {
       status: "in_progress",
       message_id: null,
     });
+    // A tap on the Change that was showing before, arriving late, changes nothing either.
+    await tap(chat, msg, ANU, change);
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((k) => k.text),
+    ).toContain("Create");
+    expect(shown(msg).text).toContain("didn't take the poll");
     // Create again posts only the poll: never the words twice. Tapped twice at once, one poll.
     const create = button(shown(msg).keyboard, "Create");
     await Promise.all([tap(chat, msg, ANU, create), tap(chat, msg, ANU, create)]);

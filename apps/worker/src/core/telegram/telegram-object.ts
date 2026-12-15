@@ -4321,7 +4321,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         return { toast: "", run: r.id };
       }
       // Once its topic is made, the answers that named it stand.
-      if (action === "ed" && r.made_topic === null) {
+      // Nothing changes once part of it is made (its topic, or its words when a poll follows).
+      if (action === "ed" && r.made_topic === null && r.made_text_tg_id === null) {
         this.moveRun(r.id, { menu: 1, note: "" });
         return { toast: "", run: r.id };
       }
