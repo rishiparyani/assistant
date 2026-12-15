@@ -1765,3 +1765,12 @@ The owner (2026-12-15, through the other session): "People should be allowed to 
 - **Not told.** An answer tapped under the post in the chat (the post already shows it) and a vote in a poll (Telegram shows it). Never money: a page has none.
 - **How.** What is to be said waits in the group's own object (`page_tells`), written inside the change's transaction and said right after without holding up the person's tap; what Telegram won't take is tried a few times, further apart, by the object's alarm, then let go. A page taken down, or the group unlinked, lets go of what was waiting.
 - **The name at the top.** The group's name wraps onto as many lines as it needs instead of being cut short.
+
+## 2026-12-15: The bot changes a label when asked, and says only what happened
+
+The owner (2026-12-15, through the other session), after the bot answered "I'll flip it right now!" to "mark the gig tentative" and changed nothing: "Yes, ask it" (to give the bot a real change of the label, and to stop it claiming changes it can't make).
+
+- **One thing the bot can change.** Its tools gain `set_label` (page, label), beside the lookups. The group's object runs it (`botAct`) as the person who asked last, through the very code of the tap on the page (`setLabel`): the page must be one of the part of the chat it was asked in, Telegram must say the person is in the group now, they must not be a guest, and the label must be one the page lists. So it is kept in the record with their name, and the group gets the usual line when the page asks for it. No pattern reads what people wrote: the model decides what was asked, the app decides whether it may (the owner's rule).
+- **It is told what happened.** The tool's answer is a plain sentence ("Done: … now says Confirmed", "Not done: … only reads this group's pages"), handed back as data, and that is what it reports.
+- **The principle, not the case.** Its instructions no longer list what it cannot do; they say that what it can do is what its tools do, that it never says it did, is doing or will do a thing unless a tool's answer says it was done, that it says plainly when it can't, and that a clear ask a tool can do is done without asking again. The notes it is handed now say which labels a page can take, and each page's id.
+- **Not checked on a real model here.** The tests stand in for the model; how the real one words its answers is seen in the group.

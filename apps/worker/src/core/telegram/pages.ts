@@ -438,6 +438,7 @@ export function plainSections(
       const items = [
         b.subtitle,
         b.label,
+        b.labels?.length ? `Its label can be changed to: ${b.labels.join(", ")}` : null,
         b.at ? `When: ${b.at}` : null,
         b.place ? `Where: ${b.place}` : null,
       ].filter((x): x is string => !!x);
