@@ -890,6 +890,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (ev.type === "message" && this.untold().some((id) => this.owners().includes(id))) return "untold";
     // A late word from the id the group had before it moved changes nothing.
     if (getMeta(this.sql, "moved_from") === chat.id) return "ignored";
+    // Telegram telling again what was since erased here (a deleted topic, or anything from
+    // before the group was cleared) brings nothing back.
+    if (ev.type === "topic" && this.goneTopics().includes(ev.topic)) return "ignored";
+    if (ev.type === "message") {
+      const m = ev.message;
+      if (m.topic != null && this.goneTopics().includes(m.topic)) return "ignored";
+      if (m.tgId <= Number(getMeta(this.sql, "cleared_upto") ?? "0")) return "ignored";
+    }
     let forms: { start: string | null; draw: string[] } = { start: null, draw: [] };
     const m0 = ev.type === "message" ? ev.message : null;
     let told = false;
@@ -1094,11 +1102,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /** Topics deleted from here (Telegram's numbers, never given out again): the newest two hundred. */
+  private goneTopics(): number[] {
+    return JSON.parse(getMeta(this.sql, "gone_topics") ?? "[]") as number[];
+  }
+
   /** Everything kept of what was said and done in the group (not who linked it). */
   private forgetMessages() {
     for (const table of ["messages", "topics", "answers", "taps", "polls", "poll_votes"])
       this.sql.exec(`delete from ${table}`);
-    this.sql.exec(`delete from _meta where key = 'reply_pending'`);
+    // The marks of what was erased go with the numbers they were about (a group that moved
+    // counts its messages from one again).
+    this.sql.exec(`delete from _meta where key in ('reply_pending', 'cleared_upto', 'gone_topics')`);
     // What forms made is still told, without the messages it pointed at; runs under way stop.
     this.sql.exec(
       `update form_runs set state = case when state = 'done' then 'done' else 'cancelled' end,
@@ -2031,6 +2046,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
             for (const table of ["answers", "taps", "polls"])
               this.sql.exec(`delete from ${table} where tg_id in (${mine})`, topic);
             this.sql.exec(`delete from messages where topic = ?`, topic);
+            setMeta(this.sql, "gone_topics", JSON.stringify([...this.goneTopics(), topic].slice(-200)));
             // A post on its way into the topic right now finds this changed when Telegram
             // answers, and keeps nothing (so does any other post in the group at that moment:
             // it is in Telegram, and told as not kept).
@@ -2086,7 +2102,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const count = (table: string) =>
         this.sql.exec<{ n: number }>(`select count(*) as n from ${table}`).one().n;
       const [messages, entries] = [count("messages"), count("form_runs")];
+      const newest = this.newestSeen();
       this.forgetMessages();
+      setMeta(this.sql, "cleared_upto", String(newest));
       this.sql.exec(`delete from form_runs`);
       // The answers remembered for keyed posts hold the messages' words too: those go, and
       // each key stays taken, so a repeat neither tells them again nor posts again.

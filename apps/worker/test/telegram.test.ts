@@ -1225,6 +1225,10 @@ describe("Telegram groups", () => {
     const texts = async () => (await messagesOf(me.cookie, group.id)).map((m) => m.text);
     expect(await texts()).not.toContain("Mops are in the shed");
     expect(await texts()).toContain("Outside any topic");
+    // Telegram telling an old message of the deleted topic again brings neither it nor the topic back.
+    await hook(said(chat, 41, "Mops are in the shed", { message_thread_id: tg, is_topic_message: true }));
+    expect(await texts()).not.toContain("Mops are in the shed");
+    expect(await topicIds()).toEqual([]);
 
     // A key that found a request already waiting is answered with that request afterwards too.
     const shed = await makeTopic("Shed");
@@ -1341,9 +1345,13 @@ describe("Telegram groups", () => {
       await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),
     );
     expect(forms.forms.map((x) => x.command)).toEqual(["chore"]);
-    await hook(said(chat, 44, "A fresh start"));
+    // What was said before the clearing, told again by Telegram, stays erased.
+    await hook(said(chat, 42, "Outside any topic"));
+    expect(await texts()).toEqual([]);
+    // (Numbers above the bot's own: Telegram counts everyone's messages in one row.)
+    await hook(said(chat, fakeLastMessageId() + 1000, "A fresh start"));
     expect(await texts()).toEqual(["A fresh start"]);
-    await hook(said(chat, 45, "/chore"));
+    await hook(said(chat, fakeLastMessageId() + 2000, "/chore"));
     expect(await entries()).toHaveLength(1);
 
     // The account that linked isn't known: nothing can be asked, and the way out is told.
