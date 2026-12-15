@@ -1226,6 +1226,32 @@ describe("Telegram groups", () => {
     expect(await texts()).not.toContain("Mops are in the shed");
     expect(await texts()).toContain("Outside any topic");
 
+    // A key that found a request already waiting is answered with that request afterwards too.
+    const shed = await makeTopic("Shed");
+    const askShed = (key: string) => ask(key, me.cookie, shed.topic.id);
+    const h = (await json<Ask>(await askShed("tele-clear-shed-1"))).request;
+    expect((await json<Ask>(await askShed("tele-clear-shed-2"))).request.id).toBe(h.id);
+    // A post on its way into the topic while it is deleted keeps nothing when it lands.
+    let land!: () => void;
+    fakeNext.hold = new Promise<void>((r) => (land = r));
+    const intoShed = call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Rakes on the left", topic_id: shed.topic.id },
+      idempotencyKey: "tele-clear-shed-post",
+    });
+    for (let i = 0; i < 50 && fakeNext.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeNext.hold).toBeNull();
+    await press(h.id, true);
+    expect(await state(h.id)).toBe("done");
+    land();
+    expect((await intoShed).status).toBe(409);
+    expect(await texts()).not.toContain("Rakes on the left");
+    const asks = fakeSent.length;
+    const replay = await askShed("tele-clear-shed-2");
+    expect(replay.status).toBe(201);
+    expect((await json<Ask>(replay)).request).toMatchObject({ id: h.id, state: "done" });
+    expect(fakeSent.length).toBe(asks);
+
     // Starting afresh: a form was set up and run, then everything kept is asked to go.
     const form = { title: "Chores", steps: [{ label: "Chore", kind: "choice", choices: ["Sweep", "Dust"] }] };
     expect(

@@ -386,6 +386,18 @@ const MIGRATIONS: Migrations = [
   create index delete_requests_key_idx on delete_requests (user_id, key);
   create index delete_requests_created_idx on delete_requests (created_at);
   `,
+  // Every key a request to delete was asked with, also one that found a request already
+  // waiting for the same thing: its repeat is answered with that request for a day.
+  `
+  create table delete_request_keys (
+    user_id text not null,
+    key text not null,
+    request_id text not null,
+    created_at text not null,
+    primary key (user_id, key)
+  ) without rowid;
+  create index delete_request_keys_created_idx on delete_request_keys (created_at);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -1703,7 +1715,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || !this.owners().includes(userId))
         throw new ObjectError(
           "conflict",
-          `What is kept of the group was erased, or the group was taken off your account, while this was being done. The ${thing} was ${done} in Telegram, and nothing of it is kept here.`,
+          `Something kept of the group was erased, or the group was taken off your account, while this was being done. The ${thing} was ${done} in Telegram, and nothing of it is kept here.`,
         );
       const view = o.keep(result, prepared, getMeta(this.sql, "chat_id") === chatId);
       if (key)
@@ -2019,6 +2031,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
             for (const table of ["answers", "taps", "polls"])
               this.sql.exec(`delete from ${table} where tg_id in (${mine})`, topic);
             this.sql.exec(`delete from messages where topic = ?`, topic);
+            // A post on its way into the topic right now finds this changed when Telegram
+            // answers, and keeps nothing (so does any other post in the group at that moment:
+            // it is in Telegram, and told as not kept).
+            setMeta(this.sql, "linked_gen", String(Number(getMeta(this.sql, "linked_gen") ?? "0") + 1));
             // The answers remembered for keyed posts hold those messages' words too.
             this.sql.exec(
               `update sends set state = 'erased', response_json = null
@@ -2128,8 +2144,26 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ...args,
         )
         .toArray();
+    const remember = (requestId: string) => {
+      if (key)
+        this.sql.exec(
+          `insert into delete_request_keys (user_id, key, request_id, created_at) values (?, ?, ?, ?)`,
+          userId,
+          key,
+          requestId,
+          nowIso(),
+        );
+    };
     if (key) {
-      const taken = rows(`key = ?`, key)[0];
+      this.sql.exec(
+        `delete from delete_request_keys where created_at < ?`,
+        new Date(Date.now() - SEND_TTL_MS).toISOString(),
+      );
+      const taken = rows(
+        `id = (select request_id from delete_request_keys where user_id = ? and key = ?)`,
+        userId,
+        key,
+      )[0];
       if (taken) {
         if (taken.what !== input.what || taken.topic_id !== topicId)
           throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
@@ -2159,7 +2193,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       input.what,
       topicId,
     )[0];
-    if (same) return this.deleteRequestView(same);
+    if (same) {
+      remember(same.id);
+      return this.deleteRequestView(same);
+    }
     if (rows(`state = 'waiting' and expires_at > ?`, now).length >= DELETE_REQUESTS_WAITING)
       throw new ObjectError(
         "conflict",
@@ -2185,6 +2222,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       now,
       new Date(Date.now() + DELETE_REQUEST_MS).toISOString(),
     );
+    remember(id);
     audit(this.sql, actor, {
       action: "telegram.delete_ask",
       entityType: "telegram_delete_request",
@@ -4228,6 +4266,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`delete from owners where user_id = ?`, userId);
       // What this person asked to delete and never approved goes with their link.
       this.sql.exec(`delete from delete_requests where user_id = ?`, userId);
+      this.sql.exec(`delete from delete_request_keys where user_id = ?`, userId);
       if (getMeta(this.sql, "reply_user") === userId) this.sql.exec(REPLY_OFF);
       const linkers = JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>;
       delete linkers[userId];
