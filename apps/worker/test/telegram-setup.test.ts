@@ -337,6 +337,29 @@ describe("A Telegram group set up from another with one link", () => {
     );
   });
 
+  it("tries the members' polls again with the next delivery when Telegram could not be reached", async () => {
+    const { me, group } = await source("Test Setup Nine");
+    const made = await setupLink(me, group.id, { member_polls: false });
+    const fresh = newChat("Test Setup Nine New");
+    const before = fakeSent.length;
+    fakePermissionsDown.unreachable = true;
+    try {
+      // Not acknowledged, so Telegram delivers it again.
+      expect((await say(fresh, 1, `/start ${made.param}`)).status).toBeGreaterThanOrEqual(500);
+    } finally {
+      fakePermissionsDown.unreachable = false;
+    }
+    const welcomes = () =>
+      fakeSent.slice(before).filter((s) => s.text.startsWith("Hello everyone. This group is ready."));
+    expect(welcomes()).toHaveLength(0);
+    expect(fakeMemberPolls.has(String(fresh.id))).toBe(false);
+    expect((await say(fresh, 1, `/start ${made.param}`)).status).toBe(200);
+    expect(fakeMemberPolls.get(String(fresh.id))).toBe(false);
+    expect(welcomes()).toHaveLength(1);
+    const next = (await groupsOf(me)).find((g) => g.title === fresh.title)!;
+    expect(await formsOf(me, next.id)).toHaveLength(2);
+  });
+
   it("still copies the setup when the group could not be told, and tells it with the next thing said", async () => {
     const { me, group } = await source("Test Setup Five");
     const made = await setupLink(me, group.id);

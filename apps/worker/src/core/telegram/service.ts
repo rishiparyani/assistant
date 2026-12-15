@@ -206,9 +206,10 @@ export async function finishSetup(
       : null;
   if (copy) await group.applySetup(actor, copy, `setup:${linked.hash}`);
   if (!setup.memberPolls)
-    // Needs the admin right the link asks for; without it the group simply keeps its polls.
+    // Needs the admin right the link asks for; when Telegram says no, the group simply keeps
+    // its polls. Telegram not reached or busy is not a no: the next delivery tries again.
     await setMemberPolls(env, chat.id, false).catch((err: unknown) => {
-      if (!(err instanceof TelegramError)) throw err;
+      if (!(err instanceof TelegramError) || (err.kind !== "refused" && err.kind !== "gone")) throw err;
     });
   await group.syncCommands().catch(() => false);
   try {

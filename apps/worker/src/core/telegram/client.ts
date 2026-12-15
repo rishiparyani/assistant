@@ -393,7 +393,7 @@ export async function deleteMessages(
 
 /** TESTS ONLY: whether members may send polls in each chat as the stand-in was last told, and whether it says no. */
 export const fakeMemberPolls = new Map<string, boolean>();
-export const fakePermissionsDown = { on: false };
+export const fakePermissionsDown = { on: false, unreachable: false };
 
 /**
  * Lets the group's members send polls of their own, or not (admins always may). Every other
@@ -401,6 +401,7 @@ export const fakePermissionsDown = { on: false };
  */
 export async function setMemberPolls(env: TelegramClientEnv, chatId: string, on: boolean): Promise<void> {
   if (isFake(env)) {
+    if (fakePermissionsDown.unreachable) throw new TelegramError(0, "unreachable");
     if (fakePermissionsDown.on) throw new TelegramError(400, "refused");
     return void fakeMemberPolls.set(chatId, on);
   }
