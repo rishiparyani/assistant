@@ -4073,6 +4073,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       return picked;
     });
+    // The drawing owed is the alarm's should this stop before it is drawn (it finds nothing
+    // owed once the drawing went through).
+    if (done.redraw) await this.wakeBy(Date.now() + 20_000);
     return done;
   }
 

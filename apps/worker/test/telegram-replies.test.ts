@@ -371,6 +371,17 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeRewrites).toHaveLength(shownBefore);
     await runDurableObjectAlarm(stubOf(chat));
     expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    // The pick is kept but the drawing is never asked for (the Worker stopped in between):
+    // the alarm draws it.
+    await runDurableObjectAlarm(stubOf(chat));
+    const group0 = stubOf(chat) as unknown as {
+      voiceTap: (c: unknown, m: number, f: string, d: string, t: string, q: number) => Promise<unknown>;
+    };
+    const cut = { id: String(chat.id), title: chat.title, type: chat.type, forum: false };
+    await group0.voiceTap(cut, menuId, String(ANU.id), "v:1", "vtap-cut", ++updateSeq);
+    expect(await now()).toBe("Test Formal");
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
     await tapOn(menuId, "v:1");
     await naming(chat, 32, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
