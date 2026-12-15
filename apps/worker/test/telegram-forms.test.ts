@@ -6,7 +6,10 @@ import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
+  fakeCommands,
+  fakeCommandsDown,
   fakeLastMessageId,
+  fakePollDown,
   fakeNext,
   fakeRewrites,
   fakeSent,
@@ -837,6 +840,187 @@ describe("Guided forms in a Telegram group", () => {
         .one(),
     );
     expect(rows.n).toBe(0);
+  });
+
+  // Decision 2026-12-15 "A form's choices as a poll".
+  it("posts the form's choices as a poll under its words, once, and reads the votes back", async () => {
+    const POLL = { ...DINNER, topic: null, poll: true, poll_question: "{Meal} on {Day}: are you in?" };
+    // A poll needs two different choices.
+    const lone = await signUp("Test Form Poll Lone");
+    const loneGroup = await link(lone, newChat("Test Form Poll Lone"));
+    expect((await setForm(lone.cookie, loneGroup.id, { ...POLL, buttons: ["I'm in"] })).status).toBe(400);
+    const { me, chat, group, msg } = await toSummary("Test Form Poll", POLL);
+    const day = shown(msg).text.match(/Day: ([^\n]+)/)?.[1] ?? "";
+    // Telegram takes the words but not the poll: the person is told, and can't change answers
+    // whose words are already posted.
+    const before = fakeSent.length;
+    const change = button(shown(msg).keyboard, "Change");
+    fakePollDown.on = true;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeSent).toHaveLength(before + 1);
+    expect(fakeSent.at(-1)!.text).toContain("From Test Anu");
+    expect(fakeSent.at(-1)!.keyboard ?? []).toEqual([]);
+    expect(shown(msg).text).toContain("didn't take the poll");
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((k) => k.text),
+    ).not.toContain("Change");
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({
+      status: "in_progress",
+      message_id: null,
+    });
+    // A tap on the Change that was showing before, arriving late, changes nothing either.
+    await tap(chat, msg, ANU, change);
+    expect(
+      shown(msg)
+        .keyboard.flat()
+        .map((k) => k.text),
+    ).toContain("Create");
+    expect(shown(msg).text).toContain("didn't take the poll");
+    // Create again posts only the poll: never the words twice. Tapped twice at once, one poll.
+    const create = button(shown(msg).keyboard, "Create");
+    await Promise.all([tap(chat, msg, ANU, create), tap(chat, msg, ANU, create)]);
+    expect(fakeSent).toHaveLength(before + 2);
+    expect(fakeSent.at(-1)).toMatchObject({
+      text: `Dinner on ${day}: are you in?`,
+      poll: { options: ["I'm in", "Can't make it"], multiple: false },
+    });
+    const [entry] = await entriesOf(me.cookie, group.id);
+    expect(entry).toMatchObject({ status: "created" });
+    // The entry points at the poll, and the votes are read there; a changed vote stands.
+    const pollId = `fake-poll-${fakeLastMessageId()}`;
+    const vote = (who: Who, option_ids: number[]) =>
+      hook({ poll_answer: { poll_id: pollId, user: who, option_ids } });
+    await vote(ANU, [0]);
+    await vote(BIJU, [0]);
+    await vote(BIJU, [1]);
+    const { messages } = await json<{
+      messages: { id: string; kind: string; poll?: { options: { text: string; people: string[] }[] } }[];
+    }>(await call(`/api/telegram/groups/${group.id}/messages`, { cookie: me.cookie }));
+    const poll = messages.find((m) => m.id === entry!.message_id)!;
+    expect(poll.kind).toBe("poll");
+    expect(poll.poll?.options).toEqual([
+      { text: "I'm in", people: ["Test Anu"] },
+      { text: "Can't make it", people: ["Test Biju"] },
+    ]);
+  });
+
+  it("posts the words again, with the poll, when the topic they were in was deleted before the poll was made", async () => {
+    const POLL = { ...DINNER, poll: true };
+    const { me, chat, group, msg } = await toSummary("Test Form Poll Topic Gone", POLL);
+    fakePollDown.on = true;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(shown(msg).text).toContain("didn't take the poll");
+    const made = fakeTopics.at(-1)!;
+    // The new topic is deleted (asked, and approved in the bot's private chat).
+    const { topics: known } = await json<{ topics: { id: string; name: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/topics`, { cookie: me.cookie }),
+    );
+    const asked = await call(
+      `/api/telegram/groups/${group.id}/topics/${known.find((t) => t.name === made.name)!.id}/delete-request`,
+      { cookie: me.cookie, body: {} },
+    );
+    expect(asked.status).toBe(201);
+    await tap(
+      { id: ANU.id, type: "private" } as unknown as Chat,
+      1,
+      ANU,
+      button(fakeSent.at(-1)!.keyboard!, "Approve"),
+    );
+    // Create again: a topic, the words in it, then the poll. Never a poll on its own.
+    const posts = fakeSent.length;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    const again = fakeTopics.at(-1)!;
+    expect(again.topic).not.toBe(made.topic);
+    const since = fakeSent.slice(posts).filter((p) => p.topic === again.topic);
+    expect(since).toHaveLength(2);
+    expect(since[0]!.text).toContain("From Test Anu");
+    expect(since[1]!.poll).toEqual({ options: ["I'm in", "Can't make it"], multiple: false });
+    expect((await entriesOf(me.cookie, group.id))[0]).toMatchObject({ status: "created" });
+  });
+
+  // Decision 2026-12-15 "The group's commands are suggested".
+  it("has Telegram suggest the group's form commands, and keeps the list right when it can't be told", async () => {
+    const me = await signUp("Test Form Hints");
+    const chat = newChat("Test Form Hints");
+    const group = await link(me, chat);
+    const shownOf = async (r: Response) => (await json<{ commands_shown: boolean }>(r)).commands_shown;
+    const HELP = { command: "help", description: "What you can send here" };
+    // From the link on, "/help" is suggested, and answers anyone in the group.
+    expect(fakeCommands.get(String(chat.id))).toEqual([HELP]);
+    await say(chat, 5, BIJU, "/help");
+    expect(fakeSent.at(-1)!.text).toBe("You can send these here:\n/help: this list");
+    expect(await shownOf(await setForm(me.cookie, group.id))).toBe(true);
+    expect(fakeCommands.get(String(chat.id))).toEqual([
+      { command: "dinner", description: "Dinner plan" },
+      HELP,
+    ]);
+    // Asked again at once, it stays quiet; later it lists the form by its title; the same
+    // message delivered again is answered once.
+    const quiet = fakeSent.length;
+    await say(chat, 6, BIJU, "/help");
+    expect(fakeSent).toHaveLength(quiet);
+    await say(chat, 60, ANU, "/help");
+    await say(chat, 60, ANU, "/help");
+    expect(fakeSent).toHaveLength(quiet + 1);
+    expect(fakeSent.at(-1)!.text).toBe("You can send these here:\n/dinner: Dinner plan\n/help: this list");
+    // A form can't take the name.
+    expect((await setForm(me.cookie, group.id, DINNER, "help")).status).toBe(400);
+    // Telegram can't be reached: the form is set all the same, and says the list wasn't.
+    fakeCommandsDown.on = true;
+    const walk = { ...DINNER, title: "Evening walk" };
+    const missed = await call(`/api/telegram/groups/${group.id}/forms/walk`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: walk,
+      idempotencyKey: "form-hints-walk-1",
+    });
+    expect(missed.status).toBe(200);
+    expect(await shownOf(missed)).toBe(false);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(2);
+    fakeCommandsDown.on = false;
+    // The same request again makes no second form, and puts the list right.
+    const again = await call(`/api/telegram/groups/${group.id}/forms/walk`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: walk,
+      idempotencyKey: "form-hints-walk-1",
+    });
+    expect(await shownOf(again)).toBe(true);
+    expect(fakeCommands.get(String(chat.id))).toEqual([
+      { command: "dinner", description: "Dinner plan" },
+      { command: "walk", description: "Evening walk" },
+      HELP,
+    ]);
+    // Two changes at once end on the list as it is, whichever reached Telegram last.
+    const { forms } = await json<{ forms: { id: string; command: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/forms`, { cookie: me.cookie }),
+    );
+    await Promise.all([
+      call(`/api/telegram/groups/${group.id}/forms/${forms.find((f) => f.command === "walk")!.id}`, {
+        method: "DELETE",
+        cookie: me.cookie,
+      }),
+      setForm(me.cookie, group.id, { ...DINNER, title: "Lunch plan" }, "lunch"),
+    ]);
+    expect(fakeCommands.get(String(chat.id))).toEqual([
+      { command: "dinner", description: "Dinner plan" },
+      { command: "lunch", description: "Lunch plan" },
+      HELP,
+    ]);
+    // Someone who didn't link the group changes nothing.
+    const other = await signUp("Test Form Hints Stranger");
+    expect((await setForm(other.cookie, group.id, DINNER, "sneak")).status).toBe(404);
+    expect(fakeCommands.get(String(chat.id))).toHaveLength(3);
+    // The group taken off the account: its forms go, and so do the suggestions.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    expect(fakeCommands.get(String(chat.id))).toEqual([]);
+    const after = fakeSent.length;
+    await say(chat, 200, BIJU, "/help");
+    expect(fakeSent).toHaveLength(after);
   });
 
   // One form for several kinds of thing (decision 2026-12-15 "Form steps that depend on an answer").

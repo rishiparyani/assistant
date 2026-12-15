@@ -107,6 +107,10 @@ export async function redeemCode(
     return null;
   }
   if (fromTgId) await telegramGroupOf(env, chat.id).noteLinker(row.user_id, fromTgId);
+  // Telegram suggests the group's commands from here on (it works without, so never held up).
+  await telegramGroupOf(env, chat.id)
+    .syncCommands()
+    .catch(() => false);
   // A group that got a new id from Telegram is still listed under the one it was linked with.
   const key = linked.key ?? chat.id;
   const listed = await env.DB.prepare(
@@ -443,21 +447,31 @@ export async function createTelegramTopic(ctx: OpUserCtx, i: { group_id: string;
 /** Asks to delete: the person's own tap in Telegram is what deletes (see `askDelete`). */
 export async function askTelegramDelete(
   ctx: OpUserCtx,
-  i: { group_id: string; topic_id?: string },
-  what: "topic" | "kept",
+  i: { group_id: string; topic_id?: string; message_ids?: string[] },
+  what: "topic" | "kept" | "messages",
 ) {
   const link = await myLink(ctx, i.group_id);
   const request = await telegramGroupOf(ctx.objects, link.chat_id).askDelete(
     { userId: ctx.user.id, source: ctx.source },
-    what === "topic" ? { what, topicId: i.topic_id ?? "" } : { what },
+    what === "topic"
+      ? { what, topicId: i.topic_id ?? "" }
+      : what === "messages"
+        ? { what, ...(i.message_ids?.length ? { messageIds: i.message_ids } : {}) }
+        : { what },
     ctx.idempotencyKey,
   );
   return { group: { id: link.id, title: link.title }, request };
 }
 
-export async function telegramDeleteRequest(ctx: OpUserCtx, i: { group_id: string; request_id: string }) {
+export async function telegramDeleteRequest(
+  ctx: OpUserCtx,
+  i: { group_id: string; delete_request_id: string },
+) {
   const link = await myLink(ctx, i.group_id);
-  const request = await telegramGroupOf(ctx.objects, link.chat_id).deleteRequest(ctx.user.id, i.request_id);
+  const request = await telegramGroupOf(ctx.objects, link.chat_id).deleteRequest(
+    ctx.user.id,
+    i.delete_request_id,
+  );
   return { group: { id: link.id, title: link.title }, request };
 }
 
@@ -509,7 +523,9 @@ export async function setTelegramForm(
     { command: i.command, spec: i.spec },
     ctx.idempotencyKey,
   );
-  return { group: { id: link.id, title: link.title }, form };
+  // Asked again on a retry too, so a list Telegram missed the first time is put right.
+  const commands_shown = await telegramGroupOf(ctx.objects, link.chat_id).suggestCommands(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, form, commands_shown };
 }
 
 export async function removeTelegramForm(ctx: OpUserCtx, i: { group_id: string; form_id: string }) {
@@ -519,7 +535,8 @@ export async function removeTelegramForm(ctx: OpUserCtx, i: { group_id: string; 
     i.form_id,
     ctx.idempotencyKey,
   );
-  return { group: { id: link.id, title: link.title }, ...out };
+  const commands_shown = await telegramGroupOf(ctx.objects, link.chat_id).suggestCommands(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out, commands_shown };
 }
 
 export async function telegramFormEntries(

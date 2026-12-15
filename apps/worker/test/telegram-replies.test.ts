@@ -384,6 +384,40 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.slice(before).filter((s) => s.text.includes("Test answer"))).toEqual([]);
   });
 
+  it("drops an answer when the messages it was handed are deleted while the model was thinking", async () => {
+    const { me, chat, group } = await ready("Test Reply Swept");
+    await naming(chat, 60, "fake_test_bot", "Test remember: the spare key is under the mat");
+    let release = () => {};
+    fakeReply.hold = new Promise<void>((r) => (release = r));
+    const answering = runDurableObjectAlarm(stubOf(chat));
+    for (let i = 0; i < 100 && fakeReply.hold; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fakeReply.hold).toBeNull();
+    // Everything outside topics is asked to be deleted, and approved from Anu's own chat.
+    const asked = await call(`/api/telegram/groups/${group.id}/messages/delete-request`, {
+      cookie: me.cookie,
+      body: {},
+    });
+    expect(asked.status).toBe(201);
+    const { request } = await json<{ request: { id: string } }>(asked);
+    await hook({
+      callback_query: {
+        id: "reply-swept-1",
+        from: ANU,
+        message: { message_id: 1, chat: { id: ANU.id, type: "private" } },
+        data: `a:${chat.id}:${request.id}:y`,
+      },
+    });
+    const before = fakeSent.length;
+    release();
+    await answering;
+    // Neither said back in the group nor kept as a note.
+    expect(fakeSent.slice(before).filter((s) => s.text.includes("Test noted"))).toEqual([]);
+    const notes = await runInDurableObject(stubOf(chat), (_o, state) =>
+      state.storage.sql.exec<{ n: number }>(`select count(*) as n from notes`).one(),
+    );
+    expect(notes.n).toBe(0);
+  });
+
   it("drops an answer when the group became another chat while the model was thinking", async () => {
     const { chat } = await ready("Test Reply Moved");
     await naming(chat, 60, "fake_test_bot", "what was said before?");
@@ -441,6 +475,26 @@ describe("The bot answering when it is addressed", () => {
     await runDurableObjectAlarm(stub);
     expect(await runDurableObjectAlarm(stub)).toBe(false);
     expect(fakeSent).toHaveLength(before);
+    const last = async () =>
+      (
+        await json<{ last: { at: string; outcome: string; why?: string } | null }>(
+          await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
+        )
+      ).last;
+    expect(await last()).toEqual({ at: expect.any(String), outcome: "nothing_said" });
+    // No model can answer: the person is told once, in reply to what they wrote, and how it
+    // went can be read (never the words, nor what the model's maker said back).
+    await naming(chat, 41, "fake_test_bot", "Test model down");
+    await runDurableObjectAlarm(stub);
+    expect(fakeSent).toHaveLength(before + 1);
+    expect(fakeSent.at(-1)).toMatchObject({
+      text: "I can't answer just now. Please try again in a while.",
+      replyTo: 41,
+    });
+    expect(await last()).toMatchObject({ outcome: "no_model", why: "the model couldn't answer" });
+    expect(JSON.stringify(await last())).not.toContain("private");
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+    expect(fakeSent).toHaveLength(before + 1);
     // A line a form is waiting for is the form's, even sent as a reply to the bot.
     const set = await call(`/api/telegram/groups/${group.id}/forms/shopping`, {
       method: "PUT",

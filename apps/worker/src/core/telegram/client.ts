@@ -191,6 +191,9 @@ export async function sendMessage(
  * Posts a poll (Telegram's own: people vote in the group). Never anonymous, so the votes can
  * be read back. Returns Telegram's ids for the message and for the poll.
  */
+/** TESTS ONLY: the stand-in says no to the next poll (and to nothing else). */
+export const fakePollDown = { on: false };
+
 export async function sendPoll(
   env: TelegramClientEnv,
   chatId: string,
@@ -198,6 +201,10 @@ export async function sendPoll(
   topic: number | null = null,
 ): Promise<{ messageId: number; at: string; pollId: string }> {
   if (isFake(env)) {
+    if (fakePollDown.on) {
+      fakePollDown.on = false;
+      throw new TelegramError(400, "refused");
+    }
     const messageId = ++fakeMessageId;
     return fakeCall(
       () =>
@@ -339,6 +346,49 @@ export async function deleteTopic(env: TelegramClientEnv, chatId: string, topic:
       () => undefined,
     );
   await post(env, "deleteForumTopic", { chat_id: chatId, message_thread_id: topic });
+}
+
+/** TESTS ONLY: the commands the stand-in was last told to suggest in each chat, and whether it says no. */
+export const fakeCommands = new Map<string, { command: string; description: string }[]>();
+export const fakeCommandsDown = { on: false };
+
+/**
+ * Tells Telegram which commands to suggest when someone in this chat types "/" (the whole
+ * list each time, so a repeat or a late call ends on what it was given; an empty list takes
+ * the chat's own suggestions away).
+ */
+export async function setCommands(
+  env: TelegramClientEnv,
+  chatId: string,
+  commands: { command: string; description: string }[],
+): Promise<void> {
+  if (isFake(env)) {
+    if (fakeCommandsDown.on) throw new TelegramError(0, "unreachable");
+    return void fakeCommands.set(chatId, commands);
+  }
+  const scope = { type: "chat", chat_id: chatId };
+  if (commands.length) await post(env, "setMyCommands", { commands, scope });
+  else await post(env, "deleteMyCommands", { scope });
+}
+
+/** TESTS ONLY: the messages the stand-in was asked to delete, newest call last. */
+export const fakeMessagesDeleted: { chatId: string; messageIds: number[] }[] = [];
+
+/**
+ * Deletes up to a hundred messages in a chat, for everyone. Telegram skips the ones it can't
+ * delete and doesn't say which; it throws when it refuses the whole call.
+ */
+export async function deleteMessages(
+  env: TelegramClientEnv,
+  chatId: string,
+  messageIds: number[],
+): Promise<void> {
+  if (isFake(env))
+    return fakeCall(
+      () => void fakeMessagesDeleted.push({ chatId, messageIds }),
+      () => undefined,
+    );
+  await post(env, "deleteMessages", { chat_id: chatId, message_ids: messageIds });
 }
 
 /** TESTS ONLY: what the stand-in bot is like, and who it finds in which chat ("<chat>:<user>"). */
