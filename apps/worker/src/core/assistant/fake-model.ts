@@ -62,6 +62,12 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
     const confidence = record.includes("test unsure") ? 0.3 : 0.9;
     return say(JSON.stringify({ choice, confidence }));
   }
+  // The bot in a Telegram group after a lookup: says back what it found (or looks again, forever).
+  if (last.role === "tool" && String(messages[0]?.content ?? "").startsWith("You answer in a group chat")) {
+    const asked = String(messages.find((m) => m.role === "user")?.content ?? "");
+    if (asked.includes("Test look up forever")) return call("read_entries", {});
+    return say(`Test found: ${String(last.content).replace(/\n/g, " / ")}`);
+  }
   // A one-line tool called before reading how: call it again, now that its description came
   // back (as a real model does).
   if (last.role === "tool") {
@@ -112,9 +118,14 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
   // The bot answering in a Telegram group (telegram/replies.ts): says back what it was asked
   // and in which voice, so a test can see both reached it; "Test silent" answers nothing.
   if (String(messages[0]?.content ?? "").startsWith("You answer in a group chat")) {
-    const text = last.content ?? "";
+    const text = messages.find((m) => m.role === "user")?.content ?? "";
     const asked = text.slice(text.lastIndexOf("<<<") + 3, text.lastIndexOf(">>>")).trim();
     if (asked.includes("Test silent")) return say("");
+    // 'Test look up read_page {"id":"…"}' looks that up when it may ("Test look up forever"
+    // never stops asking); what was found is said back further up.
+    const look = /Test look up (\w+) (\{.*\})/.exec(asked);
+    if (look && tools.some((t) => t.function.name === look[1])) return call(look[1]!, JSON.parse(look[2]!));
+    if (asked.includes("Test look up forever") && tools.length) return call("read_entries", {});
     // "Test long answer": an answer that stopped at its output limit in the middle of a word.
     if (asked.includes("Test long answer"))
       return { ...say("Test first point is done. Test second point is half wri"), cut: true };

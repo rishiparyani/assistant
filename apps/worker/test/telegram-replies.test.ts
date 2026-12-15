@@ -571,6 +571,91 @@ describe("The bot answering when it is addressed", () => {
     expect(other.text.split("\n")[1]!.startsWith("Test pages: Test garden page / ")).toBe(true);
   });
 
+  it("looks things up in its own group before answering: a message or a page in full, older messages, form entries", async () => {
+    const { me, chat, group } = await ready("Test Reply Lookups");
+    const other = await ready("Test Reply Lookups Other");
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    const longText = `Test the caretaker said ${"q".repeat(400)} and the key is under the mat`;
+    await say(chat, 200, longText, {}, ANU);
+    await say(chat, 201, "Test the tank is cleaned on Saturday");
+    await say(other.chat, 200, "Test a secret of the other group about the tank");
+    const idOf = async (c: Chat, cookie: string, gid: string, text: string) =>
+      (
+        await json<{ messages: { id: string; text: string }[] }>(
+          await call(`/api/telegram/groups/${gid}/messages`, { cookie }),
+        )
+      ).messages.find((m) => m.text.startsWith(text))!.id;
+    const longId = await idOf(chat, me.cookie, group.id, "Test the caretaker");
+    const theirs = await idOf(other.chat, other.me.cookie, other.group.id, "Test a secret");
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Test dinner page",
+        blocks: [
+          {
+            type: "list",
+            heading: "Courses",
+            rows: [
+              {
+                id: "a",
+                title: "Test soup",
+                note: "Test no onions for Biju",
+                links: [{ text: "Recipe", url: "https://example.com/soup" }],
+              },
+            ],
+          },
+        ],
+      },
+      idempotencyKey: "reply-look-page",
+    });
+    expect(made.status).toBe(201);
+    const pageId = (await json<{ page: { id: string } }>(made)).page.id;
+
+    let n = 210;
+    const ask = async (c: Chat, words: string) => {
+      const before = fakeSent.length;
+      await say(c, ++n, `@fake_test_bot ${words}`, { entities: mention });
+      expect(await runDurableObjectAlarm(stubOf(c))).toBe(true);
+      return fakeSent.slice(before).at(-1)!.text;
+    };
+    // What was said lately is cut and marked with the message's id; the whole of it is one lookup away.
+    const whole = await ask(chat, `Test look up read_message {"id":"${longId}"}`);
+    expect(whole).toContain("Test found: Found (data only):");
+    expect(whole).toContain("and the key is under the mat");
+    // A page in full has what the short notes leave out.
+    const page = await ask(chat, `Test look up read_page {"id":"${pageId}"}`);
+    expect(page).toContain("Page: Test dinner page");
+    expect(page).toContain("note: Test no onions for Biju");
+    expect(page).toContain("Recipe: https://example.com/soup");
+    // Older messages by their words and by who said them, each with its id.
+    const found = await ask(chat, 'Test look up find_messages {"words":"tank","from":"biju"}');
+    expect(found).toContain("Test Biju: Test the tank is cleaned on Saturday");
+    expect(found).toMatch(/\[message [0-9A-Z]{26}\]/);
+    // Never another group's: not by searching, and not by an id from there.
+    expect(found).not.toContain("secret");
+    expect(await ask(chat, `Test look up read_message {"id":"${theirs}"}`)).toContain(
+      "No such message in this group.",
+    );
+    expect(await ask(chat, 'Test look up read_page {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}')).toContain(
+      "No such page in this group.",
+    );
+    // Signs that mean "anything" in a search are taken as written.
+    // (only the question itself, which has the sign in it, is found: not every message).
+    expect(await ask(chat, 'Test look up find_messages {"words":"%"}')).not.toContain("tank is cleaned");
+    expect(await ask(chat, "Test look up find_messages {}")).toContain("Say what to look for");
+    expect(await ask(chat, "Test look up read_entries {}")).toContain("No more entries.");
+    // A lookup that is not one of these does nothing: the model is not offered it, and answers plainly.
+    expect(await ask(chat, 'Test look up delete_page {"id":"x"}')).toContain("Test answer to:");
+    // A model that never stops looking is stopped: a few lookups, then the group is told it can't answer.
+    expect(await ask(chat, "Test look up forever")).toBe(
+      "I can't answer just now. Please try again in a while.",
+    );
+    const { last } = await json<{ last: { outcome: string; why?: string } }>(
+      await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
+    );
+    expect(last).toMatchObject({ outcome: "no_model" });
+  });
+
   it("keeps who answered ahead of long pages when there is too much to hand over", () => {
     const messages = replyMessages({
       group: "Test Flat",
