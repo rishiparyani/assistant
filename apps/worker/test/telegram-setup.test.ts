@@ -151,7 +151,7 @@ describe("A Telegram group set up from another with one link", () => {
     expect(posts).toHaveLength(2);
     expect(posts[0]).toContain("Linked to Test Setup One's Gigspree");
     expect(posts[1]).toBe(
-      "Hello everyone. This group is ready.\n\nYou can send these here:\n/lunch: Lunch plan\n/walk: Walk plan\n/app: open this group's pages\n/help: this list\n\nWrite to me with @ and my name to ask me something.",
+      "Hello everyone. This group is ready.\n\nHere is what you can send here:\n\n/lunch: Lunch plan. I ask a few questions with buttons, then post it.\n/walk: Walk plan. I ask a few questions with buttons, then post it.\n/app: open this group's pages (the lists, plans and notes put up for it).\n/persona: pick the voice I answer in (only for the person who set me up here).\n/help: this list.\n\nTo ask me something, write to me with @ and my name, or reply to one of my messages.",
     );
     // The line with the code is never kept; the bot's own welcome is.
     const kept = await json<{ messages: { text: string; from_bot: boolean }[] }>(

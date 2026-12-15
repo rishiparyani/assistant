@@ -8,7 +8,9 @@ import { call, json, signUp } from "./http.ts";
 import {
   fakeDeleteHold,
   fakeLastMessageId,
+  fakeRewrites,
   fakeSent,
+  fakeToasts,
   fakeTyping,
   webhookSecret,
 } from "../src/core/telegram/client.ts";
@@ -279,6 +281,80 @@ describe("The bot answering when it is addressed", () => {
     ).not.toContain("Voice:");
   });
 
+  // Decision 2026-12-15 "/persona is suggested to the person who linked the group".
+  it("lists the voices as buttons on /persona, and answers no command as a question", async () => {
+    const { me, chat, group } = await ready("Test Reply Voice Menu");
+    await voice(me.cookie, group.id, "Test Cheerful", "Short and cheerful.");
+    await voice(me.cookie, group.id, "Test Formal", "Polite and exact.");
+    await turn(me.cookie, group.id, { persona: "Test Cheerful" });
+    let taps = 0;
+    const tapOn = (messageId: number, data: string, from: Who = ANU) =>
+      hook({
+        callback_query: { id: `vtap-${++taps}`, from, message: { message_id: messageId, chat }, data },
+      });
+    const keys = (k?: { text: string }[][]) => k?.map((r) => r.map((b) => b.text));
+    const picks = () =>
+      runInDurableObject(
+        stubOf(chat),
+        (_o, state) =>
+          state.storage.sql
+            .exec<{ n: number }>(`select count(*) as n from _audit where action = 'telegram.persona_pick'`)
+            .one().n,
+      );
+    // "/persona" chosen from Telegram's list (so it names the bot), as a reply to the bot: the
+    // voices come as buttons, and the command is not also answered as a question.
+    const before = fakeSent.length;
+    await say(
+      chat,
+      30,
+      "/persona@fake_test_bot",
+      {
+        entities: [{ type: "bot_command", offset: 0, length: 22 }],
+        reply_to_message: { message_id: 5, from: BOT },
+      },
+      ANU,
+    );
+    await say(chat, 31, "/help@fake_test_bot", { reply_to_message: { message_id: 5, from: BOT } });
+    expect(fakeSent).toHaveLength(before + 2);
+    const menu = fakeSent[before]!;
+    const menuId = fakeLastMessageId() - 1;
+    expect(menu.text).toBe("Answering as Test Cheerful. Pick the voice I answer in:");
+    expect(keys(menu.keyboard)).toEqual([["✓ Test Cheerful", "Test Formal"], ["Plain"]]);
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(false);
+    expect(fakeSent).toHaveLength(before + 2);
+    // Someone else's tap changes nothing.
+    const picked = await picks();
+    await tapOn(menuId, "v:1", BIJU);
+    expect(fakeToasts.at(-1)!.text).toBe("Only the person who set up the bot here can change its voice.");
+    // The one who linked it picks; the tick moves. The same tap again changes nothing more.
+    await tapOn(menuId, "v:1");
+    expect(fakeToasts.at(-1)!.text).toBe("Answering as Test Formal from now on.");
+    expect(fakeRewrites.at(-1)).toMatchObject({ messageId: menuId });
+    expect(keys(fakeRewrites.at(-1)!.keyboard)).toEqual([["Test Cheerful", "✓ Test Formal"], ["Plain"]]);
+    await tapOn(menuId, "v:1");
+    expect(await picks()).toBe(picked + 1);
+    await naming(chat, 32, "fake_test_bot", "and now?");
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");
+    // A newer list makes the old one stale; a voice taken away meanwhile isn't picked.
+    await say(chat, 33, "/persona", {}, ANU);
+    const newer = fakeLastMessageId();
+    await tapOn(menuId, "v:p");
+    expect(fakeToasts.at(-1)!.text).toBe("This list is old. Send /persona for the voices now.");
+    await call(`/api/telegram/groups/${group.id}/personas/Test%20Cheerful`, {
+      method: "DELETE",
+      cookie: me.cookie,
+    });
+    await tapOn(newer, "v:0");
+    expect(fakeToasts.at(-1)!.text).toBe("That voice is gone. Send /persona for the voices now.");
+    await tapOn(newer, "v:p");
+    expect(fakeToasts.at(-1)!.text).toBe("Answering plainly from now on.");
+    expect(
+      (await json<Replies>(await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie })))
+        .persona,
+    ).toBeNull();
+  });
+
   it("answers in the voice picked, and takes /persona only from the account that linked the group", async () => {
     const { me, chat, group } = await ready("Test Reply Voice");
     expect((await voice(me.cookie, group.id, "Test Cheerful", "Short and cheerful.")).status).toBe(200);
@@ -318,6 +394,7 @@ describe("The bot answering when it is addressed", () => {
     );
     await say(chat, 24, "/persona", {}, ANU);
     expect(fakeSent.at(-1)!.text).toContain("Answering as Test Formal.");
+    expect(fakeSent.at(-1)!.keyboard).toBeDefined();
     await naming(chat, 25, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toContain("(Polite and exact.)");

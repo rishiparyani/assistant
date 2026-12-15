@@ -1202,7 +1202,7 @@ describe("Guided forms in a Telegram group", () => {
     expect(mine()).toEqual([APP, PERSONA, HELP]);
     await say(chat, 5, BIJU, "/help");
     expect(fakeSent.at(-1)!.text).toBe(
-      "You can send these here:\n/app: open this group's pages\n/help: this list",
+      "Here is what you can send here:\n\n/app: open this group's pages (the lists, plans and notes put up for it).\n/persona: pick the voice I answer in (only for the person who set me up here).\n/help: this list.",
     );
     expect(await shownOf(await setForm(me.cookie, group.id))).toBe(true);
     expect(fakeCommands.get(String(chat.id))).toEqual([
@@ -1237,7 +1237,7 @@ describe("Guided forms in a Telegram group", () => {
     await say(chat, 60, ANU, "/help");
     expect(fakeSent).toHaveLength(quiet + 1);
     expect(fakeSent.at(-1)!.text).toBe(
-      "You can send these here:\n/dinner: Dinner plan\n/app: open this group's pages\n/help: this list",
+      "Here is what you can send here:\n\n/dinner: Dinner plan. I ask a few questions with buttons, then post it.\n/app: open this group's pages (the lists, plans and notes put up for it).\n/persona: pick the voice I answer in (only for the person who set me up here).\n/help: this list.",
     );
     // A form can't take the name.
     expect((await setForm(me.cookie, group.id, DINNER, "help")).status).toBe(400);
