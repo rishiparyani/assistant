@@ -20,6 +20,7 @@ import {
   webhookSecret,
 } from "./client.ts";
 import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "./service.ts";
+import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
 import { listPdf } from "./page-pdf.ts";
 import { ListEditSchema } from "./pages.ts";
@@ -420,6 +421,7 @@ export const telegramRoutes = new Hono<AppEnv>()
         `script-src 'nonce-${nonce}' https://telegram.org`,
         `style-src 'nonce-${nonce}'`,
         "connect-src 'self'",
+        "font-src 'self'",
         // A page's picture (its header block): any https address, never a script.
         "img-src https:",
         "base-uri 'none'",
@@ -435,6 +437,16 @@ export const telegramRoutes = new Hono<AppEnv>()
   // What a page says, for the person who opened it inside Telegram. No session: Telegram's
   // signature over the init data says who they are and which link they opened; the group's
   // object decides whether they may read it. Every "no" is the same 404.
+  // The page's letters, from here and nowhere else. They never change under a name.
+  .get(`${TELEGRAM_APP_PATH}/font/:name`, (c) => {
+    const font = PAGE_FONTS[c.req.param("name").replace(/\.woff2$/, "")];
+    if (!font) return c.notFound();
+    const bytes = Uint8Array.from(atob(font), (ch) => ch.charCodeAt(0));
+    return c.body(bytes, 200, {
+      "content-type": "font/woff2",
+      "cache-control": "public, max-age=31536000, immutable",
+    });
+  })
   .post(`${TELEGRAM_APP_PATH}/page`, async (c) => {
     const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
     let raw: unknown;
