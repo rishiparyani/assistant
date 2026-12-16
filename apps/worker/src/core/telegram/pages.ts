@@ -24,7 +24,7 @@ export interface EventItem {
 
 export type PageBlock =
   /** A heading and plain lines. */
-  | ({ type: "lines"; heading?: string; items: string[] } & Tab)
+  | ({ type: "lines"; heading?: string; items: string[]; pdf?: boolean } & Tab)
   /** The top of the page: a line under the title, a moment counted down to, a place, a picture, a short label. */
   | {
       type: "header";
@@ -531,6 +531,9 @@ export function blocksView(
     return b;
   });
 }
+
+/** What a sheet of a view's plain lines is asked for under: this, then the view's tab ("" for the first view). */
+export const LINES_SHEET = "#lines:";
 
 /** A page's words as plain sections: what the bot's own answers are handed (replies.ts). */
 export function plainSections(

@@ -55,6 +55,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ic { width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 h1 { margin: 0; font-family: var(--display); font-weight: 800; font-size: clamp(34px, 10vw, 46px); line-height: 1; letter-spacing: -0.03em; text-wrap: balance; }
 h2 { margin: 0 0 12px; font-family: var(--display); font-weight: 700; font-size: 20px; line-height: 1.15; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+h2 .chip.save { flex: 0 0 auto; align-self: center; margin: -12px 0; padding: 0 14px; background: var(--soft); box-shadow: none; font: 600 13px var(--body); letter-spacing: 0; }
+h2 .chip.save .ic { width: 16px; height: 16px; }
 h2 em { flex: 0 0 auto; font: 500 13px var(--body); color: var(--muted); font-variant-numeric: tabular-nums; }
 h3 { margin: 0 0 12px; font-family: var(--display); font-weight: 700; font-size: 22px; line-height: 1.12; letter-spacing: -0.02em; }
 ul { list-style: none; margin: 0; padding: 0; }
@@ -452,6 +454,12 @@ const SCRIPT = String.raw`
   // ---- The blocks, one drawing each.
   function lines(s) {
     var box = card(s.heading);
+    // Saved as a sheet: this view's plain lines, all of them.
+    if (s.pdf) {
+      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + (s.tab || "")); });
+      save.insertBefore(icon("down"), save.firstChild);
+      (box.querySelector("h2") || box).appendChild(save);
+    }
     s.items.forEach(function (item) { box.appendChild(row(item)); });
     return box;
   }
@@ -639,14 +647,15 @@ const SCRIPT = String.raw`
     open: open,
     send: function (block, key, edit) { change("/edit", { block: block, key: key, edit: edit }); },
     state: function () { return listState; },
-    pdf: function (block) {
-      oops("Making the PDF…");
-      ask("/pdf", { block: block }, 20000).then(function (r) {
-        if (!(r.status === 200 && r.body && r.body.url)) return oops("Couldn't make the PDF. Try again.");
-        try { app.downloadFile({ url: r.body.url, file_name: r.body.name }); } catch (e) { open(r.body.url); }
-      }, function () { oops("Couldn't make the PDF. Check your connection."); });
-    },
+    pdf: pdfOf,
   });
+  function pdfOf(block) {
+    oops("Making the PDF…");
+    ask("/pdf", { block: block }, 20000).then(function (r) {
+      if (!(r.status === 200 && r.body && r.body.url)) return oops("Couldn't make the PDF. Try again.");
+      try { app.downloadFile({ url: r.body.url, file_name: r.body.name }); } catch (e) { open(r.body.url); }
+    }, function () { oops("Couldn't make the PDF. Check your connection."); });
+  }
   // ---- Photos and videos. A file goes from here straight to where it is kept, at an address
   // the app gives for that one file; the app is then told, and checks for itself. What is
   // being sent belongs to the page it was added on, wherever the person has moved to since.
