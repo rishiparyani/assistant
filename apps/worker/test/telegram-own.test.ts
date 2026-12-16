@@ -395,6 +395,20 @@ describe("Telegram groups: each person's own lines on a page", () => {
     expect((await own(BIJU, { key: "n:test eli", name: "Test Eli" }, "", [], 43)).status).toBe(200);
     expect((await seen(ANU)).people).toHaveLength(3);
 
+    // A part kept under its person, changed and then taken off by someone else: the change
+    // sent again late does not bring it back. Nor does one from before the part became theirs.
+    const bk = (await seen(ANU)).people.find((p) => p.name === "Test Biju")!.key;
+    await own(ANU, { key: bk, name: "Test Biju" }, "Tea stall", ["Four kettles"], 44);
+    await own(ANU, { key: bk, name: "Test Biju" }, "", [], 45);
+    await own(ANU, { key: bk, name: "Test Biju" }, "Tea stall", ["Four kettles"], 44);
+    expect((await parts(ANU)).map((p) => p[0])).toEqual(["Test Chitra", "Test Anu"]);
+    await own(ANU, { name: "Test Biju" }, "Tea stall", ["One kettle"], 46);
+    await own(BIJU, undefined, "Tea stall", ["Two kettles"], 47);
+    await own(ANU, { name: "Test Biju" }, "Tea stall", ["Old"], 46);
+    await own(ANU, { key: String(BIJU.id), name: "Test Biju" }, "Tea stall", ["Older"], 45);
+    expect((await parts(ANU)).at(-1)).toEqual(["Test Biju", "Tea stall", "Two kettles", false]);
+    expect((await parts(ANU)).map((p) => p[0])).toEqual(["Test Chitra", "Test Anu", "Test Biju"]);
+
     // No name, too long a name, not a name, another block, a stranger: all the same "no".
     expect((await own(ANU, { name: "  " }, "", ["A"], 50)).status).toBe(404);
     expect((await own(ANU, { name: "x".repeat(61) }, "", ["A"], 51)).status).toBe(404);
@@ -415,7 +429,7 @@ describe("Telegram groups: each person's own lines on a page", () => {
     expect((await seen(BIJU)).names).toBeUndefined();
     expect((await own(BIJU, { name: "Test Chitra" }, "", [], 60)).status).toBe(404);
     expect((await own(BIJU, { name: "Test Fay" }, "", ["A"], 61)).status).toBe(404);
-    expect((await parts(ANU)).map((p) => p[0])).toEqual(["Test Chitra", "Test Biju", "Test Anu"]);
+    expect((await parts(ANU)).map((p) => p[0])).toEqual(["Test Chitra", "Test Anu", "Test Biju"]);
 
     // The sheet of everyone's parts holds them all, each under its name.
     await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
@@ -433,7 +447,7 @@ describe("Telegram groups: each person's own lines on a page", () => {
     expect(sheet.status).toBe(200);
     const file = await call(new URL((await json<{ url: string }>(sheet)).url).pathname);
     const text = String.fromCharCode(...new Uint8Array(await file.arrayBuffer()));
-    for (const words of ["TEST CHITRA", "A tent", "TEST BIJU", "Three kettles", "TEST ANU", "Four cakes"])
+    for (const words of ["TEST CHITRA", "A tent", "TEST BIJU", "Two kettles", "TEST ANU", "Four cakes"])
       expect(text).toContain(words);
   });
 });

@@ -5106,7 +5106,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       const theirs = whose.who === viewer.tgId;
       const slot = `${OWN_SLOT}${own.block}`;
-      const part = theirs ? "" : whose.who;
+      // Counted under the part's name, which stays the same whether the part is kept under the
+      // name or under the person, there or taken off: an older change sent again stays older.
+      const part = theirs ? "" : ownKey(whose.name);
       const seen = this.sql
         .exec<{
           seq: number | null;
