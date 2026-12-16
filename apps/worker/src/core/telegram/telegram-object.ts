@@ -29,6 +29,7 @@ import {
   setCommands,
   editKeyboard,
   editMessage,
+  fetchFile,
   fileToken,
   isMember,
   pinMessage,
@@ -576,6 +577,9 @@ const MIGRATIONS: Migrations = [
     at text not null
   );
   `,
+  // Telegram's id for a picture a message carried (never the picture): the bot, asked by the
+  // group's linker, can put it behind the top of a page.
+  `alter table messages add column picture text;`,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -925,6 +929,8 @@ export interface IncomingMessage {
   topic?: number | null;
   /** That topic's name as this message carried it (the name it was made with), if it did. */
   topicName?: string | null;
+  /** Telegram's id for a picture it carries that could go behind the top of a page, if any. */
+  picture?: string | null;
   /** A command it is ("/name", nothing after it), without the slash. */
   command?: string | null;
   /** It names the bot, or replies to something the bot said (Telegram's own marks for both). */
@@ -1246,10 +1252,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // A topic is known from the first thing said in it (its name may come later).
       if (m.topic != null) this.seeTopic(m.topic, { found: m.topicName ?? "" });
       this.sql.exec(
-        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at, topic)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at, topic, picture)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (tg_id) do update set
-           text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at
+           text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at,
+           picture = excluded.picture
          where excluded.edited_at is not null
            and (messages.edited_at is null or excluded.edited_at > messages.edited_at)`,
         ulid(),
@@ -1262,6 +1269,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         m.replyTo,
         m.editedAt,
         m.topic ?? null,
+        m.picture ?? null,
       );
       this.prune();
       // A form's command starts a run; a line from someone whose run waits for one answers it.
@@ -4188,7 +4196,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const bytes = set.bytes ? new Uint8Array(set.bytes) : null;
     const mime = bytes ? pictureKind(bytes) : null;
     if (bytes && (!mime || bytes.length > BACKDROP_MAX)) return null;
-    this.ctx.storage.transactionSync(() => {
+    this.putBackdropAs(pageId, viewer, bytes, mime, set.seq);
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * The picture set or taken away as one person in the group, kept in the record; the caller
+   * has checked they may. `seq` as in backdropPage: an older or repeated number changes nothing.
+   */
+  private putBackdropAs(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    bytes: Uint8Array | null,
+    mime: string | null,
+    seq: number,
+  ): "done" | "same" {
+    return this.ctx.storage.transactionSync(() => {
       const seen = this.sql
         .exec<{
           seq: number | null;
@@ -4199,16 +4222,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
           viewer.tgId,
         )
         .one().seq;
-      if (seen !== null && seen >= set.seq) return;
+      if (seen !== null && seen >= seq) return "same";
       this.sql.exec(
         `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
          on conflict (page_id, block, item, who) do update set seq = ?4`,
         pageId,
         BACKDROP_SLOT,
         viewer.tgId,
-        set.seq,
+        seq,
       );
-      if (!this.keepBackdrop(pageId, bytes, mime)) return;
+      if (!this.keepBackdrop(pageId, bytes, mime)) return "same";
       this.note(
         { id: viewer.tgId, name: viewer.name },
         "backdrop",
@@ -4220,8 +4243,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         { userId: null, source: "link" },
         { action: "telegram.page_backdrop", entityType: "telegram_page", entityId: pageId, after: {} },
       );
+      return "done";
     });
-    return this.pageSeen(pageId, viewer.tgId);
   }
 
   /** Keeps the picture, or with none lets it go; false when there was nothing to let go. Inside the caller's step. */
@@ -4929,7 +4952,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     asked: { tgIds: number[]; topic: number | null },
     still: () => boolean,
   ): Promise<string | null> {
-    if (name !== "set_label" && name !== "set_time" && name !== "set_own") return null;
+    if (name !== "set_label" && name !== "set_time" && name !== "set_own" && name !== "set_backdrop")
+      return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
@@ -4958,6 +4982,53 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
+    if (name === "set_backdrop") {
+      const viewer = { tgId: who.from_id, name: who.from_name };
+      if (!this.listRights(pageId, who.from_id).owner)
+        return `Not done: only the person who linked this group to the app may set or take away the picture behind the top of a page, and ${who.from_name} is not that person. Nothing changed.`;
+      if (a.clear === true) {
+        const went = this.putBackdropAs(pageId, viewer, null, null, Date.now());
+        return went === "done"
+          ? `Done: "${page.title}" has no picture behind its top now.`
+          : `Nothing to change: "${page.title}" has no picture behind its top.`;
+      }
+      // The picture sent with what they wrote to the bot, else the one in the message that answers.
+      const mine = asked.tgIds
+        .map(
+          (tg) =>
+            this.sql
+              .exec<{
+                picture: string | null;
+                reply_to: number | null;
+              }>(`select picture, reply_to from messages where tg_id = ?`, tg)
+              .toArray()[0],
+        )
+        .reverse();
+      const replied = mine.find((m) => m?.reply_to != null)?.reply_to ?? null;
+      const picture =
+        mine.find((m) => m?.picture)?.picture ??
+        (replied === null
+          ? null
+          : (this.sql
+              .exec<{ picture: string | null }>(`select picture from messages where tg_id = ?`, replied)
+              .toArray()[0]?.picture ?? null));
+      if (!picture)
+        return `Not done: there is no picture to use. It must come with the message that asks, or be in the message that one replies to, and weigh at most ${BACKDROP_MAX / 1000} KB (a photo sent the usual way does; a large one sent as a file does not). Nothing changed.`;
+      // Its place among their changes is when it was asked, not when Telegram handed the
+      // picture over: something they chose on the page meanwhile is newer and stays.
+      const seq = Date.now();
+      const got = await fetchFile(this.env, picture, BACKDROP_MAX);
+      if (!still() || !this.pageRow(pageId))
+        return "Not done: answering here was turned off, or the page was taken down. Nothing changed.";
+      if (got === "heavy")
+        return `Not done: that picture is too heavy (at most ${BACKDROP_MAX / 1000} KB). Sent as a photo rather than as a file it will fit. Nothing changed.`;
+      const mime = got ? pictureKind(got) : null;
+      if (!got || !mime)
+        return "Not done: Telegram could not give that picture just now, or it is not a JPEG, PNG or WebP. Nothing changed.";
+      return this.putBackdropAs(pageId, viewer, got, mime, seq) === "done"
+        ? `Done: that picture is now behind the top of "${page.title}".`
+        : "Not done: a newer change of theirs to that picture is already in. Nothing changed.";
+    }
     if (name === "set_own") {
       const asks = typeof a.block === "string" ? a.block.trim().toLowerCase() : "";
       const blocks = ((JSON.parse(page.body) as PageBody).blocks ?? []).flatMap((b) =>

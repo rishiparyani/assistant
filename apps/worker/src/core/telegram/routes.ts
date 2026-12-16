@@ -106,6 +106,27 @@ const personName = (u: TgUser | undefined) =>
   [u?.first_name, u?.last_name].filter(Boolean).join(" ").trim() || u?.username || "";
 const nameOf = (m: TgMessage) => personName(m.from) || m.sender_chat?.title || "Someone";
 
+/**
+ * Telegram's id for the picture a message carries, if it has one small enough to go behind the
+ * top of a page: the largest size of a photo that fits, or a picture sent as a file. Only the
+ * id is kept, never the picture.
+ */
+function pictureOf(m: TgMessage): string | null {
+  type Size = { file_id?: unknown; width?: number; height?: number; file_size?: number };
+  const ok = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 300;
+  const sizes = (Array.isArray(m.photo) ? (m.photo as Size[]) : [])
+    .filter((s) => ok(s?.file_id) && (s.file_size ?? 0) <= BACKDROP_MAX)
+    .sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0));
+  if (sizes[0]) return sizes[0].file_id as string;
+  const d = m.document as { file_id?: unknown; mime_type?: string; file_size?: number } | undefined;
+  return d &&
+    ok(d.file_id) &&
+    /^image\/(jpeg|png|webp)$/.test(d.mime_type ?? "") &&
+    (d.file_size ?? Infinity) <= BACKDROP_MAX
+    ? d.file_id
+    : null;
+}
+
 /** A delivered message reduced to what is kept; null for one with nothing to keep. */
 export function toIncoming(m: TgMessage): IncomingMessage | null {
   const kind = typeof m.text === "string" ? "text" : (KINDS.find((k) => m[k] !== undefined) ?? null);
@@ -125,6 +146,7 @@ export function toIncoming(m: TgMessage): IncomingMessage | null {
     editedAt: m.edit_date ? new Date(m.edit_date * 1000).toISOString() : null,
     topic,
     topicName: topic === null ? null : (m.reply_to_message?.forum_topic_created?.name ?? null),
+    picture: pictureOf(m),
   };
 }
 
