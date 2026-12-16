@@ -1337,7 +1337,7 @@ describe("Telegram groups: pages", () => {
       expect(new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4))).toBe("wOF2");
     }
     expect((await call(`${APP}/font/other.woff2`)).status).toBe(404);
-    expect(csp).toContain("img-src https:");
+    expect(csp).toContain("img-src 'self' https:");
     expect(res.headers.get("cache-control")).toBe("no-store");
     const html = await res.text();
     expect(html).toContain(`<script nonce="${nonce}"`);
