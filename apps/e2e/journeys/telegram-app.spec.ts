@@ -964,3 +964,89 @@ test("the bar of tabs: every name whole, every tab its own drawing, and moved si
   await expectNoSideways(page);
   expect(errors).toEqual([]);
 });
+
+test("reminders: shown on the first view, taken off and added by those who may, as many as they like", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  let items = ["m60", "d1@23:00"];
+  let canSet = true;
+  const sent: { item: string; on: boolean }[] = [];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      reminders: { items, can_set: canSet },
+      blocks: [
+        { type: "header", at: at(100 * HOUR), place: "Test Hall" },
+        { type: "lines", heading: "Plan", items: ["Doors at six"] },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  let fail = 1;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    const m = route.request().postDataJSON() as { block: string; item: string; on: boolean };
+    expect(m.block).toBe("#remind");
+    // The first try is lost on the way: it is sent again by itself, the same change.
+    if (fail-- > 0) return route.abort();
+    sent.push({ item: m.item, on: m.on });
+    items = m.on ? [...items.filter((r) => r !== m.item), m.item] : items.filter((r) => r !== m.item);
+    await route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+
+  // Soonest last: the one furthest from the moment is first.
+  const rows = page.locator(".rem .line");
+  await expect(rows).toHaveText(["The day before at 11:00 PM", "1 hour before"]);
+  const off = page.getByRole("button", { name: "Take off: 1 hour before" });
+  const box = (await off.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await off.click();
+  await expect(rows).toHaveText(["The day before at 11:00 PM"]);
+  await expect.poll(() => sent).toEqual([{ item: "m60", on: false }]);
+
+  // Another one, so long before the start.
+  await page.getByRole("button", { name: "Add a reminder" }).click();
+  const sheet = page.getByRole("dialog", { name: "Add a reminder" });
+  await sheet.getByLabel("How long before").fill("3");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(rows).toHaveText(["The day before at 11:00 PM", "3 hours before"]);
+  // And one at a time of day; the same one again is not added twice.
+  for (const again of [false, true]) {
+    await page.getByRole("button", { name: "Add a reminder" }).click();
+    await sheet.getByRole("button", { name: "At a time of day" }).click();
+    await sheet.getByLabel("Which day").selectOption("2");
+    await sheet.getByLabel("Time").fill("09:30");
+    await sheet.getByRole("button", { name: "Add", exact: true }).click();
+    if (again) await expect(page.getByText("That reminder is already there.")).toBeVisible();
+  }
+  await expect(rows).toHaveText(["2 days before at 9:30 AM", "The day before at 11:00 PM", "3 hours before"]);
+  expect(sent.slice(1)).toEqual([
+    { item: "m180", on: true },
+    { item: "d2@09:30", on: true },
+  ]);
+  // Many: every one is there, and nothing runs off the side.
+  items = [...items, ...Array.from({ length: 20 }, (_, i) => `m${200 + i}`)];
+  await page.reload();
+  await expect(rows).toHaveCount(23);
+  await expectNoSideways(page);
+
+  // Someone who only reads sees them, with nothing to tap; with none, nothing is shown at all.
+  canSet = false;
+  items = ["m60"];
+  await page.reload();
+  await expect(rows).toHaveText(["1 hour before"]);
+  await expect(page.getByRole("button", { name: /Take off|Add a reminder/ })).toHaveCount(0);
+  items = [];
+  await page.reload();
+  await expect(page.getByText("Doors at six")).toBeVisible();
+  await expect(page.getByText("Reminders")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

@@ -1,42 +1,103 @@
-// The evening before a page's moment, the bot says so in its topic (decision "The evening
-// before"). Fake data only: made-up people and words.
+// The bot reminds a group of a page's moments in its topic, when the page's reminders say
+// (decision "Reminders the group sets"). Fake data only: made-up people and words.
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeLastMessageId, fakeSent } from "../src/core/telegram/client.ts";
-import { eveningBefore } from "../src/core/telegram/pages.ts";
+import { fakeLastMessageId, fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
+import {
+  readReminder,
+  remindAt,
+  remindDue,
+  reminderWords,
+  remindersOf,
+  type PageBody,
+} from "../src/core/telegram/pages.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said, tap } from "./telegram-kit.ts";
 
+const APP = "/api/telegram/app";
 const stubOf = (chat: Chat) =>
   (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
-/** A day some days from now, as a page writes it, on India's clock. */
+/** A day some days from now, as a page writes it. */
 const dayIn = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+const iso = (at: string) => new Date(at).toISOString();
 const waitingFor = (chat: Chat) =>
   runInDurableObject(stubOf(chat), (_o, state) =>
     state.storage.sql
-      .exec<{ text: string }>(`select text from page_tells where kind = 'remind'`)
+      .exec<{ text: string }>(`select text from page_tells where kind = 'remind' order by text`)
       .toArray()
       .map((r) => r.text),
   );
-/** The evening comes: what is waiting is now due. */
-const evening = async (chat: Chat) => {
+/** Its time comes: what is waiting is now due. */
+const comes = async (chat: Chat) => {
   await runInDurableObject(stubOf(chat), async (_o, state) => {
     state.storage.sql.exec(`update page_tells set due_at = '2000-01-01T00:00:00.000Z' where kind = 'remind'`);
     await state.storage.setAlarm(Date.now() + 1000);
   });
   await runDurableObjectAlarm(stubOf(chat));
 };
+async function initData(userId: number, startParam: string, name: string) {
+  const fields: [string, string][] = [
+    ["auth_date", String(Math.floor(Date.now() / 1000))],
+    ["user", JSON.stringify({ id: userId, first_name: name })],
+    ["start_param", startParam],
+  ];
+  const hash = (await initDataHash({ TELEGRAM_FAKE: "1" }, fields))!;
+  return new URLSearchParams([...fields, ["hash", hash]]).toString();
+}
 
-describe("Telegram groups: the evening before", () => {
-  it("is six the day before, on the moment's own clock", () => {
-    expect(eveningBefore("2031-03-08T19:30:00+05:30")).toBe("2031-03-07T18:00:00+05:30");
-    expect(eveningBefore("2031-03-01T00:15:00+05:30")).toBe("2031-02-28T18:00:00+05:30");
-    expect(eveningBefore("2032-01-01T09:00:00Z")).toBe("2031-12-31T18:00:00Z");
-    expect(eveningBefore("tomorrow")).toBeNull();
+describe("Telegram groups: reminders", () => {
+  it("knows when each reminder of a moment is due, on the moment's own clock", () => {
+    expect(readReminder("m60")).toEqual({ minutes: 60 });
+    expect(readReminder("d1@23:00")).toEqual({ days: 1, time: "23:00" });
+    for (const bad of ["", "m0", "m", "d1", "d1@24:00", "d1@9:00", "h2", "m60 ", "d100@10:00"])
+      expect(readReminder(bad), bad).toBeNull();
+    expect(remindAt("2031-03-08T19:30:00+05:30", "d1@23:00")).toBe(iso("2031-03-07T23:00:00+05:30"));
+    expect(remindAt("2031-03-01T00:15:00+05:30", "d1@23:00")).toBe(iso("2031-02-28T23:00:00+05:30"));
+    expect(remindAt("2032-01-01T09:00:00Z", "d2@08:30")).toBe("2031-12-30T08:30:00.000Z");
+    expect(remindAt("2031-03-08T19:30:00+05:30", "m60")).toBe(iso("2031-03-08T18:30:00+05:30"));
+    expect(remindAt("2031-03-08T19:30:00+05:30", "m1500")).toBe(iso("2031-03-07T18:30:00+05:30"));
+    // A moment that is only a day has no hour to count back from; one in another shape has nothing.
+    expect(remindAt("2031-03-08T00:00:00+05:30", "m60")).toBeNull();
+    expect(remindAt("2031-03-08T00:00:00+05:30", "d1@23:00")).toBe(iso("2031-03-07T23:00:00+05:30"));
+    expect(remindAt("tomorrow", "m60")).toBeNull();
+    expect(reminderWords("m60")).toBe("1 hour before");
+    expect(reminderWords("m45")).toBe("45 min before");
+    expect(reminderWords("m90")).toBe("1 h 30 min before");
+    expect(reminderWords("m2880")).toBe("2 days before");
+    expect(reminderWords("d1@23:00")).toBe("The day before at 11:00 PM");
+    expect(reminderWords("d0@09:05")).toBe("On the day at 9:05 AM");
+
+    const body: PageBody = {
+      sections: [],
+      blocks: [
+        { type: "header", at: "2031-03-08T19:30:00+05:30" },
+        {
+          type: "events",
+          heading: "The day",
+          items: [
+            { title: "Setting up", at: "2031-03-08T16:00:00+05:30" },
+            { title: "Trying it out", at: "2031-03-05T18:00:00+05:30" },
+          ],
+        },
+      ],
+    };
+    // The usual two; a dated thing on the page's own day is not told of apart the night before.
+    expect(remindersOf(body)).toEqual(["d1@23:00", "m60"]);
+    expect(remindDue(body).map((d) => [d.target.title, d.reminder])).toEqual([
+      ["Trying it out", "d1@23:00"],
+      ["Trying it out", "m60"],
+      [null, "d1@23:00"],
+      ["Setting up", "m60"],
+      [null, "m60"],
+    ]);
+    expect(remindersOf({ ...body, remind: false })).toEqual([]);
+    expect(remindersOf({ ...body, remind: false, reminders: ["m30"] })).toEqual(["m30"]);
+    // One that would come at its moment or after it says nothing.
+    expect(remindDue({ ...body, reminders: ["d0@23:00"] }).map((d) => d.target.title)).toEqual([]);
   });
 
-  it("says once what is tomorrow and who has not answered, and keeps quiet when it should", async () => {
+  it("says each in its turn, once, naming who has not answered, and keeps quiet when it should", async () => {
     const me = await signUp("Test Tele Remind");
     const { chat, group } = await link(me, newChat("Test Remind Lane"));
     await hook(said(chat, 900, "I'm here", { from: ANU }));
@@ -67,8 +128,7 @@ describe("Telegram groups: the evening before", () => {
         heading: "The day",
         items: [
           { title: "Doors", at: `${day}T18:30:00+05:30` },
-          { title: "Setting up", at: `${day}T16:00:00+05:30` },
-          { title: "Clearing up", at: `${dayIn(6)}T10:00:00+05:30` },
+          { title: "Setting up", at: `${day}T16:00:00+05:30`, place: "Back gate" },
         ],
       },
     ];
@@ -83,31 +143,26 @@ describe("Telegram groups: the evening before", () => {
       return (await json<{ page: { id: string } }>(res)).page.id;
     };
     const at = `${day}T19:30:00+05:30`;
-    const want = new Date(`${dayIn(4)}T18:00:00+05:30`).toISOString();
+    const night = iso(`${dayIn(4)}T23:00:00+05:30`);
 
-    // Not asked for: nothing waits. Asked for: one thing, for the evening before.
-    const quiet = await put("tele-remind-quiet", { blocks: blocks(at) });
+    // With nothing said about reminders: the usual two, and the first of them waits. None asked for: none.
+    await put("tele-remind-none", { blocks: blocks(at), remind: false });
     expect(await waitingFor(chat)).toEqual([]);
-    const page = await put("tele-remind-page", {
-      blocks: blocks(at),
-      remind: true,
-      remind_skip: ["Called off"],
+    const page = await put("tele-remind-page", { blocks: blocks(at), remind_skip: ["Called off"] });
+    expect(await waitingFor(chat)).toEqual([night]);
+    // Saved again, it is still one thing.
+    await put("tele-remind-again", { blocks: blocks(at), remind_skip: ["Called off"] }, page);
+    expect(await waitingFor(chat)).toEqual([night]);
+    // A moment so near that all its reminders are past: nothing is said late.
+    await put("tele-remind-late", {
+      blocks: [{ type: "header", at: `${new Date(Date.now() + 600_000).toISOString().slice(0, 19)}+00:00` }],
     });
-    expect(await waitingFor(chat)).toEqual([want]);
-    // Saved again, it is still one thing; moved a day, it is for the new evening.
-    await put("tele-remind-again", { blocks: blocks(at), remind: true, remind_skip: ["Called off"] }, page);
-    expect(await waitingFor(chat)).toEqual([want]);
-    // A moment whose evening before is already past: nothing is said late.
-    const late = await put("tele-remind-late", {
-      blocks: [{ type: "header", at: `${dayIn(0)}T23:59:00+05:30` }],
-      remind: true,
-    });
-    expect(await waitingFor(chat)).toEqual([want]);
+    expect(await waitingFor(chat)).toEqual([night]);
 
-    const before = fakeSent.length;
-    await evening(chat);
+    let before = fakeSent.length;
+    await comes(chat);
     await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
-    const told = fakeSent.at(-1)!;
+    let told = fakeSent.at(-1)!;
     expect(told.text).toBe(
       'Tomorrow: Street party\n7:30 PM (to be confirmed) · Test Hall\n4:00 PM  Setting up\n6:30 PM  Doors\n\nStill to answer "Coming on Saturday?": Test Biju',
     );
@@ -115,46 +170,145 @@ describe("Telegram groups: the evening before", () => {
     expect(told.mentions).toEqual([
       { offset: told.text.length - "Test Biju".length, length: "Test Biju".length, userId: String(BIJU.id) },
     ]);
-    expect(await waitingFor(chat)).toEqual([]);
-    // Said for that evening: saving the page again, or the alarm again, says nothing more.
-    await put("tele-remind-third", { blocks: blocks(at), remind: true }, page);
-    expect(await waitingFor(chat)).toEqual([]);
+    // Said: the next one waits in its place, and the alarm again says nothing more.
+    const setUp = iso(`${day}T15:00:00+05:30`);
+    expect(await waitingFor(chat)).toEqual([setUp]);
+    await put("tele-remind-third", { blocks: blocks(at), remind_skip: ["Called off"] }, page);
+    expect(await waitingFor(chat)).toEqual([setUp]);
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.length).toBe(before + 1);
 
-    // Called off by then: nothing is said. Turned off by then: nothing either.
-    const off = await put("tele-remind-off", {
-      blocks: blocks(at, "Called off"),
-      remind: true,
-      remind_skip: ["called off"],
-    });
-    const dropped = await put("tele-remind-dropped", { blocks: blocks(at), remind: true });
-    await put("tele-remind-dropped-2", { blocks: blocks(at) }, dropped);
-    expect(await waitingFor(chat)).toEqual([want]);
-    const then = fakeSent.length;
-    await evening(chat);
-    await vi.waitFor(async () => expect(await waitingFor(chat)).toEqual([]));
-    expect(fakeSent.length).toBe(then);
-    void quiet;
-    void late;
-    void off;
+    // An hour before a dated thing: its own line, with its own place, and nobody named (nothing asks about it).
+    await comes(chat);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 2));
+    told = fakeSent.at(-1)!;
+    expect(told.text).toBe("In 1 hour: Setting up\n4:00 PM · Back gate");
+    expect(told.mentions ?? []).toEqual([]);
+    expect(await waitingFor(chat)).toEqual([iso(`${day}T17:30:00+05:30`)]);
+
+    // Called off by the time it comes: nothing is said, and the one after waits.
+    await put("tele-remind-off", { blocks: blocks(at, "Called off"), remind_skip: ["called off"] }, page);
+    before = fakeSent.length;
+    await comes(chat);
+    await vi.waitFor(async () => expect(await waitingFor(chat)).toEqual([iso(`${day}T18:30:00+05:30`)]));
+    expect(fakeSent.length).toBe(before);
+    // Its day moved: what waits is for the new day.
+    const moved = `${dayIn(9)}T19:30:00+05:30`;
+    await put("tele-remind-moved", { blocks: [{ type: "header", at: moved }] }, page);
+    expect(await waitingFor(chat)).toEqual([iso(`${dayIn(8)}T23:00:00+05:30`)]);
   });
-  it("is still owed when the page is saved after its evening came and before it could be said", async () => {
+
+  it("is added to and taken off from the page by the people of the group, and a page saved afresh keeps what they set", async () => {
+    const me = await signUp("Test Tele Remind Set");
+    const { chat, group } = await link(me, newChat("Test Remind Set Lane"));
+    await hook(said(chat, 950, "I'm here", { from: ANU }));
+    const at = `${dayIn(6)}T19:30:00+05:30`;
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { title: "Street party", notify: true, blocks: [{ type: "header", at }] },
+      idempotencyKey: "tele-set-1",
+    });
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    type Seen = { page: { reminders?: { items: string[]; can_set: boolean } } };
+    const mark = async (who: typeof ANU, item: string, on: boolean, seq: number) =>
+      call(`${APP}/mark`, {
+        body: { init_data: await initData(who.id, param, who.first_name), block: "#remind", item, on, seq },
+      });
+    const seen = async (who: typeof ANU) =>
+      (
+        await json<Seen>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, param, who.first_name) } }),
+        )
+      ).page.reminders;
+    expect(await seen(ANU)).toEqual({ items: ["d1@23:00", "m60"], can_set: true });
+
+    // One more, as early as they like; the soonest of them all is what waits.
+    const before = fakeSent.length;
+    expect((await mark(ANU, "d3@09:00", true, 10)).status).toBe(200);
+    expect((await seen(BIJU))!.items).toEqual(["d1@23:00", "m60", "d3@09:00"]);
+    expect(await waitingFor(chat)).toEqual([iso(`${dayIn(3)}T09:00:00+05:30`)]);
+    // The same change sent again, and an older one of theirs arriving late, change nothing.
+    await mark(ANU, "d3@09:00", true, 10);
+    await mark(ANU, "d3@09:00", false, 9);
+    expect((await seen(ANU))!.items).toEqual(["d1@23:00", "m60", "d3@09:00"]);
+    // The group is told, once, in words.
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    expect(fakeSent.at(-1)!.text).toBe(
+      'Test Anu added a reminder to "Street party": 3 days before at 9:00 AM',
+    );
+    // Many more: there is no end to how many.
+    for (let i = 0; i < 30; i++) expect((await mark(BIJU, `m${100 + i}`, true, 100 + i)).status).toBe(200);
+    expect((await seen(ANU))!.items.length).toBe(33);
+    for (let i = 0; i < 30; i++) await mark(BIJU, `m${100 + i}`, false, 200 + i);
+    // Taken off, down to none: nothing waits.
+    for (const [k, r] of ["d3@09:00", "d1@23:00", "m60"].entries()) await mark(BIJU, r, false, 300 + k);
+    expect((await seen(ANU))!.items).toEqual([]);
+    expect(await waitingFor(chat)).toEqual([]);
+    await mark(BIJU, "m120", true, 400);
+    expect(await waitingFor(chat)).toEqual([new Date(Date.parse(at) - 120 * 60_000).toISOString()]);
+
+    // Not a shape of reminder, a guest, someone outside the group: all the same "no".
+    expect((await mark(ANU, "in a while", true, 500)).status).toBe(404);
+    const guests = await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Anu"] },
+      idempotencyKey: "tele-set-guests",
+    });
+    expect(guests.status).toBe(200);
+    expect((await mark(ANU, "m30", true, 501)).status).toBe(404);
+    expect((await seen(ANU))!.can_set).toBe(false);
+    expect((await mark({ id: 699, first_name: "Test Stranger" }, "m30", true, 502)).status).toBe(404);
+    expect((await seen(BIJU))!.items).toEqual(["m120"]);
+
+    // The page written afresh without a word about reminders keeps the group's; told "none", it has none.
+    const save = async (key: string, extra: Record<string, unknown>) =>
+      call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+        method: "PUT",
+        cookie: me.cookie,
+        body: { title: "Street party", blocks: [{ type: "header", at }], ...extra },
+        idempotencyKey: key,
+      });
+    expect((await save("tele-set-2", {})).status).toBe(200);
+    expect((await seen(BIJU))!.items).toEqual(["m120"]);
+    expect((await save("tele-set-3", { reminders: ["d1@20:00", "m15"] })).status).toBe(200);
+    expect((await seen(BIJU))!.items).toEqual(["d1@20:00", "m15"]);
+    expect((await save("tele-set-4", { reminders: ["soon"] })).status).toBe(400);
+    expect((await save("tele-set-5", { remind: false })).status).toBe(200);
+    expect((await seen(BIJU))!.items).toEqual([]);
+    // A page with no moment has no reminders to set.
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: { title: "Street party", blocks: [{ type: "lines", items: ["Soon"] }] },
+          idempotencyKey: "tele-set-6",
+        })
+      ).status,
+    ).toBe(200);
+    expect(await seen(BIJU)).toBeUndefined();
+    expect((await mark(BIJU, "m30", true, 600)).status).toBe(404);
+  });
+
+  it("is still owed when the page is saved after its time came and before it could be said", async () => {
     const me = await signUp("Test Tele Remind Owed");
     const { chat, group } = await link(me, newChat("Test Remind Owed Lane"));
-    // A moment a few hours off, on a clock where its evening before has already come.
-    const soon = new Date(Date.now() + 3 * 3_600_000);
-    const at = `${soon.toISOString().slice(0, 16)}:00+00:00`;
-    const owed = new Date(eveningBefore(at)!).toISOString();
+    // A moment a few hours off: its night before has already come.
+    const at = `${new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 16)}:00+00:00`;
+    const owed = remindAt(at, "d1@23:00")!;
     expect(owed < new Date().toISOString()).toBe(true);
-    const body = { title: "Street party", blocks: [{ type: "header", at }], remind: true };
+    const body = { title: "Street party", blocks: [{ type: "header", at }], reminders: ["d1@23:00"] };
     const posted = await call(`/api/telegram/groups/${group.id}/pages`, {
       cookie: me.cookie,
       body,
       idempotencyKey: "tele-owed-1",
     });
     const id = (await json<{ page: { id: string } }>(posted)).page.id;
-    // Put up after its evening: nothing waits. As if it had been waiting since before, and a try failed:
+    // Put up after its time: nothing waits. As if it had been waiting since before, and a try failed:
     expect(await waitingFor(chat)).toEqual([]);
     await runInDurableObject(stubOf(chat), (_o, state) => {
       state.storage.sql.exec(
@@ -174,9 +328,9 @@ describe("Telegram groups: the evening before", () => {
     expect(saved.status).toBe(200);
     expect(await waitingFor(chat)).toEqual([owed]);
     const before = fakeSent.length;
-    await evening(chat);
+    await comes(chat);
     await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
-    expect(fakeSent.at(-1)!.text.split("\n")[0]).toBe("Tomorrow: Street party, the big one");
+    expect(fakeSent.at(-1)!.text.split("\n")[0]).toMatch(/^(Today|Tomorrow): Street party, the big one$/);
     // Said: saving again leaves nothing waiting.
     await call(`/api/telegram/groups/${group.id}/pages/${id}`, {
       method: "PUT",
@@ -185,5 +339,41 @@ describe("Telegram groups: the evening before", () => {
       idempotencyKey: "tele-owed-3",
     });
     expect(await waitingFor(chat)).toEqual([]);
+  });
+  it("leaves none unsaid when very many come due at one instant", async () => {
+    const me = await signUp("Test Tele Remind Many");
+    const { chat, group } = await link(me, newChat("Test Remind Many Lane"));
+    const day = dayIn(4);
+    const long = "A long name for a thing that happens on the day ".repeat(2).trim();
+    const items = Array.from({ length: 60 }, (_, i) => ({
+      title: `Thing ${String(i + 1).padStart(2, "0")}: ${long}`,
+      at: `${day}T18:00:00+05:30`,
+      place: "The far end of the long field behind the old hall, by the second gate",
+    }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        reminders: ["m60"],
+        blocks: [0, 20, 40].map((n) => ({
+          type: "events",
+          heading: `Part ${n}`,
+          items: items.slice(n, n + 20),
+        })),
+      },
+      idempotencyKey: "tele-many-1",
+    });
+    expect(made.status).toBe(201);
+    const before = fakeSent.length;
+    await comes(chat);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    const text = fakeSent.at(-1)!.text;
+    // One message Telegram will take, with every one of them named or counted.
+    expect(text.length).toBeLessThanOrEqual(4096);
+    const named = items.filter((i) => text.includes(`${i.title.slice(0, 80)}`)).length;
+    const counted = Number(/And (\d+) more: open the page for the rest\.$/.exec(text)?.[1] ?? 0);
+    expect(named).toBeGreaterThan(10);
+    expect(counted).toBeGreaterThan(0);
+    expect(named + counted).toBe(60);
   });
 });

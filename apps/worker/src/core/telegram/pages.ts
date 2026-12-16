@@ -227,22 +227,111 @@ export interface PageBody {
   /** The bot says in the page's topic what people change on it (decision "The group is told"). */
   notify?: boolean;
   /**
-   * The evening before the header's moment, the bot says so in the page's topic, naming the
-   * people who have not answered what was last asked there (decision "The evening before").
+   * When the bot says in the page's topic that one of its moments is coming (decision
+   * "Reminders the group sets"): each is `m<minutes>` (that long before) or `d<days>@HH:MM`
+   * (at that time of day, so many days before, on the moment's own clock). Left out, they are
+   * `REMIND_DEFAULT`; the people of the group change them from the page.
    */
+  reminders?: string[];
+  /** `false` with no `reminders`: none, until someone adds one. */
   remind?: boolean;
-  /** Labels at which nothing is said the evening before (for example one that calls it off). */
+  /** Labels at which nothing is said of the header's moment (for example one that calls it off). */
   remind_skip?: string[];
 }
 
-/** When the evening before a moment is: six o'clock the day before, on the moment's own clock. Null for another shape. */
-export function eveningBefore(at: string): string | null {
-  const m = MOMENT.exec(at);
+/** The night before at eleven, and an hour before. */
+export const REMIND_DEFAULT = ["d1@23:00", "m60"];
+/** The name changes to a page's reminders are kept under, where marks are kept by block. */
+export const REMIND_SLOT = "#remind";
+const REMINDER = /^(?:m([1-9]\d{0,4})|d(\d{1,2})@((?:[01]\d|2[0-3]):[0-5]\d))$/;
+/** A reminder as it is kept, taken apart; null for any other shape. */
+export function readReminder(r: string): { minutes: number } | { days: number; time: string } | null {
+  const m = REMINDER.exec(r);
   if (!m) return null;
+  return m[1] ? { minutes: Number(m[1]) } : { days: Number(m[2]), time: m[3]! };
+}
+/** A page's reminders as they stand: its own, or the usual two. */
+export const remindersOf = (body: PageBody): string[] =>
+  (body.reminders ?? (body.remind === false ? [] : REMIND_DEFAULT)).filter((r) => readReminder(r));
+
+/** When a reminder of a moment is due, as an instant; null when the moment has no time for it. */
+export function remindAt(at: string, reminder: string): string | null {
+  const m = MOMENT.exec(at);
+  const r = readReminder(reminder);
+  if (!m || !r) return null;
+  if ("minutes" in r) {
+    const t = Date.parse(at);
+    // A moment that is only a day has no hour to count back from.
+    return Number.isNaN(t) || m[2] === "00:00" ? null : new Date(t - r.minutes * 60_000).toISOString();
+  }
   const day = new Date(`${m[1]}T00:00:00Z`);
   if (Number.isNaN(day.getTime())) return null;
-  day.setUTCDate(day.getUTCDate() - 1);
-  return `${day.toISOString().slice(0, 10)}T18:00:00${m[3]}`;
+  day.setUTCDate(day.getUTCDate() - r.days);
+  const t = Date.parse(`${day.toISOString().slice(0, 10)}T${r.time}:00${m[3]}`);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+/** A page's moments that reminders are for: the header's, and each dated thing's. */
+export interface RemindTarget {
+  /** Null for the header's moment (the page itself). */
+  title: string | null;
+  at: string;
+  place?: string;
+  tbc?: boolean;
+  /** The message that asks about it, if one does. */
+  poll?: string;
+}
+export function remindTargets(body: PageBody): RemindTarget[] {
+  const out: RemindTarget[] = [];
+  for (const b of body.blocks ?? []) {
+    if (b.type === "header" && b.at && MOMENT.test(b.at))
+      out.push({ title: null, at: b.at, place: b.place, tbc: b.tbc });
+    if (b.type === "events")
+      for (const i of b.items)
+        if (MOMENT.test(i.at)) out.push({ title: i.title, at: i.at, place: i.place, poll: i.poll });
+  }
+  return out;
+}
+/** Every reminder of a page with when it is due, soonest first. */
+export function remindDue(body: PageBody): { due: string; target: RemindTarget; reminder: string }[] {
+  const out: { due: string; target: RemindTarget; reminder: string }[] = [];
+  const targets = remindTargets(body);
+  const own = targets.find((t) => t.title === null);
+  for (const target of targets)
+    for (const reminder of remindersOf(body)) {
+      // A dated thing on the page's own day is named in the page's reminder of that day; an
+      // hour before it, it has its own.
+      if (target.title !== null && own && reminder.startsWith("d") && dayOf(target.at) === dayOf(own.at))
+        continue;
+      const due = remindAt(target.at, reminder);
+      // One that would come at or after its moment says nothing.
+      if (due && Date.parse(due) < Date.parse(target.at)) out.push({ due, target, reminder });
+    }
+  return out.sort((x, y) => (x.due < y.due ? -1 : x.due > y.due ? 1 : 0));
+}
+/** A stretch of minutes as people say it ("1 hour", "45 min", "1 h 30 min"). */
+export function spanWords(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (!m) return h % 24 === 0 ? `${h / 24} day${h === 24 ? "" : "s"}` : `${h} hour${h === 1 ? "" : "s"}`;
+  return `${h} h ${m} min`;
+}
+/** A reminder in words ("1 hour before", "The day before at 11:00 PM"). */
+export function reminderWords(reminder: string): string {
+  const r = readReminder(reminder);
+  if (!r) return reminder;
+  if ("minutes" in r) return `${spanWords(r.minutes)} before`;
+  const day = r.days === 0 ? "On the day" : r.days === 1 ? "The day before" : `${r.days} days before`;
+  return `${day} at ${clock(r.time)}`;
+}
+
+/** The day an instant falls on, on the clock a moment is written with. */
+export function dayOn(instant: string, like: string): string {
+  const off = MOMENT.exec(like)?.[3] ?? "Z";
+  const o = /^([+-])(\d{2}):(\d{2})$/.exec(off);
+  const min = o ? (o[1] === "-" ? -1 : 1) * (Number(o[2]) * 60 + Number(o[3])) : 0;
+  return new Date(Date.parse(instant) + min * 60_000).toISOString().slice(0, 10);
 }
 
 /** The day a moment is written with ("2030-01-31"), or null. */
@@ -373,7 +462,7 @@ export interface PageLive {
   polls: PollSeen[];
   poll: (messageId: string) => PollSeen | null;
   /** Who has not answered the newest thing asked in the page's topic: for the bot to name, never shown. */
-  unanswered?: () => { question: string; people: { id: string; name: string }[] } | null;
+  unanswered?: (id?: string) => { question: string; people: { id: string; name: string }[] } | null;
   /** What was added to the media block kept under that name, newest first. */
   media?: (block: string) => MediaRow[];
 }

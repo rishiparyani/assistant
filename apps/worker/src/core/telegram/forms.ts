@@ -70,6 +70,7 @@ export interface FormSpec {
       pin: boolean;
       notify?: boolean;
       remind?: boolean;
+      reminders?: string[];
       remind_skip?: string[];
     };
   };
