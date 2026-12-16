@@ -680,12 +680,13 @@ export async function fileToken(
   env: TelegramClientEnv,
   what: { key: string; page: string; block: string; who: string },
   now = Date.now(),
+  forS = FILE_LINK_S,
 ): Promise<string | null> {
   const token = tokenOf(env);
   if (!token) return null;
   const body = btoa(
     String.fromCharCode(
-      ...new TextEncoder().encode(JSON.stringify({ ...what, until: Math.floor(now / 1000) + FILE_LINK_S })),
+      ...new TextEncoder().encode(JSON.stringify({ ...what, until: Math.floor(now / 1000) + forS })),
     ),
   )
     .replaceAll("+", "-")

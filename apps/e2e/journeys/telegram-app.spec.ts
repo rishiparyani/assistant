@@ -633,3 +633,166 @@ test("a time still to be confirmed says so, and is set from the page by those wh
   await expect(page.locator(".fact .tbc")).toHaveText("To be confirmed");
   await expect(page.getByRole("button", { name: /^Set the time:/ })).toHaveCount(0);
 });
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const shot = (id: string, kind: string, by: string, mine: boolean) => ({
+  id,
+  kind,
+  name: `Test ${id}`,
+  by,
+  at: at(-2 * HOUR),
+  size: 1200,
+  can_remove: mine,
+});
+const withMedia = (items: ReturnType<typeof shot>[], can = true) => ({
+  id: "P1",
+  title: "Test street party",
+  group: "Test group",
+  others: [{ id: "P2", title: "Test picnic", at: null }],
+  sections: [],
+  updated_at: at(0),
+  blocks: [
+    { type: "lines", heading: "Plan", items: ["Bring a chair"] },
+    { type: "media", key: "Photos", heading: "Photos", can_add: can, items },
+  ],
+});
+
+test("photos and videos: added from the page through a dropped line, looked at large, and taken off by their owner", async ({
+  page,
+}) => {
+  await telegram(page);
+  let items = [shot("A1", "photo", "Test Bela", false), shot("A2", "video", "Test Ada", true)];
+  let can = true;
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({ json: { page: asked(route).page === "P2" ? small() : withMedia(items, can) } }),
+  );
+  await page.route("**/api/telegram/app/media/key", (route) =>
+    route.fulfill({ json: { key: "K1", for_s: 3600 } }),
+  );
+  const fetched: string[] = [];
+  await page.route("**/api/telegram/app/media/file/**", (route) => {
+    fetched.push(new URL(route.request().url()).pathname + new URL(route.request().url()).search);
+    return route.fulfill({ contentType: "image/png", body: PNG });
+  });
+  let start: "ok" | "off" = "ok";
+  const started: Record<string, unknown>[] = [];
+  await page.route("**/api/telegram/app/media/start", (route) => {
+    started.push(asked(route));
+    return start === "ok"
+      ? route.fulfill({ json: { id: `N${started.length}`, url: "https://www.googleapis.com/upload/test/1" } })
+      : route.fulfill({
+          status: 409,
+          json: {
+            error: { code: "conflict", message: "Photos and videos aren't set up for this group yet." },
+          },
+        });
+  });
+  // The place the file is sent: the line drops once, part of it is there, the rest is sent.
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Range" };
+  const puts: (string | undefined)[] = [];
+  let holdPut: (() => void) | null = null;
+  await page.route("https://www.googleapis.com/**", async (route) => {
+    const req = route.request();
+    if (req.method() === "OPTIONS")
+      return route.fulfill({
+        status: 204,
+        headers: { ...cors, "access-control-allow-methods": "PUT", "access-control-allow-headers": "*" },
+      });
+    const range = req.headers()["content-range"];
+    puts.push(range);
+    if (puts.length === 1) {
+      await new Promise<void>((go) => (holdPut = go));
+      return route.abort("connectionreset");
+    }
+    if (range?.startsWith("bytes */"))
+      return route.fulfill({ status: 308, headers: { ...cors, range: "bytes=0-1" } });
+    return route.fulfill({ status: 200, headers: cors, json: { id: "DRIVE-1" } });
+  });
+  const done: Record<string, unknown>[] = [];
+  let holdDone: (() => void) | null = null;
+  await page.route("**/api/telegram/app/media/done", async (route) => {
+    done.push(asked(route));
+    await new Promise<void>((go) => (holdDone = go));
+    items = [shot("A3", "photo", "Test Ada", true), ...items];
+    await route.fulfill({ json: { page: withMedia(items, can) } });
+  });
+  await page.goto("/api/telegram/app");
+  const tiles = page.locator(".shot");
+  await expect(tiles).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /^Video from Test Ada/ })).toBeVisible();
+  expect((await tiles.first().boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+  // The small pictures come through the key; a film's is never the film itself.
+  await expect.poll(() => fetched).toContain("/api/telegram/app/media/file/K1/A1?small=1");
+
+  // Something that is neither is not sent anywhere.
+  const pick = page.getByLabel("Photos or videos to add to Photos");
+  await pick.setInputFiles({ name: "Test notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await expect(page.getByRole("status")).toHaveText("Only photos and videos can be added here.");
+  expect(started).toHaveLength(0);
+
+  await pick.setInputFiles({ name: "Test door.png", mimeType: "image/png", buffer: Buffer.from("123456") });
+  const line = page.locator(".up");
+  await expect(line).toContainText("Test door.png");
+  await expect.poll(() => puts.length).toBe(1);
+  expect(started).toMatchObject([{ page: "P1", block: "Photos", name: "Test door.png", mime: "image/png" }]);
+  holdPut!();
+  // The part that arrived is asked for, and only the rest is sent.
+  await expect.poll(() => puts, { timeout: 20_000 }).toEqual([undefined, "bytes */6", "bytes 2-5/6"]);
+  await expect(line).toContainText("Finishing");
+  expect(done).toMatchObject([{ page: "P1", id: "N1", file: "DRIVE-1" }]);
+  // Moved to another page while the app is still checking: nothing of it lands there.
+  await page.getByRole("button", { name: /Test group/ }).click();
+  await page.getByRole("button", { name: /Test picnic/ }).click();
+  await expect(page.getByRole("heading", { name: "Test picnic" })).toBeVisible();
+  holdDone!();
+  await expect(page.locator(".shot")).toHaveCount(0);
+  await expect(page.getByText("Photos")).toHaveCount(0);
+  // Back where it was added, it is there, and nothing is still being sent.
+  await page.getByRole("button", { name: /Test group/ }).click();
+  await page.getByRole("button", { name: /Test weekend at the hall/ }).click();
+  await expect(tiles).toHaveCount(3);
+  await expect(line).toHaveCount(0);
+
+  // When it can't be taken, the line says why and offers another try, or to leave it.
+  start = "off";
+  await pick.setInputFiles({ name: "Test gate.png", mimeType: "image/png", buffer: Buffer.from("12") });
+  await expect(line).toContainText("Photos and videos aren't set up for this group yet.");
+  expect(
+    (await line.getByRole("button", { name: "Try again" }).boundingBox())!.height,
+  ).toBeGreaterThanOrEqual(44);
+  await line.getByRole("button", { name: "Leave it" }).click();
+  await expect(line).toHaveCount(0);
+
+  // Large: the photo, then the film; taken off only by whoever may, asked twice.
+  const removed: Record<string, unknown>[] = [];
+  await page.route("**/api/telegram/app/media/remove", (route) => {
+    removed.push(asked(route));
+    items = items.filter((i) => i.id !== asked(route).id);
+    return route.fulfill({ json: { page: withMedia(items, can) } });
+  });
+  await tiles.nth(1).click();
+  const photo = page.getByRole("dialog", { name: "Photo" });
+  await expect(photo).toContainText("2 of 3");
+  await expect(photo).toContainText("Test Bela");
+  await expect(photo.getByRole("button", { name: "Remove" })).toHaveCount(0);
+  await photo.getByRole("button", { name: "Next" }).click();
+  const film = page.getByRole("dialog", { name: "Video" });
+  await expect(film.locator("video")).toHaveAttribute("src", "/api/telegram/app/media/file/K1/A2");
+  await expect(film.getByRole("button", { name: "Next" })).toBeDisabled();
+  await film.getByRole("button", { name: "Remove" }).click();
+  expect(removed).toHaveLength(0);
+  await film.getByRole("button", { name: "Remove" }).click();
+  await expect(film).toHaveCount(0);
+  await expect(tiles).toHaveCount(2);
+  expect(removed).toMatchObject([{ id: "A2" }]);
+
+  // Someone who only looks: the pictures, and no way to add.
+  can = false;
+  await page.reload();
+  await expect(tiles).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Add photos or videos" })).toHaveCount(0);
+});

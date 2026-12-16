@@ -24,6 +24,8 @@ import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
 import { listPdf } from "./page-pdf.ts";
 import { ListEditSchema } from "./pages.ts";
+import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
+import { isAdmin } from "../admin/service.ts";
 import {
   TELEGRAM_APP_PATH,
   readPageParam,
@@ -434,7 +436,9 @@ export const telegramRoutes = new Hono<AppEnv>()
         "default-src 'none'",
         `script-src 'nonce-${nonce}' https://telegram.org`,
         `style-src 'nonce-${nonce}'`,
-        "connect-src 'self'",
+        // Its own address, and Google's upload address a photo or video is sent to (media.ts).
+        "connect-src 'self' https://www.googleapis.com",
+        "media-src 'self'",
         "font-src 'self'",
         // A page's picture (its header block): any https address, never a script.
         "img-src https:",
@@ -609,6 +613,201 @@ export const telegramRoutes = new Hono<AppEnv>()
       return c.json({ error: { code: "rate_limited", message: "That's enough changes for one day." } }, 429);
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Photos and videos on a page (media.ts). Adding one is three steps: the page asks here
+  // where to send it (the same proof and check as any change), sends the file itself straight
+  // to Drive, then says it is there, and Drive is asked whether that is so.
+  .post(`${TELEGRAM_APP_PATH}/media/start`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown; block?: unknown; name?: unknown; mime?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { block, name, mime } = body ?? {};
+    if (!who || !where || typeof block !== "string" || block.length > 200) return none();
+    if (typeof name !== "string" || typeof mime !== "string" || mime.length > 100 || !mediaKind(mime))
+      return c.json(
+        { error: { code: "validation_failed", message: "Only photos and videos can be added here." } },
+        400,
+      );
+    const off = () =>
+      c.json(
+        { error: { code: "conflict", message: "Photos and videos aren't set up for this group yet." } },
+        409,
+      );
+    const group = telegramGroupOf(c.env, where.key);
+    try {
+      const drive = await openMedia(c.env);
+      if (!drive) return off();
+      const kind = mediaKind(mime)!;
+      const started = await group.mediaStart(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { block, name: mediaName(name, kind === "photo" ? "Photo" : "Video"), mime },
+      );
+      if (!started) return none();
+      // The Drive is the app team's own: only a group linked to one of their accounts may fill it.
+      let theirs = false;
+      for (const u of started.users) {
+        const row = await c.env.DB.prepare(`select email from user where id = ?`).bind(u).first<{
+          email: string;
+        }>();
+        if (row && (await isAdmin(c.env, row.email))) theirs = true;
+      }
+      if (!theirs) return off();
+      let folder = started.folder;
+      if (!folder) {
+        const root = await drive.folder(MEDIA_ROOT, null);
+        const of = await drive.folder(mediaName(started.group, "Group"), root);
+        folder = await drive.folder(`${mediaName(started.page, "Page")} (${where.pageId.slice(-6)})`, of);
+        await group.mediaFolder(where.pageId, folder);
+      }
+      const url = await drive.startUpload({
+        folderId: folder,
+        name: mediaName(name, kind === "photo" ? "Photo" : "Video"),
+        mime,
+        origin: new URL(c.env.BASE_URL).origin,
+      });
+      return c.json({ id: started.id, url }, 200, { "cache-control": "no-store" });
+    } catch {
+      return c.json(
+        { error: { code: "unavailable", message: "That couldn't be started just now. Try again." } },
+        503,
+      );
+    }
+  })
+  .post(`${TELEGRAM_APP_PATH}/media/done`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown; id?: unknown; file?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { id, file } = body ?? {};
+    if (!who || !where || typeof id !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return none();
+    if (typeof file !== "string" || !/^[A-Za-z0-9_-]{5,200}$/.test(file)) return none();
+    let page;
+    try {
+      const drive = await openMedia(c.env);
+      // What the phone says is only which file to look at: Drive says what it is and where.
+      const found = drive ? await drive.stat(file) : null;
+      if (!found) return none();
+      page = await telegramGroupOf(c.env, where.key).mediaDone(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        id,
+        { id: found.id, mime: found.mime, size: found.size, parents: found.parents, trashed: found.trashed },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "That couldn't be checked. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  .post(`${TELEGRAM_APP_PATH}/media/remove`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown; id?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const id = body?.id;
+    if (!who || !where || typeof id !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return none();
+    let went;
+    try {
+      went = await telegramGroupOf(c.env, where.key).mediaRemove(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        id,
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    if (!went) return none();
+    // Off the page already; into Drive's bin when Drive answers (it stays in Drive otherwise).
+    if (went.drive) {
+      const drive = went.drive;
+      c.executionCtx.waitUntil(
+        openMedia(c.env)
+          .then((d) => d?.trash(drive))
+          .catch(() => undefined),
+      );
+    }
+    return c.json({ page: went.page }, 200, { "cache-control": "no-store" });
+  })
+  // A picture or a film can't carry proof of who asks, so the page first asks here, with the
+  // same proof and check as reading, for a key that shows this page's files for an hour.
+  .post(`${TELEGRAM_APP_PATH}/media/key`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    if (!who || !where) return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).viewPage(where.pageId, who.userId);
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    if (!page?.blocks.some((b) => b.type === "media")) return none();
+    const key = await fileToken(
+      c.env,
+      { key: where.key, page: where.pageId, block: MEDIA_KEY, who: who.userId },
+      Date.now(),
+      MEDIA_KEY_S,
+    );
+    if (!key) return none();
+    return c.json({ key, for_s: MEDIA_KEY_S }, 200, { "cache-control": "no-store" });
+  })
+  .get(`${TELEGRAM_APP_PATH}/media/file/:key/:id`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This isn't available." } }, 404);
+    const what = await readFileToken(c.env, c.req.param("key"));
+    const id = c.req.param("id");
+    if (!what || what.block !== MEDIA_KEY || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return none();
+    try {
+      const file = await telegramGroupOf(c.env, what.key).mediaFile(what.page, id);
+      const drive = file ? await openMedia(c.env) : null;
+      if (!file || !drive) return none();
+      const small = c.req.query("small") === "1";
+      const got =
+        (small ? await drive.thumb(file.drive) : null) ??
+        // No small picture of a film: the page draws its own tile, never the whole film.
+        (small && file.mime.startsWith("video/")
+          ? null
+          : await drive.read(file.drive, c.req.header("range") ?? null));
+      if (!got || (got.status !== 200 && got.status !== 206)) return none();
+      const headers = new Headers({
+        "content-type": small ? (got.headers.get("content-type") ?? "image/jpeg") : file.mime,
+        // The person's own phone may keep it a while; nothing between it and here may.
+        "cache-control": "private, max-age=3600",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "content-disposition": "inline",
+        "accept-ranges": "bytes",
+      });
+      for (const h of ["content-length", "content-range"]) {
+        const v = got.headers.get(h);
+        if (v) headers.set(h, v);
+      }
+      // Passed on as it comes: never held whole, never kept, never logged.
+      return new Response(got.body, { status: got.status, headers });
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "That can't be shown just now." } }, 503);
+    }
+  })
   // A list on the page as a sheet to print. Telegram fetches a file itself, with no proof of
   // who asks, so the page first asks here (with the same proof as reading) for a link that
   // works for five minutes and names the person; the link is checked like a reading.
@@ -668,6 +867,10 @@ export const telegramRoutes = new Hono<AppEnv>()
       "x-content-type-options": "nosniff",
     });
   });
+
+/** The name a key to a page's photos and videos is made under, and how long it works. */
+const MEDIA_KEY = "#media";
+const MEDIA_KEY_S = 3600;
 
 /**
  * The page a request is about: the group is always the one in the link Telegram signed; the

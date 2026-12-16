@@ -197,6 +197,29 @@ li:first-child > .pick { border-top: 0; }
 .sheet::before { content: ""; display: block; width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 16px; }
 .sheet h3 { font: 600 12px var(--body); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .sheet .line { width: 100%; min-height: 64px; }
+.shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+@media (min-width: 700px) { .shots { grid-template-columns: repeat(5, 1fr); } }
+.shot { position: relative; aspect-ratio: 1; min-width: 0; border-radius: 14px; overflow: hidden; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
+.shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shot .ic { position: relative; width: 30px; height: 30px; }
+.shot.film .ic { padding: 6px; border-radius: 50%; background: rgba(13, 10, 19, 0.6); color: #fff; fill: #fff; width: 40px; height: 40px; }
+.none { margin-top: 10px; color: var(--muted); }
+.ups { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.up { display: flex; flex-direction: column; gap: 6px; }
+.up .tx { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.up .tx span { min-width: 0; overflow-wrap: anywhere; }
+.up .tx em { flex: 0 0 auto; font-style: normal; color: var(--muted); }
+.up.bad .tx em { color: var(--bad, #c0392b); }
+.up button { align-self: flex-start; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-weight: 600; }
+.veil.view { align-items: stretch; background: #0d0a13; }
+.look { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; color: #fff; padding: calc(8px + var(--top)) 0 calc(12px + var(--bottom)); }
+.look .bar2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; }
+.look .bar2 button { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 22px; background: rgba(255, 255, 255, 0.14); color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; }
+.look .bar2 button:disabled { opacity: 0.35; }
+.look .bar2 .ic { width: 20px; height: 20px; }
+.look .stage { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; padding: 8px 0; }
+.look .stage img, .look .stage video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.look .cap { padding: 0 16px; font-size: 14px; opacity: 0.8; overflow-wrap: anywhere; }
 .here { flex: 0 0 auto; padding: 4px 9px; border-radius: 10px; background: var(--tint); font-size: 12px; font-weight: 600; color: var(--accent); }
 `;
 
@@ -255,6 +278,8 @@ const SCRIPT = String.raw`
     undo: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
     grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
     x: "M6 6l12 12M18 6L6 18",
+    play: "M8 5.5v13l11-6.5z",
+    bin: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   };
   var SVG = "http://www.w3.org/2000/svg";
   function icon(name) {
@@ -622,6 +647,266 @@ const SCRIPT = String.raw`
       }, function () { oops("Couldn't make the PDF. Check your connection."); });
     },
   });
+  // ---- Photos and videos. A file goes from here straight to where it is kept, at an address
+  // the app gives for that one file; the app is then told, and checks for itself. What is
+  // being sent belongs to the page it was added on, wherever the person has moved to since.
+  var ups = [], upBusy = false, mediaKey = null, keyAsked = "", gone = {};
+  function pageId() { return shown ? shown.id : ""; }
+  function size(n) {
+    return n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? Math.round(n / 1048576) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+  }
+  function repaint() { if (shown && !lists.busy() && !sheet) draw(shown); }
+  // The key that shows this page's pictures, asked for once and again before it runs out.
+  function keyFor(id) {
+    if (mediaKey && mediaKey.page === id && mediaKey.until > Date.now() + 300000) return mediaKey.key;
+    if (keyAsked !== id) {
+      keyAsked = id;
+      ask("/media/key", { page: id }, 15000).then(function (r) {
+        keyAsked = "";
+        if (r.status !== 200 || !r.body.key) return;
+        mediaKey = { page: id, key: r.body.key, until: Date.now() + r.body.for_s * 1000 };
+        if (pageId() === id) repaint();
+      }, function () { keyAsked = ""; });
+    }
+    return mediaKey && mediaKey.page === id && mediaKey.until > Date.now() ? mediaKey.key : null;
+  }
+  function fileUrl(key, id, small) { return base + "/media/file/" + key + "/" + id + (small ? "?small=1" : ""); }
+  function add(b, files) {
+    var page = pageId();
+    [].forEach.call(files, function (f) {
+      if (!/^(image|video)\//.test(f.type)) return oops("Only photos and videos can be added here.");
+      if (!f.size) return;
+      ups.push({ page: page, block: b.key, file: f, name: f.name || "File", sent: 0, state: "wait", tries: 0, url: null, id: null });
+    });
+    repaint();
+    pump();
+  }
+  function pump() {
+    if (upBusy) return;
+    var u = ups.filter(function (x) { return x.state === "wait"; })[0];
+    if (!u) return;
+    upBusy = true;
+    u.state = "send";
+    repaint();
+    ask("/media/start", { page: u.page, block: u.block, name: u.name, mime: u.file.type }, 30000).then(function (r) {
+      if (r.status !== 200 || !r.body.url) return lost(u, r.body && r.body.error && r.status !== 404 ? r.body.error.message : "That couldn't be added.");
+      u.url = r.body.url;
+      u.id = r.body.id;
+      push(u, 0);
+    }, function () { lost(u, "Check your connection."); });
+  }
+  function lost(u, why) {
+    u.state = "bad";
+    u.why = why;
+    upBusy = false;
+    haptic("error");
+    repaint();
+    pump();
+  }
+  // The file itself, from byte "from" on. When the line drops, the part that arrived is asked
+  // for and the rest is sent: a long film is not started over.
+  function push(u, from) {
+    var x = new XMLHttpRequest();
+    x.open("PUT", u.url);
+    if (from) x.setRequestHeader("Content-Range", "bytes " + from + "-" + (u.file.size - 1) + "/" + u.file.size);
+    var last = 0;
+    x.upload.onprogress = function (e) {
+      u.sent = from + e.loaded;
+      if (Date.now() - last > 500) { last = Date.now(); paint(u); }
+    };
+    x.onload = function () {
+      if (x.status === 200 || x.status === 201) {
+        var id = null;
+        try { id = JSON.parse(x.responseText).id; } catch (e) { id = null; }
+        return id ? arrived(u, id, 0) : lost(u, "That couldn't be added.");
+      }
+      if (x.status >= 500 || x.status === 308) return resume(u);
+      lost(u, "That couldn't be added.");
+    };
+    x.onerror = function () { resume(u); };
+    x.send(from ? u.file.slice(from) : u.file);
+  }
+  function resume(u) {
+    if (++u.tries > 8) return lost(u, "The connection kept dropping.");
+    setTimeout(function () {
+      var q = new XMLHttpRequest();
+      q.open("PUT", u.url);
+      q.setRequestHeader("Content-Range", "bytes */" + u.file.size);
+      q.onload = function () {
+        if (q.status === 200 || q.status === 201) {
+          var id = null;
+          try { id = JSON.parse(q.responseText).id; } catch (e) { id = null; }
+          return id ? arrived(u, id, 0) : lost(u, "That couldn't be added.");
+        }
+        if (q.status !== 308) return lost(u, "That couldn't be added.");
+        var got = /bytes=0-(\d+)/.exec(q.getResponseHeader("Range") || "");
+        push(u, got ? Number(got[1]) + 1 : 0);
+      };
+      q.onerror = function () { resume(u); };
+      q.send();
+    }, Math.min(2000 * u.tries, 15000));
+  }
+  // It is there: the app is told which file, and looks for itself.
+  function arrived(u, file, tries) {
+    u.sent = u.file.size;
+    u.state = "check";
+    paint(u);
+    ask("/media/done", { page: u.page, id: u.id, file: file }, 30000).then(function (r) {
+      if (r.status === 503 && tries < 4) return void setTimeout(function () { arrived(u, file, tries + 1); }, 1500 * (tries + 1));
+      if (r.status !== 200) return lost(u, "That couldn't be added.");
+      ups.splice(ups.indexOf(u), 1);
+      upBusy = false;
+      haptic("success");
+      // Shown where it was added, if they are still there and nothing else is on its way.
+      if (pageId() === u.page && !waiting && !owed.length && !lists.busy() && !sheet) answered(r.body.page);
+      else if (pageId() === u.page) load(true);
+      pump();
+    }, function () {
+      if (tries < 4) return void setTimeout(function () { arrived(u, file, tries + 1); }, 1500 * (tries + 1));
+      lost(u, "Check your connection.");
+    });
+  }
+  // Only the line of the one being sent is touched: the page is not drawn again for each part.
+  function paint(u) {
+    var row = document.querySelector('[data-up="' + ups.indexOf(u) + '"]');
+    if (!row || pageId() !== u.page) return;
+    row.replaceWith(upRow(u, ups.indexOf(u)));
+  }
+  function upRow(u, k) {
+    var r = el("div", null, "up" + (u.state === "bad" ? " bad" : ""));
+    r.setAttribute("data-up", String(k));
+    var tx = el("div", null, "tx");
+    tx.appendChild(el("span", u.name));
+    tx.appendChild(el("em", u.state === "bad" ? (u.why || "Not added") : u.state === "wait" ? "Waiting" : u.state === "check" ? "Finishing" : size(u.sent) + " of " + size(u.file.size)));
+    r.appendChild(tx);
+    if (u.state === "bad") {
+      var again = btn("Try again", null, function () { u.state = "wait"; u.tries = 0; u.sent = 0; repaint(); pump(); });
+      var drop = btn("Leave it", null, function () { ups.splice(ups.indexOf(u), 1); repaint(); });
+      var two = el("div", null, "tx");
+      two.appendChild(again); two.appendChild(drop);
+      r.appendChild(two);
+    } else r.appendChild(bar(u.sent, u.file.size));
+    return r;
+  }
+  function media(b) {
+    var items = b.items.filter(function (i) { return !gone[i.id]; });
+    var box = card(b.heading, items.length ? String(items.length) : "");
+    var page = pageId();
+    if (b.can_add) {
+      var inp = el("input");
+      inp.type = "file";
+      inp.accept = "image/*,video/*";
+      inp.multiple = true;
+      inp.hidden = true;
+      inp.setAttribute("aria-label", "Photos or videos to add to " + b.heading);
+      inp.addEventListener("change", function () { add(b, inp.files); inp.value = ""; });
+      var go = btn(null, "go", function () { haptic("tap"); inp.click(); });
+      go.appendChild(icon("plus"));
+      go.appendChild(el("span", "Add photos or videos"));
+      box.appendChild(inp);
+      box.appendChild(go);
+    }
+    var mine = ups.filter(function (u) { return u.page === page && u.block === b.key; });
+    if (mine.length) {
+      var list = el("div", null, "ups");
+      list.setAttribute("aria-live", "polite");
+      mine.forEach(function (u) { list.appendChild(upRow(u, ups.indexOf(u))); });
+      box.appendChild(list);
+    }
+    if (!items.length) {
+      if (!mine.length) box.appendChild(el("p", b.can_add ? "Nothing here yet. What you add is for everyone in the group." : "Nothing here yet.", "none"));
+      return box;
+    }
+    var key = keyFor(page);
+    var grid = el("div", null, "shots");
+    items.forEach(function (i, k) {
+      var film = i.kind === "video";
+      var t = btn(null, "shot" + (film ? " film" : ""), function () { haptic("tap"); large(b, items, k); });
+      t.setAttribute("aria-label", (film ? "Video" : "Photo") + " from " + i.by + ", " + ago(i.at));
+      if (key) {
+        var img = el("img");
+        img.alt = "";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.addEventListener("error", function () { img.remove(); });
+        img.src = fileUrl(key, i.id, true);
+        t.appendChild(img);
+      }
+      if (film) t.appendChild(icon("play"));
+      grid.appendChild(t);
+    });
+    box.appendChild(grid);
+    return box;
+  }
+  // One of them, large: the photo, or the film to play; the next and the one before; and, for
+  // whoever may, taking it off the page.
+  function large(b, items, k) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    var i = items[k], key = keyFor(pageId());
+    if (!i || !key) return back();
+    sheet = el("div", null, "veil view");
+    var box = el("div", null, "look");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", i.kind === "video" ? "Video" : "Photo");
+    var top = el("div", null, "bar2");
+    var shut = btn(null, null, function () { pages(false); });
+    shut.setAttribute("aria-label", "Close");
+    shut.appendChild(icon("x"));
+    top.appendChild(shut);
+    top.appendChild(el("span", (k + 1) + " of " + items.length));
+    if (i.can_remove) {
+      var sure = false;
+      var bin = btn(null, null, function () {
+        if (!sure) { sure = true; bin.replaceChildren(el("span", "Remove it?")); return; }
+        gone[i.id] = 1;
+        pages(false);
+        repaint();
+        ask("/media/remove", { id: i.id }, 20000).then(function (r) {
+          if (r.status !== 200) { delete gone[i.id]; oops("That wasn't removed. Try again."); return repaint(); }
+          if (!waiting && !owed.length && !lists.busy() && !sheet && pageId() === r.body.page.id) answered(r.body.page); else load(true);
+        }, function () { delete gone[i.id]; oops("That wasn't removed. Check your connection."); repaint(); });
+      });
+      bin.setAttribute("aria-label", "Remove");
+      bin.appendChild(icon("bin"));
+      top.appendChild(bin);
+    } else top.appendChild(el("span", ""));
+    box.appendChild(top);
+    var stage = el("div", null, "stage");
+    var show;
+    if (i.kind === "video") {
+      show = el("video");
+      show.controls = true;
+      show.playsInline = true;
+      show.preload = "metadata";
+    } else {
+      show = el("img");
+      show.alt = i.name;
+    }
+    show.src = fileUrl(key, i.id, false);
+    stage.appendChild(show);
+    // A sweep to the side moves on; a tap on a photo does too.
+    var x0 = null;
+    stage.addEventListener("touchstart", function (e) { x0 = e.touches[0].clientX; }, { passive: true });
+    stage.addEventListener("touchend", function (e) {
+      if (x0 === null) return;
+      var dx = e.changedTouches[0].clientX - x0;
+      x0 = null;
+      if (Math.abs(dx) > 60) large(b, items, dx < 0 ? Math.min(k + 1, items.length - 1) : Math.max(k - 1, 0));
+    });
+    box.appendChild(stage);
+    var nav = el("div", null, "bar2");
+    var prev = btn("Back", null, function () { large(b, items, k - 1); });
+    var next = btn("Next", null, function () { large(b, items, k + 1); });
+    prev.disabled = k === 0;
+    next.disabled = k === items.length - 1;
+    nav.appendChild(prev);
+    nav.appendChild(el("span", i.by + " · " + ago(i.at), "cap"));
+    nav.appendChild(next);
+    box.appendChild(nav);
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
   function drawBlock(b) {
     if (b.type === "lines") return [lines(b)];
     if (b.type === "list") return [lists.draw(b)];
@@ -629,6 +914,7 @@ const SCRIPT = String.raw`
     if (b.type === "checklist") return [checklist(b)];
     if (b.type === "polls") return polls(b);
     if (b.type === "events") return [events(b)];
+    if (b.type === "media") return [media(b)];
     if (b.type === "button" && /^https:\/\//.test(b.url)) {
       var go = btn(b.text, "go", function () { open(b.url); });
       go.appendChild(icon("arrow"));
@@ -842,6 +1128,9 @@ const SCRIPT = String.raw`
     } else if (b.type === "list") {
       var rows = b.rows.filter(function (r) { return typeof r.divider !== "string" && !r.spare; }).length;
       v = String(rows); small = rows === 1 ? " row" : " rows";
+      part = whole = 1; cls = "blue";
+    } else if (b.type === "media") {
+      v = String(b.items.length); small = " added";
       part = whole = 1; cls = "blue";
     } else return null;
     var t = btn(null, "tile", function () { pickTab(k, true); });

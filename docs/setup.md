@@ -158,6 +158,8 @@ Check current numbers in Cloudflare's and GitHub's docs before relying on them; 
 
 Restore: Admin panel → Backups → **Restore from a file** (owners only). It only adds what's missing.
 
+The same connection keeps the photos and videos people add to a page of a Telegram group (a `media` block): they go to a folder "Gigspree media" in that Drive, one folder per group and page, never shared from there. Nothing more to set up; disconnecting Drive turns adding and looking off.
+
 ### Encrypting the backups (owner, once; recommended)
 
 With a key set, every backup in Drive is sealed (AES-256-GCM) and unreadable without it, so a leaked Drive file gives nothing away.
