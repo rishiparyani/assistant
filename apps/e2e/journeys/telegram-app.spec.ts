@@ -918,6 +918,12 @@ test("the bar of tabs: every name whole, every tab its own drawing, and moved si
   }
   await expectNoSideways(page);
 
+  // While something is being typed the bar is put away, and comes back after.
+  await page.evaluate(() => document.querySelector("main")!.classList.add("typing"));
+  await expect(page.getByRole("tablist")).toBeHidden();
+  await page.evaluate(() => document.querySelector("main")!.classList.remove("typing"));
+  await expect(page.getByRole("tablist")).toBeVisible();
+
   // Long names, and two views that start with the same kind of thing: still whole, still each its own
   // drawing; the bar is moved sideways, and the one picked is brought into view.
   names = [

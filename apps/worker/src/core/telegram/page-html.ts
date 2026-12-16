@@ -112,6 +112,8 @@ input.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; p
 .tab .ic { width: 20px; height: 20px; }
 .tab[aria-selected="true"] { opacity: 1; background: var(--lit); color: var(--onlit); }
 .tab b { position: absolute; top: 2px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--coral); color: #fff; font: 600 10.5px/17px var(--body); text-align: center; font-variant-numeric: tabular-nums; }
+/* While something is being typed the bar is put away: it would sit on the field above the keys. */
+.typing .tabs { display: none; }
 .pane { padding: 16px 14px 0; }
 
 .card { background: var(--card); border-radius: 24px; padding: 18px; margin: 0 0 12px; box-shadow: var(--shadow); }
