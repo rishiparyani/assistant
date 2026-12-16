@@ -21,7 +21,7 @@ import {
   type Keyboard,
 } from "../src/core/telegram/client.ts";
 import { commandOf } from "../src/core/telegram/routes.ts";
-import { formPage, whenOf } from "../src/core/telegram/form-page.ts";
+import { formPage, momentOf, whenOf } from "../src/core/telegram/form-page.ts";
 import {
   calendarDay,
   calendarMonth,
@@ -1190,6 +1190,73 @@ describe("Guided forms in a Telegram group", () => {
     expect(
       run({ title: null, pin: true, blocks: [{ type: "lines", items: ["{Place}"] }] }, [null, null, null]),
     ).toBeNull();
+  });
+
+  it("takes the time a choice stands for when no time was picked, and the page says it is a guess", async () => {
+    const spec = {
+      title: "t",
+      timezone: "Asia/Kolkata",
+      steps: [
+        { label: "Day", kind: "date" },
+        {
+          label: "Part of day",
+          kind: "choice",
+          choices: ["Morning", "Evening", "Exact time", "Not sure"],
+          times: { Morning: "10:00", evening: "18:00" },
+        },
+        { label: "At", kind: "time", when: { step: "Part of day", is: ["Exact time"] } },
+      ],
+      create: { topic: null, text: null, buttons: [], mention: false },
+    } as unknown as FormSpec;
+    const now = new Date("2026-12-15T10:00:00Z");
+    expect(momentOf(spec, ["Sun 20 Dec", "Evening", null], now)).toEqual({
+      at: "2026-12-20T18:00:00+05:30",
+      rough: true,
+    });
+    expect(momentOf(spec, ["Sun 20 Dec", "Morning", null], now)?.at).toBe("2026-12-20T10:00:00+05:30");
+    // A time picked is the time, and no guess; a choice that stands for none is the start of the day.
+    expect(momentOf(spec, ["Sun 20 Dec", "Exact time", "7:30 PM"], now)).toEqual({
+      at: "2026-12-20T19:30:00+05:30",
+      rough: false,
+    });
+    expect(momentOf(spec, ["Sun 20 Dec", "Not sure", null], now)).toEqual({
+      at: "2026-12-20T00:00:00+05:30",
+      rough: false,
+    });
+    expect(momentOf(spec, ["some day", "Evening", null], now)).toBeNull();
+    const page = { title: null, pin: true, blocks: [{ type: "header", at: "{when}", time_open: true }] };
+    const run = (answers: (string | null)[]) =>
+      formPage(
+        { spec: { ...spec, create: { ...spec.create, page } }, answers } as unknown as Parameters<
+          typeof formPage
+        >[0],
+        now,
+      )?.blocks;
+    expect(run(["Sun 20 Dec", "Evening", null])).toEqual([
+      { type: "header", at: "2026-12-20T18:00:00+05:30", time_open: true, tbc: true },
+    ]);
+    expect(run(["Sun 20 Dec", "Exact time", "7:30 PM"])).toEqual([
+      { type: "header", at: "2026-12-20T19:30:00+05:30", time_open: true },
+    ]);
+    // With no moment there is nothing to confirm.
+    expect(run(["some day", "Evening", null])).toEqual([{ type: "header", time_open: true }]);
+
+    // A form keeps its choices' times, and refuses one for a choice it doesn't have, or no time of day.
+    const me = await signUp("Test Form Times");
+    const group = await link(me, newChat("Test Form Times"));
+    const steps = (times: Record<string, string>) => [
+      { label: "Day", kind: "date" },
+      { label: "Part of day", kind: "choice", choices: ["Morning", "Evening"], times },
+    ];
+    expect((await setForm(me.cookie, group.id, { ...DINNER, steps: steps({ Night: "21:00" }) })).status).toBe(
+      400,
+    );
+    expect(
+      (await setForm(me.cookie, group.id, { ...DINNER, steps: steps({ Evening: "6 pm" }) })).status,
+    ).toBe(400);
+    const kept = await setForm(me.cookie, group.id, { ...DINNER, steps: steps({ Evening: "18:00" }) });
+    expect(kept.status).toBe(200);
+    expect(JSON.stringify(await kept.json())).toContain('"times":{"Evening":"18:00"}');
   });
 
   it("has Telegram suggest the group's form commands, and keeps the list right when it can't be told", async () => {

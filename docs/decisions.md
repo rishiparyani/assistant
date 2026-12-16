@@ -1774,3 +1774,11 @@ The owner (2026-12-15, through the other session), after the bot answered "I'll 
 - **It is told what happened.** The tool's answer is a plain sentence ("Done: … now says Confirmed", "Not done: … only reads this group's pages"), handed back as data, and that is what it reports.
 - **The principle, not the case.** Its instructions no longer list what it cannot do; they say that what it can do is what its tools do, that it never says it did, is doing or will do a thing unless a tool's answer says it was done, that it says plainly when it can't, and that a clear ask a tool can do is done without asking again. The notes it is handed now say which labels a page can take, and each page's id.
 - **Not checked on a real model here.** The tests stand in for the model; how the real one words its answers is seen in the group.
+
+## 2026-12-16: A time that is a guess, and the group sets it
+
+The owner (2026-12-16, through another session): "should we have morning, afternoon, and evening and have default timings for the gig, which could be changed?", then "Yes, go ahead" to: default times for the rough choices, the page showing the default with "to be confirmed", and he or the bot changing it in the topic, the countdown moving with it.
+
+- **A choice can stand for a time.** A form's choice step may carry `times` (a time of day for some of its choices, like `{"Evening": "18:00"}`). With no time step answered, `{when}` takes it (`momentOf` in `form-page.ts`), and the header it lands in is marked `tbc`. Data, like the rest of a form: nothing in the code knows a part of the day.
+- **A header says when its time is a guess.** `tbc: true` on a header shows "To be confirmed" beside the time. With it, or with `time_open: true`, people in the group (never its guests) set the time of day: on the page (tap the time, pick, Save) or by asking the bot (`set_time`), both through `setTime` in the group's object, under the rule and the order of the label's tap. The day and the offset stay as written; a time set is no longer a guess and stays the group's to change. It is kept in the record (`time`) and told to the group when the page tells.
+- **Why only the time of day.** The day is what the topic and the post were made for; changing it is the account's (telegram_page_update).

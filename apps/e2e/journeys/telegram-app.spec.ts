@@ -584,3 +584,52 @@ test("the label at the top is changed with a tap by those who may, and a long gr
   await expect(page.locator(".topbar .pill")).toHaveText("Confirmed");
   await expect(page.getByRole("button", { name: /Change:/ })).toHaveCount(0);
 });
+
+test("a time still to be confirmed says so, and is set from the page by those who may", async ({ page }) => {
+  await telegram(page);
+  let at = "2031-03-08T18:00:00+05:30";
+  let tbc = true;
+  let can = true;
+  const withTime = () => {
+    const p = big(new Set());
+    Object.assign(p.blocks[0]!, { at, can_time: can, ...(tbc ? { tbc: true } : { time_open: true }) });
+    return p;
+  };
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: withTime() } }));
+  const sent: Record<string, unknown>[] = [];
+  let hold: (() => void) | null = null;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    sent.push(asked(route));
+    await new Promise<void>((go) => (hold = go));
+    at = `2031-03-08T${asked(route).item as string}:00+05:30`;
+    tbc = false;
+    await route.fulfill({ json: { page: withTime() } });
+  });
+  await page.goto("/api/telegram/app");
+  const set = page.getByRole("button", { name: /^Set the time:/ });
+  await expect(set).toContainText("To be confirmed");
+  expect((await set.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+  await set.click();
+  const sheet = page.getByRole("dialog", { name: "Set the time" });
+  // The time as the page has it, on the page's own clock.
+  await expect(sheet.getByLabel("Time")).toHaveValue("18:00");
+  await sheet.getByLabel("Time").fill("19:30");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(sheet).toHaveCount(0);
+  // Set at once, before the app has answered: no longer "to be confirmed".
+  await expect(page.locator(".tbc")).toHaveCount(0);
+  expect(sent).toMatchObject([{ block: "#time", item: "19:30", on: true }]);
+  hold!();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.locator(".tbc")).toHaveCount(0);
+  await set.click();
+  await expect(sheet.getByLabel("Time")).toHaveValue("19:30");
+  // Someone who only reads sees the time and that it is a guess, and nothing to tap.
+  await page.keyboard.press("Escape");
+  can = false;
+  tbc = true;
+  await page.reload();
+  await expect(page.locator(".fact .tbc")).toHaveText("To be confirmed");
+  await expect(page.getByRole("button", { name: /^Set the time:/ })).toHaveCount(0);
+});

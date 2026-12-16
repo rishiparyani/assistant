@@ -18,6 +18,11 @@ export interface FormStep {
    */
   kind: "choice" | "date" | "text" | "topic" | "duration" | "time";
   choices?: string[];
+  /**
+   * For a choice step: the time of day ("18:00") a choice stands for until a better one is
+   * known. With no time step answered, {when} takes it, and the page says it is to be confirmed.
+   */
+  times?: Record<string, string>;
   /** A choice or date step also takes a typed answer. */
   other?: boolean;
   /** For a date step: the days of the week offered (0 Sunday … 6 Saturday); none: every day. */

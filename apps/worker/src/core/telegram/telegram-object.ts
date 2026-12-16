@@ -94,6 +94,11 @@ import {
   listDiff,
   diffWords,
   LABEL_SLOT,
+  TIME_SLOT,
+  atTime,
+  clock,
+  timeOf,
+  timeOpen,
   type ListDiff,
   blocksView,
   plainSections,
@@ -736,7 +741,7 @@ const CHANGES_KEPT = 20;
 /** Changes to lists a group may make from its pages in a day (each leaves an audit line). */
 const EDITS_A_DAY = 500;
 /** The kinds of thing people do that are kept (decision "Everything is kept"). */
-export type ActivityKind = "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label";
+export type ActivityKind = "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label" | "time";
 /** How long after someone's last change to a list the group is told of it, in one line. */
 export const TELL_QUIET_MS = 10 * 60_000;
 /** How long that line is rewritten, rather than a new one posted, when they carry on. */
@@ -3203,6 +3208,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (
           !m.block.startsWith("pick:") &&
           m.block !== LABEL_SLOT &&
+          m.block !== TIME_SLOT &&
           (!kept.has(m.block) || (m.item !== "" && !kept.get(m.block)!.has(m.item)))
         )
           this.sql.exec(
@@ -3774,10 +3780,96 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /** Someone in the group sets the time of day at the top of a page, where the page lets them. */
+  private timePage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    mark: { item: string; on: boolean; seq: number },
+  ): PageSeen | null {
+    if (!mark.on) return null;
+    const went = this.setTime(pageId, viewer, mark.item, mark.seq);
+    if (went === "refused" || went === "closed" || went === "bad") return null;
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
   /**
-   * What the bot may change when someone asks it in the chat (`set_label` in replies.ts): the
-   * label of a page in the topic it was asked in, as the person who asked, under the very rule
-   * of the tap on the page. The answer is what the model is told, so it says only what happened.
+   * The time of day of a page's moment changed ("18:30"), on the same day: for the page's tap
+   * and for the bot asked in the chat. Only where the header says the time is a guess or open,
+   * and never by a guest. A time set is no longer a guess, even when it is the one guessed.
+   */
+  private setTime(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    time: string,
+    seq: number,
+  ): "done" | "same" | "late" | "refused" | "closed" | "bad" {
+    if (!this.mayEdit(viewer.tgId)) return "refused";
+    return this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const header = (body.blocks ?? []).find((b) => b.type === "header");
+      if (header?.type !== "header" || !timeOpen(header)) return "closed";
+      const at = atTime(header.at!, time);
+      if (!at) return "bad";
+      const seen = this.sql
+        .exec<{
+          seq: number | null;
+        }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+          pageId,
+          TIME_SLOT,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= seq) return "late";
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
+         on conflict (page_id, block, item, who) do update set seq = ?4`,
+        pageId,
+        TIME_SLOT,
+        viewer.tgId,
+        seq,
+      );
+      const from = timeOf(header.at!);
+      if (from === time && !header.tbc) return "same";
+      header.at = at;
+      // Set by someone, it is no longer a guess; it stays theirs to change.
+      if (header.tbc) {
+        delete header.tbc;
+        header.time_open = true;
+      }
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      const by = { id: viewer.tgId, name: viewer.name };
+      this.note(by, "time", { pageId }, { from, to: time });
+      this.tell(
+        pageId,
+        body,
+        by,
+        from === time
+          ? `${viewer.name} confirmed the time of "${page.title}": ${clock(time)}`
+          : `${viewer.name} set the time of "${page.title}" to ${clock(time)}`,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        // Never the words: only that the time changed.
+        { action: "telegram.page_time", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+  }
+
+  /**
+   * What the bot may change when someone asks it in the chat (`set_label` and `set_time` in
+   * replies.ts): the label or the time of day of a page in the topic it was asked in, as the
+   * person who asked, under the very rule of the tap on the page. The answer is what the model
+   * is told, so it says only what happened.
    */
   private async botAct(
     name: string,
@@ -3785,7 +3877,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     asked: { tgIds: number[]; topic: number | null },
     still: () => boolean,
   ): Promise<string | null> {
-    if (name !== "set_label") return null;
+    if (name !== "set_label" && name !== "set_time") return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
@@ -3814,6 +3906,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
+    if (name === "set_time") {
+      const time = typeof a.time === "string" ? a.time.trim().slice(0, 5) : "";
+      const set = this.setTime(pageId, { tgId: who.from_id, name: who.from_name }, time, Date.now());
+      if (set === "done") {
+        this.tellSoon();
+        return `Done: "${page.title}" is now at ${clock(time)}, the same day.`;
+      }
+      if (set === "same") return `Nothing to change: "${page.title}" is already at ${clock(time)}.`;
+      if (set === "refused")
+        return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+      if (set === "bad") return "Not done: the time must be like 18:30 (24-hour). Nothing changed.";
+      if (set === "late") return "Not done: a newer change of theirs is already in. Nothing changed.";
+      return `Not done: the time of "${page.title}" can't be changed from here.`;
+    }
     const went = this.setLabel(pageId, { tgId: who.from_id, name: who.from_name }, label, Date.now());
     if (went.how === "done") {
       this.tellSoon();
@@ -4173,6 +4279,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.markPage(pageId, viewer, mark);
     if (!(await this.pageFor(pageId, viewer.tgId))) return null;
     if (mark.block === LABEL_SLOT) return this.labelPage(pageId, viewer, mark);
+    if (mark.block === TIME_SLOT) return this.timePage(pageId, viewer, mark);
     const row = this.pageRow(pageId);
     const body = JSON.parse(row!.body) as PageBody;
     const block = (body.blocks ?? []).find((b) => blockKey(b) === mark.block);
