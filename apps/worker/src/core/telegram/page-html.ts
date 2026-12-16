@@ -1247,6 +1247,8 @@ const SCRIPT = String.raw`
       busy = true;
       go.textContent = data === null ? words : "Saving…";
       seq = Math.max(seq + 1, Date.now());
+      // Its own turn: a look at the page asked before it is no longer drawn over it.
+      var turned = ++turn;
       var done = function (bad) {
         busy = false;
         go.textContent = words;
@@ -1257,8 +1259,13 @@ const SCRIPT = String.raw`
         function (r) {
           if (r.status !== 200) return done(r.status >= 500 ? "That didn't save. Try again." : "That didn't save.");
           done("");
-          // Only onto the page it was chosen for.
-          if (shown && shown.id === at) answered(r.body.page);
+          // Only onto the page it was chosen for, and never over something changed there since:
+          // with changes still on their way the page is read afresh once they are in; with one
+          // already answered it is read afresh now.
+          if (!shown || shown.id !== at) return;
+          if (waiting) mixed = true;
+          else if (turned !== turn) load(true);
+          else answered(r.body.page);
         },
         function () { done("That didn't save. Check your connection."); },
       );
