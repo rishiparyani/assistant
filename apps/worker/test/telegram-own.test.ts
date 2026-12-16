@@ -22,7 +22,7 @@ async function initData(userId: number, startParam: string, name: string) {
 }
 
 describe("Telegram groups: each person's own lines on a page", () => {
-  it("lets each person write, change and take away only their own, and keeps them when the page is written afresh", async () => {
+  it("lets each person write, change and take away their own, and keeps them when the page is written afresh", async () => {
     const me = await signUp("Test Tele Own");
     const { chat, group } = await link(me, newChat("Test Own Lane"));
     await hook(said(chat, 990, "I'm here", { from: ANU }));
@@ -45,8 +45,15 @@ describe("Telegram groups: each person's own lines on a page", () => {
     const param = new URL(page.link).searchParams.get("startapp")!;
     fakeMembers.add(`${chat.id}:${ANU.id}`);
     fakeMembers.add(`${chat.id}:${BIJU.id}`);
-    type Person = { name: string; role: string; items: string[]; mine: boolean };
-    type Block = { type: string; add: string; role_hint?: string; can_add: boolean; people: Person[] };
+    type Person = { key: string; name: string; role: string; items: string[]; mine: boolean };
+    type Block = {
+      type: string;
+      add: string;
+      role_hint?: string;
+      can_add: boolean;
+      names?: string[];
+      people: Person[];
+    };
     type Seen = { page: { blocks: Block[] } };
     const own = async (who: typeof ANU, block: string, role: string, items: unknown, seq: number) =>
       call(`${APP}/own`, {
@@ -73,7 +80,7 @@ describe("Telegram groups: each person's own lines on a page", () => {
     expect((await own(ANU, "bring", "  Cake   stall ", [" Two  cakes ", "", "A knife"], 10)).status).toBe(
       200,
     );
-    expect((await seen(ANU)).people).toEqual([
+    expect((await seen(ANU)).people).toMatchObject([
       { name: "Test Biju", role: "Tea stall", items: ["Two kettles", "Cups"], mine: false },
       { name: "Test Anu", role: "Cake stall", items: ["Two cakes", "A knife"], mine: true },
     ]);
@@ -86,13 +93,13 @@ describe("Telegram groups: each person's own lines on a page", () => {
     expect((await seen(BIJU)).people[1]!.items).toEqual(["Two cakes", "A knife"]);
     // The one written for takes their own place: once, not twice.
     expect((await own(BIJU, "bring", "Tea stall", ["Three kettles"], 20)).status).toBe(200);
-    expect((await seen(ANU)).people).toEqual([
+    expect((await seen(ANU)).people).toMatchObject([
       { name: "Test Anu", role: "Cake stall", items: ["Two cakes", "A knife"], mine: true },
       { name: "Test Biju", role: "Tea stall", items: ["Three kettles"], mine: false },
     ]);
     // Changed: only theirs moves.
     await own(ANU, "bring", "", ["Three cakes"], 30);
-    expect((await seen(BIJU)).people).toEqual([
+    expect((await seen(BIJU)).people).toMatchObject([
       { name: "Test Anu", role: "", items: ["Three cakes"], mine: false },
       { name: "Test Biju", role: "Tea stall", items: ["Three kettles"], mine: true },
     ]);
@@ -147,18 +154,28 @@ describe("Telegram groups: each person's own lines on a page", () => {
     expect((await seen(ANU)).can_add).toBe(false);
     expect((await own(ANU, "bring", "", ["More"], 50)).status).toBe(404);
 
-    // Taken away with no lines: the lines written for them show again.
+    // Taken away with no lines: gone, and what the page was written with for them stays off.
     expect((await own(BIJU, "bring", "", [], 60)).status).toBe(200);
-    expect((await seen(BIJU)).people).toEqual([
-      { name: "Test Biju", role: "Tea stall", items: ["Two kettles", "Cups"], mine: false },
+    expect((await seen(BIJU)).people).toMatchObject([
       { name: "Test Anu", role: "", items: ["Three cakes"], mine: false },
     ]);
+    // The page written afresh with the same for them: still off. With something else: back.
+    expect((await save("tele-own-2b", [bring()])).status).toBe(200);
+    expect((await seen(BIJU)).people.map((p) => p.name)).toEqual(["Test Anu"]);
+    expect(
+      (
+        await save("tele-own-2c", [
+          bring({ people: [{ name: "Test Biju", role: "Tea stall", items: ["One kettle"] }] }),
+        ])
+      ).status,
+    ).toBe(200);
+    expect((await seen(BIJU)).people.map((p) => p.name)).toEqual(["Test Biju", "Test Anu"]);
     // The block gone from the page: what was written in it goes with it.
     expect((await save("tele-own-3", [{ type: "lines", items: ["Soon"] }])).status).toBe(200);
     expect((await save("tele-own-4", [bring({ people: undefined })])).status).toBe(200);
     expect((await seen(BIJU)).people).toEqual([]);
   });
-  it("the bot sets the asker's own lines when asked in the chat, and never anyone else's", async () => {
+  it("the bot sets the asker's own lines when asked in the chat, or those of someone they name", async () => {
     const me = await signUp("Test Tele Own Bot");
     const { chat, group } = await link(me, newChat("Test Own Bot Lane"));
     expect(
@@ -243,7 +260,180 @@ describe("Telegram groups: each person's own lines on a page", () => {
     await ask(ANU, set({ items: ["A knife"], role: "Sweets" }));
     expect(await people()).toEqual([{ name: "Test Anu", role: "Sweets", items: ["A knife"] }]);
     expect(await ask(ANU, set({ items: [] }))).toContain("Test Anu's lines are off What I'll bring");
-    // Back to what was written for them.
-    expect(await people()).toEqual([{ name: "Test Anu", role: "Cake stall", items: ["Two cakes"] }]);
+    // Off for good: what the page was written with for them does not come back.
+    expect(await people()).toEqual([]);
+
+    // Someone else's, by name: a part that is there is changed, a new name gets a new part.
+    expect(await ask(ANU, set({ for: "Test Chitra", items: ["A tent"], role: "Shade" }))).toContain(
+      "Done: Test Chitra's lines in What I'll bring are now: A tent.",
+    );
+    expect(await ask(ANU, set({ for: "test chitra", items: ["A tent", "Ropes"] }))).toContain(
+      "Done: Test Chitra's lines in What I'll bring are now: A tent; Ropes.",
+    );
+    expect(await people()).toEqual([{ name: "Test Chitra", role: "Shade", items: ["A tent", "Ropes"] }]);
+    await vi.waitFor(() =>
+      expect(fakeSent.map((m) => m.text)).toContain(
+        "Test Anu changed Test Chitra's in What I'll bring: A tent, Ropes",
+      ),
+    );
+    // Their own name is their own part; a guest still sets nobody's.
+    await ask(ANU, set({ for: "Test Anu", items: ["A knife"] }));
+    expect((await people()).map((p) => p.name)).toEqual(["Test Anu", "Test Chitra"]);
+    expect(await ask(BIJU, set({ for: "Test Chitra", items: [] }))).toContain(
+      "only reads this group's pages",
+    );
+    expect(await ask(ANU, set({ for: "Test Chitra", items: [] }))).toContain(
+      "Test Chitra's lines are off What I'll bring",
+    );
+    expect((await people()).map((p) => p.name)).toEqual(["Test Anu"]);
+  });
+  it("lets anyone in the group write, change and take off anyone's part, and never a guest", async () => {
+    const me = await signUp("Test Tele Own Any");
+    const { chat, group } = await link(me, newChat("Test Own Any Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    await hook(said(chat, 991, "Me too", { from: BIJU }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        notify: true,
+        blocks: [
+          {
+            type: "own",
+            id: "bring",
+            heading: "What I'll bring",
+            people: [{ name: "Test Dev", role: "Lights", items: ["A lamp"] }],
+          },
+        ],
+      },
+      idempotencyKey: "tele-ownany-1",
+    });
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    type Person = { key: string; name: string; role: string; items: string[]; mine: boolean };
+    type Seen = { page: { blocks: { can_add: boolean; names?: string[]; people: Person[] }[] } };
+    const own = async (
+      who: typeof ANU,
+      to: unknown,
+      role: string,
+      items: string[],
+      seq: number,
+      block = "bring",
+    ) =>
+      call(`${APP}/own`, {
+        body: { init_data: await initData(who.id, param, who.first_name), block, role, items, seq, to },
+      });
+    const seen = async (who: typeof ANU) =>
+      (
+        await json<Seen>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, param, who.first_name) } }),
+        )
+      ).page.blocks[0]!;
+    const parts = async (who: typeof ANU) =>
+      (await seen(who)).people.map((p) => [p.name, p.role, p.items.join("; "), p.mine]);
+
+    // The people of the group with no part yet are offered by name.
+    expect((await seen(ANU)).names).toEqual(expect.arrayContaining(["Test Anu", "Test Biju"]));
+
+    // A part for someone by name, from someone else: under that name, nobody's own; the group is told.
+    const before = fakeSent.length;
+    expect((await own(ANU, { name: "  Test   Chitra " }, "Shade", ["A tent"], 10)).status).toBe(200);
+    expect(await parts(ANU)).toEqual([
+      ["Test Dev", "Lights", "A lamp", false],
+      ["Test Chitra", "Shade", "A tent", false],
+    ]);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    expect(fakeSent.at(-1)!.text).toBe("Test Anu added Test Chitra's in What I'll bring: A tent");
+    // Sent again, and an older change of theirs to that part arriving late: nothing more. A
+    // change of theirs to another part is counted by itself.
+    await own(ANU, { name: "Test Chitra" }, "Shade", ["A tent"], 10);
+    await own(ANU, { name: "Test Chitra" }, "", ["Old"], 9);
+    expect((await own(ANU, { name: "Test Eli" }, "", ["Chairs"], 5)).status).toBe(200);
+    expect(await parts(BIJU)).toEqual([
+      ["Test Dev", "Lights", "A lamp", false],
+      ["Test Chitra", "Shade", "A tent", false],
+      ["Test Eli", "", "Chairs", false],
+    ]);
+    // The same name in other letters is the same part, not a second one; so is its key.
+    const key = (await seen(BIJU)).people[1]!.key;
+    await own(BIJU, { name: "test chitra" }, "Shade", ["A tent", "Ropes"], 20);
+    await own(BIJU, { key, name: "Someone else" }, "Shade", ["A tent", "Ropes", "Pegs"], 21);
+    expect((await parts(ANU))[1]).toEqual(["Test Chitra", "Shade", "A tent; Ropes; Pegs", false]);
+    expect((await seen(ANU)).people).toHaveLength(3);
+
+    // Someone's own part, written by them, changed by someone else: still theirs, under their name.
+    await own(BIJU, undefined, "Tea stall", ["Two kettles"], 30);
+    const bijus = (await seen(ANU)).people.find((p) => p.name === "Test Biju")!;
+    await own(ANU, { key: bijus.key, name: "Test Biju" }, "Tea stall", ["Three kettles"], 31);
+    expect((await parts(BIJU)).at(-1)).toEqual(["Test Biju", "Tea stall", "Three kettles", true]);
+    expect((await seen(BIJU)).people).toHaveLength(4);
+    // A part written for someone becomes their own when they write theirs: once, in its place.
+    await own(ANU, { name: "Test Eli" }, "", [], 32);
+    await own(BIJU, { name: "Test Anu" }, "Cake stall", ["Two cakes"], 33);
+    expect((await parts(ANU)).at(-1)).toEqual(["Test Anu", "Cake stall", "Two cakes", false]);
+    await own(ANU, undefined, "Cake stall", ["Three cakes"], 34);
+    expect(await parts(ANU)).toEqual([
+      ["Test Dev", "Lights", "A lamp", false],
+      ["Test Chitra", "Shade", "A tent; Ropes; Pegs", false],
+      ["Test Biju", "Tea stall", "Three kettles", false],
+      ["Test Anu", "Cake stall", "Three cakes", true],
+    ]);
+    // Their own name given as someone else's is their own part.
+    await own(ANU, { name: "test anu" }, "Cake stall", ["Four cakes"], 35);
+    expect((await parts(ANU)).at(-1)).toEqual(["Test Anu", "Cake stall", "Four cakes", true]);
+
+    // What the page was written with for someone: changed by anyone, and taken off for good.
+    await own(BIJU, { name: "Test Dev" }, "Lights", ["Two lamps"], 40);
+    expect((await parts(ANU)).at(-1)).toEqual(["Test Dev", "Lights", "Two lamps", false]);
+    expect((await seen(ANU)).people).toHaveLength(4);
+    await own(ANU, { name: "Test Dev" }, "", [], 41);
+    expect((await parts(ANU)).map((p) => p[0])).toEqual(["Test Chitra", "Test Biju", "Test Anu"]);
+    // Taken off twice, and a part that is gone taken off: nothing, and no error.
+    expect((await own(BIJU, { name: "Test Dev" }, "", [], 42)).status).toBe(200);
+    expect((await own(BIJU, { key: "n:test eli", name: "Test Eli" }, "", [], 43)).status).toBe(200);
+    expect((await seen(ANU)).people).toHaveLength(3);
+
+    // No name, too long a name, not a name, another block, a stranger: all the same "no".
+    expect((await own(ANU, { name: "  " }, "", ["A"], 50)).status).toBe(404);
+    expect((await own(ANU, { name: "x".repeat(61) }, "", ["A"], 51)).status).toBe(404);
+    expect((await own(ANU, "Test Chitra", "", ["A"], 52)).status).toBe(404);
+    expect((await own(ANU, { name: 7 }, "", ["A"], 53)).status).toBe(404);
+    expect((await own(ANU, { name: "Test Chitra" }, "", ["A"], 54, "other")).status).toBe(404);
+    expect(
+      (await own({ id: 698, first_name: "Test Stranger" }, { name: "Test Chitra" }, "", ["A"], 55)).status,
+    ).toBe(404);
+    // A guest reads, and writes nobody's.
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: "tele-ownany-guests",
+    });
+    expect((await seen(BIJU)).can_add).toBe(false);
+    expect((await seen(BIJU)).names).toBeUndefined();
+    expect((await own(BIJU, { name: "Test Chitra" }, "", [], 60)).status).toBe(404);
+    expect((await own(BIJU, { name: "Test Fay" }, "", ["A"], 61)).status).toBe(404);
+    expect((await parts(ANU)).map((p) => p[0])).toEqual(["Test Chitra", "Test Biju", "Test Anu"]);
+
+    // The sheet of everyone's parts holds them all, each under its name.
+    await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        blocks: [{ type: "own", id: "bring", heading: "What I'll bring", pdf: true }],
+      },
+      idempotencyKey: "tele-ownany-2",
+    });
+    const sheet = await call(`${APP}/pdf`, {
+      body: { init_data: await initData(ANU.id, param, ANU.first_name), block: "#lines:" },
+    });
+    expect(sheet.status).toBe(200);
+    const file = await call(new URL((await json<{ url: string }>(sheet)).url).pathname);
+    const text = String.fromCharCode(...new Uint8Array(await file.arrayBuffer()));
+    for (const words of ["TEST CHITRA", "A tent", "TEST BIJU", "Three kettles", "TEST ANU", "Four cakes"])
+      expect(text).toContain(words);
   });
 });

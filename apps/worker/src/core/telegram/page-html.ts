@@ -122,6 +122,12 @@ li.todo.late .by { color: var(--bad); }
 .own .ownp li::before { content: ""; position: absolute; left: 0; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .own .go { margin-top: 12px; }
 .ownsheet input.clock { font: 500 17px var(--body); min-height: 50px; }
+.ownsheet .sure { display: flex; gap: 10px; }
+.ownsheet .sure .cta { flex: 1 1 0; }
+.ownsheet .sure .yes { background: var(--badsoft); color: var(--bad); }
+.ownsheet p.by { margin: 8px 0 0; }
+.ownsheet .chips .chip { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
+.own .cta.ghost { margin-top: 10px; }
 .ownsheet textarea.clock { display: block; width: 100%; margin: 10px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 500 17px/1.4 var(--body); resize: vertical; }
 .sheet.rem .of { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
 .sheet.rem small { display: block; margin: 10px 0 0; color: var(--muted); font-size: 13px; }
@@ -566,32 +572,30 @@ const SCRIPT = String.raw`
     s.items.forEach(function (item) { box.appendChild(row(item)); });
     return box;
   }
-  // What each person has to say for themselves: a part a person, under their name. Their own
-  // is theirs to write, change and take away; nobody else's is.
+  // What each person has to say for themselves: a part a person, under their name. Anyone
+  // of the group may write, change or take off anyone's; a guest only reads.
+  function sameName(x, y) { return String(x).trim().toLowerCase() === String(y).trim().toLowerCase(); }
+  function isMine(p) { return p.mine || (!!me() && sameName(p.name, me())); }
   function own(b) {
     var n = b.people.length;
     var box = card(b.heading, n ? n + (n === 1 ? " person" : " people") : "");
     box.className += " own";
-    if (b.pdf && n) {
-      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + (b.tab || "")); });
-      save.insertBefore(icon("down"), save.firstChild);
-      (box.querySelector("h2") || box).appendChild(save);
-    }
     var mine = null;
     b.people.forEach(function (p) {
-      if (p.mine) mine = p;
-      var part = el("div", null, "ownp" + (p.mine ? " me" : ""));
+      var my = isMine(p);
+      if (my) mine = p;
+      var part = el("div", null, "ownp" + (my ? " me" : ""));
       var top = el("div", null, "ownh");
       top.appendChild(el("span", initials(p.name), "av " + tint(p.name)));
       var who = el("div", null, "tx");
       who.appendChild(el("b", p.name));
       if (p.role) who.appendChild(el("small", p.role));
       top.appendChild(who);
-      if (p.mine && b.can_add) {
-        var edit = btn("Edit", "chip", function () { haptic("tap"); ownEdit(b, p); });
-        edit.setAttribute("aria-label", "Edit mine in " + b.heading);
+      if (b.can_add) {
+        var edit = btn("Edit", "chip", function () { haptic("tap"); ownEdit(b, p, false); });
+        edit.setAttribute("aria-label", "Edit " + (my ? "mine" : p.name + "'s") + " in " + b.heading);
         top.appendChild(edit);
-      } else if (p.mine && pend["#own:" + b.key]) top.appendChild(el("span", pend["#own:" + b.key] === "saved" ? "Saved" : "Saving…", "state"));
+      }
       part.appendChild(top);
       var list = el("ul");
       p.items.forEach(function (i) { list.appendChild(el("li", i)); });
@@ -600,13 +604,26 @@ const SCRIPT = String.raw`
     });
     if (!n) box.appendChild(el("p", b.can_add ? "Nobody has added theirs yet." : "Nothing here yet.", "by"));
     if (b.can_add && !mine) {
-      var add = btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null); });
+      var add = btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null, false); });
       add.insertBefore(icon("plus"), add.firstChild);
       box.appendChild(add);
     }
+    if (b.can_add) {
+      var other = btn("Add someone else's", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
+      other.insertBefore(icon("plus"), other.firstChild);
+      box.appendChild(other);
+    }
+    // Everyone's parts together, as one sheet to send on.
+    if (b.pdf && n) {
+      var save = btn("Everyone's in one PDF", "cta ghost", function () { pdfOf("#lines:" + (b.tab || "")); });
+      save.insertBefore(icon("down"), save.firstChild);
+      box.appendChild(save);
+    }
     return box;
   }
-  function ownEdit(b, mine) {
+  // Their own part (p theirs, or none yet), someone's that is there (p), or a new one for
+  // someone they name (other).
+  function ownEdit(b, p, other) {
     if (sheet) { sheet.remove(); sheet = null; }
     sheet = el("div", null, "veil");
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
@@ -614,26 +631,54 @@ const SCRIPT = String.raw`
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-label", b.heading);
     box.appendChild(el("h3", b.heading));
-    // Written for them before they came: theirs to start from.
-    var from = mine || b.people.filter(function (p) { return p.name.trim().toLowerCase() === me().trim().toLowerCase(); })[0] || null;
+    var theirs = other || (!!p && !isMine(p));
+    var name = null;
+    if (other) {
+      name = el("input", null, "clock");
+      name.type = "text"; name.maxLength = 60;
+      name.placeholder = "Whose it is";
+      name.setAttribute("aria-label", "Whose it is");
+      box.appendChild(name);
+      if (b.names && b.names.length) {
+        var chips = el("div", null, "chips");
+        b.names.slice(0, 12).forEach(function (n) {
+          chips.appendChild(btn(n, "chip", function () { haptic("tap"); name.value = n; }));
+        });
+        box.appendChild(chips);
+      }
+    } else if (theirs) box.appendChild(el("p", "For " + p.name, "by"));
     var role = el("input", null, "clock"), words = el("textarea", null, "clock");
-    role.type = "text"; role.maxLength = 40; role.value = from ? from.role : "";
-    role.placeholder = b.role_hint || "A word beside your name";
-    role.setAttribute("aria-label", b.role_hint || "A word beside your name");
-    words.rows = 6; words.value = from ? from.items.join("\n") : "";
+    var hint = b.role_hint || (theirs ? "A word beside the name" : "A word beside your name");
+    role.type = "text"; role.maxLength = 40; role.value = p ? p.role : "";
+    role.placeholder = hint;
+    role.setAttribute("aria-label", hint);
+    words.rows = 6; words.value = p ? p.items.join("\n") : "";
     words.placeholder = "One on each line";
-    words.setAttribute("aria-label", "Yours, one on each line");
+    words.setAttribute("aria-label", (theirs ? "Theirs" : "Yours") + ", one on each line");
     box.appendChild(role);
     box.appendChild(words);
     function send(items) {
       var r = role.value.trim().replace(/\s+/g, " ");
+      var to = null, part = p;
+      if (other) {
+        var who = name.value.trim().replace(/\s+/g, " ");
+        if (!who) return oops("Write whose it is.");
+        var there = b.people.filter(function (x) { return sameName(x.name, who); })[0];
+        if (there) return oops(there.name + " already has a part here. Change it with Edit.");
+        // Their own name: their own part.
+        if (!sameName(who, me())) to = { name: who };
+        part = { key: "n:" + who.toLowerCase(), name: who, role: r, items: items, mine: !to };
+        b.people.push(part);
+      } else if (theirs) to = { key: p.key, name: p.name };
+      else if (!p) { part = { key: "", name: me() || "You", role: r, items: items, mine: true }; b.people.push(part); }
       pages(false);
-      b.people = b.people.filter(function (p) { return !p.mine; });
-      if (items.length) b.people.push({ name: me() || "You", role: r, items: items, mine: true });
+      part.role = r; part.items = items;
+      if (!items.length) b.people = b.people.filter(function (x) { return x !== part; });
       haptic("tap");
-      pend["#own:" + b.key] = "saving";
       seq = Math.max(seq + 1, Date.now());
-      change("/own", { block: b.key, role: r, items: items, seq: seq });
+      var m = { block: b.key, role: r, items: items, seq: seq };
+      if (to) m.to = to;
+      change("/own", m);
     }
     box.appendChild(btn("Save", "go", function () {
       var items = words.value.split("\n").map(function (l) { return l.trim().replace(/\s+/g, " "); }).filter(Boolean);
@@ -642,7 +687,17 @@ const SCRIPT = String.raw`
       if (items.some(function (l) { return l.length > 200; })) return oops("One of the lines is too long.");
       send(items);
     }));
-    if (mine) box.appendChild(btn("Take mine off", "cta ghost", function () { send([]); }));
+    if (p) {
+      // Asked once more before it goes: it is gone for everyone.
+      var off = btn(theirs ? "Take it off" : "Take mine off", "cta ghost", function () {
+        haptic("tap");
+        var sure = el("div", null, "sure");
+        sure.appendChild(btn("Take off", "cta ghost yes", function () { send([]); }));
+        sure.appendChild(btn("Keep", "cta ghost", function () { sure.replaceWith(off); }));
+        off.replaceWith(sure);
+      });
+      box.appendChild(off);
+    }
     sheet.appendChild(box);
     document.body.appendChild(sheet);
     back();

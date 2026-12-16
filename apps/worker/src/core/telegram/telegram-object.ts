@@ -117,6 +117,9 @@ import {
   OWN_ITEMS_MAX,
   OWN_ITEM_MAX,
   OWN_ROLE_MAX,
+  OWN_NAME_MAX,
+  ownKey,
+  type OwnTo,
   type OwnRow,
   remindDue,
   remindersOf,
@@ -3439,6 +3442,26 @@ export class TelegramGroupObject extends DurableObject<Env> {
         .toArray())
         if (!(input.body.blocks ?? []).some((b) => b.type === "own" && blockKey(b) === o.block))
           this.sql.exec(`delete from page_own where page_id = ? and block = ?`, input.pageId, o.block);
+      // A part the page was written with and someone took off stays off, until the page is
+      // written with something else for that name.
+      for (const b of input.body.blocks ?? []) {
+        if (b.type !== "own") continue;
+        const old = (was.blocks ?? []).find((o) => o.type === "own" && blockKey(o) === blockKey(b));
+        const before = old?.type === "own" ? (old.people ?? []) : [];
+        for (const r of this.ownRows(input.pageId, blockKey(b)!)) {
+          if (r.items.length) continue;
+          const lower = r.name.trim().toLowerCase();
+          const of = (all: typeof before) =>
+            JSON.stringify(all.find((p) => p.name.trim().toLowerCase() === lower) ?? null);
+          if (of(b.people ?? []) !== of(before))
+            this.sql.exec(
+              `delete from page_own where page_id = ? and block = ? and who = ?`,
+              input.pageId,
+              blockKey(b)!,
+              r.who,
+            );
+        }
+      }
       // So do the reminders of things to do that are no longer there.
       for (const t of this.sql
         .exec<{
@@ -5025,16 +5048,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
-   * Someone in the group writes their own lines in a page's `own` block, changes them, or (with
-   * no lines) takes them away; never a guest, and only ever their own (decision "Each person's
-   * own lines"). The same check as reading the page. `seq` is their phone's own number for the
-   * change: sent again, or arriving after a newer one of theirs, it changes nothing. Null is
+   * Someone in the group writes lines in a page's `own` block, changes them, or (with no lines)
+   * takes them away; never a guest. Their own, or with `to` anyone else's: a part that is
+   * there, or a new one under a name they give (decision "Anyone's part, by anyone"). The same
+   * check as reading the page. `seq` is their phone's own number for the change: sent again,
+   * or arriving after a newer one of theirs to the same part, it changes nothing. Null is
    * every kind of "no".
    */
   async ownPage(
     pageId: string,
     viewer: { tgId: string; name: string },
-    own: { block: string; role: string; items: string[]; seq: number },
+    own: { block: string; role: string; items: string[]; seq: number; to?: OwnTo },
   ): Promise<PageSeen | null> {
     const home = this.home();
     if (home) return home.stub.ownPage(pageId, viewer, own);
@@ -5049,7 +5073,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private setOwn(
     pageId: string,
     viewer: { tgId: string; name: string },
-    own: { block: string; role: string; items: string[]; seq: number },
+    own: { block: string; role: string; items: string[]; seq: number; to?: OwnTo },
   ): "done" | "same" | "late" | "closed" | "refused" | "bad" {
     const role = own.role.trim().replace(/\s+/g, " ");
     const items = own.items.map((i) => i.trim().replace(/\s+/g, " ")).filter(Boolean);
@@ -5060,65 +5084,121 @@ export class TelegramGroupObject extends DurableObject<Env> {
       items.some((i) => i.length > OWN_ITEM_MAX)
     )
       return "bad";
+    const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
     return this.ctx.storage.transactionSync(() => {
       const page = this.pageRow(pageId)!;
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "own" && blockKey(b) === own.block);
       if (!block || block.type !== "own") return "closed";
+      const rows = this.ownRows(pageId, own.block);
+      const mine = viewer.name.slice(0, 200);
+      // Whose part: their own, one that is there (by its key, else by its name), or a new one
+      // under the name given. A name that is their own is their own part.
+      let whose = { who: viewer.tgId, name: mine };
+      if (own.to) {
+        const asked = own.to.name.trim().replace(/\s+/g, " ");
+        const there =
+          (own.to.key ? rows.find((r) => r.who === own.to!.key) : undefined) ??
+          (asked ? rows.find((r) => same(r.name, asked)) : undefined);
+        if (there) whose = { who: there.who, name: there.name };
+        else if (!asked || asked.length > OWN_NAME_MAX) return "bad";
+        else if (!same(asked, mine)) whose = { who: ownKey(asked), name: asked };
+      }
+      const theirs = whose.who === viewer.tgId;
       const slot = `${OWN_SLOT}${own.block}`;
+      const part = theirs ? "" : whose.who;
       const seen = this.sql
         .exec<{
           seq: number | null;
         }>(
-          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
           pageId,
           slot,
+          part,
           viewer.tgId,
         )
         .one().seq;
       if (seen !== null && seen >= own.seq) return "late";
       this.sql.exec(
-        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?5, ?3, ?4)
          on conflict (page_id, block, item, who) do update set seq = ?4`,
         pageId,
         slot,
         viewer.tgId,
         own.seq,
+        part,
       );
-      const was = this.ownRows(pageId, own.block).find((r) => r.who === viewer.tgId);
-      const name = viewer.name.slice(0, 200);
-      if (!items.length) {
-        if (!was) return "same";
+      // A part someone wrote for them under their name becomes their own, in its place.
+      const forThem = theirs ? rows.find((r) => r.who === ownKey(mine)) : undefined;
+      if (forThem && !rows.some((r) => r.who === viewer.tgId)) {
         this.sql.exec(
-          `delete from page_own where page_id = ? and block = ? and who = ?`,
+          `update page_own set who = ?4 where page_id = ?1 and block = ?2 and who = ?3`,
           pageId,
           own.block,
+          forThem.who,
           viewer.tgId,
         );
+        forThem.who = viewer.tgId;
+      }
+      const row = rows.find((r) => r.who === whose.who);
+      // What the page was written with for someone of that name shows until a part of theirs does.
+      const seed = (block.people ?? []).find((p) => same(p.name, whose.name));
+      const was = row ? (row.items.length ? row : undefined) : seed;
+      if (!items.length) {
+        if (!was) return "same";
+        // Taken off for good: with nothing kept, what the page was written with would be back.
+        if (seed)
+          this.sql.exec(
+            `insert into page_own (page_id, block, who, name, role, items, at) values (?1, ?2, ?3, ?4, '', '[]', ?5)
+             on conflict (page_id, block, who) do update set role = '', items = '[]'`,
+            pageId,
+            own.block,
+            whose.who,
+            whose.name,
+            nowIso(),
+          );
+        else
+          this.sql.exec(
+            `delete from page_own where page_id = ? and block = ? and who = ?`,
+            pageId,
+            own.block,
+            whose.who,
+          );
       } else {
-        if (was && was.role === role && was.name === name && was.items.join("\n") === items.join("\n"))
+        if (
+          was &&
+          (was.role ?? "") === role &&
+          was.items.join("\n") === items.join("\n") &&
+          (!theirs || (row && row.name === whose.name))
+        )
           return "same";
         this.sql.exec(
           `insert into page_own (page_id, block, who, name, role, items, at) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
            on conflict (page_id, block, who) do update set name = ?4, role = ?5, items = ?6`,
           pageId,
           own.block,
-          viewer.tgId,
-          name,
+          whose.who,
+          whose.name,
           role,
           JSON.stringify(items),
           nowIso(),
         );
       }
       const by = { id: viewer.tgId, name: viewer.name };
-      this.note(by, "own", { pageId }, { block: own.block, from: was?.items ?? [], to: items });
+      const of = theirs ? "theirs" : `${whose.name}'s`;
+      this.note(
+        by,
+        "own",
+        { pageId },
+        { block: own.block, ...(theirs ? {} : { whose: whose.name }), from: was?.items ?? [], to: items },
+      );
       this.tell(
         pageId,
         body,
         by,
         !items.length
-          ? `${viewer.name} took theirs off ${block.heading}`
-          : `${viewer.name} ${was ? "changed" : "added"} theirs in ${block.heading}: ${items.join(", ")}`,
+          ? `${viewer.name} took ${of} off ${block.heading}`
+          : `${viewer.name} ${(theirs ? row?.items.length : was) ? "changed" : "added"} ${of} in ${block.heading}: ${items.join(", ")}`,
       );
       audit(
         this.sql,
@@ -5700,30 +5780,33 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const key = blockKey(block)!;
       if (!Array.isArray(a.items) || !a.items.every((i): i is string => typeof i === "string"))
         return "Not done: give `items`, a list of their lines as they should now be. Nothing changed.";
-      const was = this.ownRows(pageId, key).find((r) => r.who === who.from_id);
+      // Someone else's part when they name whose; a name that is their own is their own.
+      const named = typeof a.for === "string" ? a.for.trim().replace(/\s+/g, " ") : "";
+      const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      const other = named && !same(named, who.from_name) ? named : "";
+      const rows = this.ownRows(pageId, key);
+      const was = other ? rows.find((r) => same(r.name, other)) : rows.find((r) => r.who === who.from_id);
+      const whose = other ? (was?.name ?? other) : who.from_name;
       // Written for them before: what they start from, as on the page.
-      const seed = (block.people ?? []).find(
-        (p) => p.name.trim().toLowerCase() === who.from_name.trim().toLowerCase(),
-      );
+      const seed = (block.people ?? []).find((p) => same(p.name, whose));
       const role = typeof a.role === "string" ? a.role : (was?.role ?? seed?.role ?? "");
       const set = this.setOwn(
         pageId,
         { tgId: who.from_id, name: who.from_name },
-        { block: key, role, items: a.items, seq: Date.now() },
+        { block: key, role, items: a.items, seq: Date.now(), ...(other ? { to: { name: other } } : {}) },
       );
       const now = a.items.map((i) => i.trim()).filter(Boolean);
       if (set === "done") {
         this.tellSoon();
         return now.length
-          ? `Done: ${who.from_name}'s lines in ${block.heading} are now: ${now.join("; ")}.`
-          : `Done: ${who.from_name}'s lines are off ${block.heading}.`;
+          ? `Done: ${whose}'s lines in ${block.heading} are now: ${now.join("; ")}.`
+          : `Done: ${whose}'s lines are off ${block.heading}.`;
       }
-      if (set === "same")
-        return `Nothing to change: ${who.from_name}'s lines in ${block.heading} are already so.`;
+      if (set === "same") return `Nothing to change: ${whose}'s lines in ${block.heading} are already so.`;
       if (set === "refused")
         return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
       if (set === "bad")
-        return `Not done: at most ${OWN_ITEMS_MAX} lines of ${OWN_ITEM_MAX} letters each, and ${OWN_ROLE_MAX} for the word beside the name. Nothing changed.`;
+        return `Not done: at most ${OWN_ITEMS_MAX} lines of ${OWN_ITEM_MAX} letters each, ${OWN_ROLE_MAX} for the word beside the name, and ${OWN_NAME_MAX} for a name. Nothing changed.`;
       if (set === "late") return "Not done: a newer change of theirs is already in. Nothing changed.";
       return "Not done: that part is no longer on the page.";
     }

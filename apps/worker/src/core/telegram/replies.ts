@@ -122,7 +122,7 @@ export const REPLY_TOOLS: ToolSpec[] = [
     function: {
       name: "set_own",
       description:
-        "Where a page of this part of the chat has a part in which each person has their own lines (the notes say so), set the lines of the person who asked, and only theirs: nobody's lines can be set for them by someone else. `items` is all of their lines as they should now be: to add or take one away, give their present lines from the notes with that change; an empty list takes theirs off. The app checks that they may and answers with what happened; the group is told by a line of its own when the page says so.",
+        "Where a page of this part of the chat has a part in which each person has their own lines (the notes say so), set a person's lines there: those of the person who asked, or with `for` those of the person they name (anyone in the group may write anyone's). `items` is all of that person's lines as they should now be: to add or take one away, give their present lines from the notes with that change; an empty list takes them off. The app checks that the asker may and answers with what happened; the group is told by a line of its own when the page says so.",
       parameters: {
         type: "object",
         properties: {
@@ -131,11 +131,16 @@ export const REPLY_TOOLS: ToolSpec[] = [
           items: {
             type: "array",
             items: { type: "string" },
-            description: "All of the asker's lines as they should now be, one thing each.",
+            description: "All of that person's lines as they should now be, one thing each.",
+          },
+          for: {
+            type: "string",
+            description:
+              "Whose lines, by their name as in the notes or as the asker gave it, only when they are someone else's. Left out: the asker's own.",
           },
           role: {
             type: "string",
-            description: "The word beside their name, only when they say what it should be.",
+            description: "The word beside that person's name, only when the asker says what it should be.",
           },
         },
         required: ["page", "block", "items"],

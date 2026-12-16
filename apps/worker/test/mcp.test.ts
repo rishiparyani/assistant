@@ -171,6 +171,13 @@ describe("MCP", () => {
         tools: { name: string; description: string; inputSchema: { properties: Record<string, unknown> } }[];
       };
     };
+    // What a page's parts can be switched on with is all in the tool's own schema, so an
+    // assistant can send it: adding from the page, a list sent whole, asking who is coming.
+    for (const tool of ["telegram_page_post", "telegram_page_update"]) {
+      const schema = JSON.stringify(list.result.tools.find((t) => t.name === tool)?.inputSchema ?? null);
+      for (const field of ["add", "items_replace", "titles", "ask", "pdf", "people"])
+        expect(schema, `${tool}: ${field}`).toContain(`"${field}":`);
+    }
     const names = list.result.tools.map((t) => t.name);
     expect(names).toEqual(
       expect.arrayContaining(["create_gig", "find_my_gigs", "record_gig_payment", "get_me"]),
