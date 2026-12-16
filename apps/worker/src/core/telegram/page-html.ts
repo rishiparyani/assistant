@@ -76,6 +76,14 @@ button.fact.set .ic { margin-top: 0; }
 .rem .line .ic { color: var(--muted); }
 .rem .off { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
 .rem .go { margin-top: 12px; }
+.sheet.rem .of { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
+.sheet.rem small { display: block; margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+li.todo { display: flex; align-items: center; border-top: 1px solid var(--line); }
+li.todo:first-child { border-top: 0; }
+li.todo > .pick { flex: 1 1 auto; width: auto; min-width: 0; border-top: 0; }
+li.todo > .bell { flex: 0 0 44px; height: 44px; margin-right: -8px; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+li.todo.set > .bell { color: var(--accent); }
+li.todo > .bell .ic { width: 20px; height: 20px; }
 .rem .state { flex: 0 0 auto; font-size: 13px; color: var(--muted); }
 .seg { display: flex; gap: 6px; margin: 14px 0 0; padding: 4px; border-radius: 18px; background: var(--soft); }
 .seg button { flex: 1 1 0; min-height: 44px; padding: 0 8px; border-radius: 14px; font-weight: 600; font-size: 14px; }
@@ -521,13 +529,25 @@ const SCRIPT = String.raw`
     box.appendChild(bar(b.items.length - left, b.items.length));
     var list = el("ul");
     b.items.forEach(function (i) {
-      var under = i.done ? [i.by, ago(i.at)].filter(Boolean).join(" · ") : "";
-      list.appendChild(pick("tick", i.done, i.text, under, 0, pend[b.key + "\n" + i.text], function () {
+      var set = i.reminders || [];
+      var under = i.done ? [i.by, ago(i.at)].filter(Boolean).join(" · ") : set.map(function (at) { return dayTime(new Date(at)); }).join(" · ");
+      var li = pick("tick", i.done, i.text, under, 0, pend[b.key + "\n" + i.text], function () {
         i.done = !i.done;
         i.by = null;
         i.at = null;
         mark(b.key, i.text, i.done);
-      }));
+      });
+      // A thing still to do: a reminder of it for the chat, set by those who may.
+      if (!i.done && (b.can_remind || set.length)) {
+        li.className = "todo" + (set.length ? " set" : "");
+        if (b.can_remind) {
+          var bell = btn(null, "bell", function () { haptic("tap"); todoRem(b, i); });
+          bell.setAttribute("aria-label", (set.length ? "Reminders of: " : "Remind the chat of: ") + i.text);
+          bell.appendChild(icon("bell"));
+          li.appendChild(bell);
+        }
+      }
+      list.appendChild(li);
     });
     box.appendChild(list);
     return box;
@@ -1181,6 +1201,65 @@ const SCRIPT = String.raw`
       if (have.indexOf(r) >= 0) return oops("That reminder is already there.");
       remNow[r] = true;
       mark("#remind", r, true);
+    }));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
+  // The reminders of one thing to do: each a day and a time of the person's choosing, said in
+  // the chat then unless the thing is ticked by then. As many as they like.
+  function two(n) { return (n < 10 ? "0" : "") + n; }
+  function todoRem(b, i) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Remind the chat");
+    box.appendChild(el("h3", "Remind the chat"));
+    box.appendChild(el("p", i.text, "of"));
+    var slot = "#todo:" + b.key;
+    (i.reminders || []).forEach(function (at) {
+      var words = dayTime(new Date(at));
+      var line = el("div", null, "line");
+      line.appendChild(icon("bell"));
+      var t = el("div", null, "tx");
+      t.appendChild(el("span", words));
+      line.appendChild(t);
+      var off = btn(null, "off", function () {
+        i.reminders = i.reminders.filter(function (x) { return x !== at; });
+        pages(false);
+        mark(slot, at + "|" + i.text, false);
+      });
+      off.setAttribute("aria-label", "Take off: " + words);
+      off.appendChild(icon("x"));
+      line.appendChild(off);
+      box.appendChild(line);
+    });
+    var day = el("input", null, "clock"), time = el("input", null, "clock");
+    var next = new Date(Date.now() + 86400000);
+    day.type = "date"; day.value = next.getFullYear() + "-" + two(next.getMonth() + 1) + "-" + two(next.getDate());
+    day.setAttribute("aria-label", "Day");
+    time.type = "time"; time.value = "10:00";
+    time.setAttribute("aria-label", "Time");
+    var pair = el("div", null, "pair");
+    pair.appendChild(day);
+    pair.appendChild(time);
+    box.appendChild(pair);
+    box.appendChild(el("small", "Said in the chat then, unless it is ticked by then."));
+    box.appendChild(btn("Add a reminder", "go", function () {
+      var d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.value), t = /^(\d{2}):(\d{2})/.exec(time.value);
+      if (!d) return oops("Give a day.");
+      if (!t) return oops("Give a time.");
+      // On this phone's clock, written with how far it is from the world's.
+      var when = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]), Number(t[2]));
+      if (!(when.getTime() > Date.now())) return oops("That time has passed.");
+      var off = -when.getTimezoneOffset(), a = Math.abs(off);
+      var at = d[0] + "T" + t[1] + ":" + t[2] + (off < 0 ? "-" : "+") + two(Math.floor(a / 60)) + ":" + two(a % 60);
+      pages(false);
+      if ((i.reminders || []).some(function (x) { return Date.parse(x) === when.getTime(); })) return oops("That reminder is already there.");
+      i.reminders = (i.reminders || []).concat(at).sort(function (x, y) { return Date.parse(x) - Date.parse(y); });
+      mark(slot, at + "|" + i.text, true);
     }));
     sheet.appendChild(box);
     document.body.appendChild(sheet);

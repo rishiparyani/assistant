@@ -1831,3 +1831,13 @@ The owner (through another session): "one day before the gig or rehearsal, 11 PM
 - What is said: "Tomorrow: …" or "In 1 hour: …", the time (with "to be confirmed" when it is a guess), the place, and the people known in the group who have not answered what is asked about it, mentioned so Telegram tells them. Only what the page shows; never money. Nothing for a moment already begun, nothing while the header's label is one in `remind_skip`, each said once.
 - A dated thing on the page's own day is named in the page's night-before line instead of getting one of its own; an hour before, each has its own.
 - Generic: a page's moments, not a kind of event. No words of any trade in it.
+
+## 2026-12-16: Reminders of things to do
+
+The owner (through another session): "We should also add a reminder feature in the to-do list."
+
+- On a page, anyone in the group but its guests sets a reminder of a thing in a `checklist`: a day and a time of their choosing (the bell beside the thing). As many for one thing as wanted; any of them taken off again by anyone who may set one.
+- At that moment the bot says it in the page's topic ("Reminder: …", the list's heading and the page's title, an Open button), whether or not the page asks for the group to be told of changes. Nothing is said when the thing is ticked by then, or gone from the page.
+- They are kept with what waits to be said (`page_tells`, kind `todo`), not in the page's words: a page written afresh through a tool keeps the reminders of what is still on it, and lets go of those of what is not.
+- A moment already gone is refused. The same instant twice is one reminder.
+- Generic: any checklist on any page. No words of any trade in it.

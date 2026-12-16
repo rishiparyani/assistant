@@ -1050,3 +1050,130 @@ test("reminders: shown on the first view, taken off and added by those who may, 
   await expect(page.getByText("Reminders")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("things to do: a reminder for the chat set on each, as many as they like, taken off again, and none for a reader", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  const long = "Test a-very-long-word-with-no-spaces-at-all-that-must-still-wrap-inside-its-row";
+  const set: Record<string, string[]> = {
+    "Test bread": [],
+    "Test milk": [at(30 * HOUR)],
+    [long]: [at(50 * HOUR)],
+  };
+  const done = new Set<string>();
+  let can = true;
+  const sent: { block: string; item: string; on: boolean }[] = [];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      blocks: [
+        {
+          type: "checklist",
+          key: "todo",
+          heading: "To do",
+          can_remind: can,
+          items: Object.keys(set).map((text) => ({
+            text,
+            done: done.has(text),
+            by: done.has(text) ? "Test Bela" : null,
+            at: done.has(text) ? at(0) : null,
+            reminders: [...set[text]!].sort((x, y) => Date.parse(x) - Date.parse(y)),
+          })),
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  let fail = 1;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    const m = route.request().postDataJSON() as { block: string; item: string; on: boolean };
+    // The first try is lost on the way: it is sent again by itself, the same change.
+    if (fail-- > 0) return route.abort();
+    sent.push({ block: m.block, item: m.item, on: m.on });
+    if (m.block === "todo") {
+      if (m.on) done.add(m.item);
+      else done.delete(m.item);
+    } else {
+      const bar = m.item.indexOf("|");
+      const when = m.item.slice(0, bar);
+      const text = m.item.slice(bar + 1);
+      set[text] = set[text]!.filter((x) => Date.parse(x) !== Date.parse(when));
+      if (m.on) set[text]!.push(when);
+    }
+    await route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+
+  // Each thing still to do has a bell, big enough to tap, beside its tick; what is set shows under it.
+  const bread = page.getByRole("button", { name: "Remind the chat of: Test bread" });
+  const box = (await bread.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  const rows = page.locator("li.todo");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0).locator(".by")).toHaveCount(0);
+  await expect(rows.nth(1).locator(".by")).toHaveText(/Jan 11/);
+  await expectNoSideways(page);
+
+  // A day and a time of their choosing; the first try is lost and goes again by itself.
+  await bread.click();
+  const sheet = page.getByRole("dialog", { name: "Remind the chat" });
+  await expect(sheet.getByText("Test bread")).toBeVisible();
+  await sheet.getByLabel("Day").fill("2030-01-12");
+  await sheet.getByLabel("Time").fill("18:30");
+  await sheet.getByRole("button", { name: "Add a reminder" }).click();
+  await expect(rows.nth(0).locator(".by")).toHaveText(/Jan 12/);
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]!.block).toBe("#todo:todo");
+  expect(sent[0]!.item).toMatch(/^2030-01-12T18:30[+-]\d{2}:\d{2}\|Test bread$/);
+  expect(sent[0]!.on).toBe(true);
+  // One more for the same thing; the same one again is not added twice; one gone by is refused.
+  const more = page.getByRole("button", { name: "Reminders of: Test bread" });
+  for (const [day, time, says] of [
+    ["2030-01-11", "09:00", ""],
+    ["2030-01-11", "09:00", "That reminder is already there."],
+    ["2030-01-09", "09:00", "That time has passed."],
+  ] as const) {
+    await more.click();
+    await sheet.getByLabel("Day").fill(day);
+    await sheet.getByLabel("Time").fill(time);
+    await sheet.getByRole("button", { name: "Add a reminder" }).click();
+    if (says) await expect(page.getByText(says)).toBeVisible();
+    if (says === "That time has passed.") await page.mouse.click(195, 20);
+    await expect(sheet).toHaveCount(0);
+  }
+  await expect.poll(() => set["Test bread"]!.length).toBe(2);
+  await expect(rows.nth(0).locator(".by")).toHaveText(/Jan 11.*·.*Jan 12/);
+  // Taken off from the same sheet.
+  await more.click();
+  await expect(sheet.locator(".line")).toHaveCount(2);
+  await sheet.getByRole("button", { name: /^Take off: .*Jan 11/ }).click();
+  await expect(rows.nth(0).locator(".by")).toHaveText(/^[^·]*Jan 12[^·]*$/);
+  expect(sent.at(-1)!.on).toBe(false);
+  // The long one keeps its bell on the page, and nothing runs off the side.
+  await expect(page.getByRole("button", { name: `Reminders of: ${long}` })).toBeInViewport();
+  await expectNoSideways(page);
+
+  // Ticked: no bell, and who ticked it shows instead of the reminder.
+  await rows
+    .nth(1)
+    .getByRole("button", { name: /Test milk/ })
+    .first()
+    .click();
+  await expect(page.getByRole("button", { name: /Test milk/ })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /Remind.*Test milk/ })).toHaveCount(0);
+
+  // Someone who only reads sees what is set, with no bell to tap.
+  can = false;
+  await page.reload();
+  await expect(page.getByText(/Jan 12/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Remind/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

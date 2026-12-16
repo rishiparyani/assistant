@@ -337,6 +337,31 @@ export function dayOn(instant: string, like: string): string {
 /** The day a moment is written with ("2030-01-31"), or null. */
 export const dayOf = (at: string): string | null => MOMENT.exec(at)?.[1] ?? null;
 
+/** What reminders of a block's things to do are kept under, where marks are kept by block: this, then the block's name. */
+export const TODO_SLOT = "#todo:";
+const SET_FOR = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d)(Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
+/**
+ * A reminder of a thing to do as a page sends it: the moment it is for, written to the minute
+ * with its offset ("2030-01-31T18:00+05:30"), a bar, then the thing. Null for any other shape.
+ */
+export function readTodoReminder(sent: string): { at: string; item: string; due: string } | null {
+  const bar = sent.indexOf("|");
+  const at = bar < 0 ? "" : sent.slice(0, bar);
+  const ms = SET_FOR.test(at) ? Date.parse(at) : NaN;
+  return Number.isNaN(ms) ? null : { at, item: sent.slice(bar + 1), due: new Date(ms).toISOString() };
+}
+/** A moment as people read it, on the clock it was written with ("Fri 31 Jan, 6:00 PM"). */
+export function momentWords(at: string): string {
+  const m = MOMENT.exec(at);
+  if (!m) return at;
+  const d = new Date(`${m[1]}T00:00:00Z`);
+  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()];
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][
+    d.getUTCMonth()
+  ];
+  return `${day} ${d.getUTCDate()} ${month}, ${clock(m[2]!)}`;
+}
+
 /** The name a change of the header's label is kept under, where marks are kept by block. */
 export const LABEL_SLOT = "#label";
 /** The same for a change of the header's time of day. */
@@ -465,6 +490,8 @@ export interface PageLive {
   unanswered?: (id?: string) => { question: string; people: { id: string; name: string }[] } | null;
   /** What was added to the media block kept under that name, newest first. */
   media?: (block: string) => MediaRow[];
+  /** The reminders set for the things to do of the block kept under that name. */
+  todo?: (block: string) => { item: string; at: string }[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -509,7 +536,10 @@ export type BlockView =
       type: "checklist";
       key: string;
       heading: string;
-      items: { text: string; done: boolean; by: string | null; at: string | null }[];
+      /** The person looking may set a reminder of a thing to do, and take one off. */
+      can_remind: boolean;
+      /** `reminders`: the moments the chat is reminded of it, soonest first, as they were written. */
+      items: { text: string; done: boolean; by: string | null; at: string | null; reminders: string[] }[];
     } & Tab)
   | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
   | ({
@@ -606,14 +636,20 @@ export function blocksView(
     }
     if (b.type === "checklist") {
       const key = blockKey(b)!;
+      const set = live.todo?.(key) ?? [];
       return {
         type: "checklist",
         key,
         heading: b.heading,
         ...tab(b),
+        can_remind: rights.canEdit,
         items: b.items.map((text) => {
           const tick = on.find((m) => m.block === key && m.item === text && m.who === "");
-          return { text, done: !!tick, by: tick ? tick.name : null, at: tick?.at ?? null };
+          const reminders = set
+            .filter((r) => r.item === text)
+            .map((r) => r.at)
+            .sort((x, y) => Date.parse(x) - Date.parse(y));
+          return { text, done: !!tick, by: tick ? tick.name : null, at: tick?.at ?? null, reminders };
         }),
       };
     }

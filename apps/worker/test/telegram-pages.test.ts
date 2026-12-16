@@ -298,8 +298,8 @@ describe("Telegram groups: pages", () => {
     // A tick is the group's: one person ticks, another may take it back.
     const ticked = await json<Seen>(await mark(await anu(), "To bring", "Plates", true));
     expect(ticked.page.blocks[3]!.items).toEqual([
-      { text: "Plates", done: true, by: "Test Anu", at: expect.any(String) },
-      { text: "Lemonade", done: false, by: null, at: null },
+      { text: "Plates", done: true, by: "Test Anu", at: expect.any(String), reminders: [] },
+      { text: "Lemonade", done: false, by: null, at: null, reminders: [] },
     ]);
     await mark(await biju(), "To bring", "Lemonade", true);
     const undone = await json<Seen>(await mark(await biju(), "To bring", "Plates", false));

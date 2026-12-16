@@ -6,7 +6,9 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import { fakeLastMessageId, fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
 import {
+  momentWords,
   readReminder,
+  readTodoReminder,
   remindAt,
   remindDue,
   reminderWords,
@@ -340,6 +342,7 @@ describe("Telegram groups: reminders", () => {
     });
     expect(await waitingFor(chat)).toEqual([]);
   });
+
   it("leaves none unsaid when very many come due at one instant", async () => {
     const me = await signUp("Test Tele Remind Many");
     const { chat, group } = await link(me, newChat("Test Remind Many Lane"));
@@ -375,5 +378,159 @@ describe("Telegram groups: reminders", () => {
     expect(named).toBeGreaterThan(10);
     expect(counted).toBeGreaterThan(0);
     expect(named + counted).toBe(60);
+  });
+
+  it("reminds the chat of a thing to do at the moment someone set from the page, unless it is done or gone by then", async () => {
+    expect(readTodoReminder("2031-03-07T18:00+05:30|Book the hall")).toEqual({
+      at: "2031-03-07T18:00+05:30",
+      item: "Book the hall",
+      due: "2031-03-07T12:30:00.000Z",
+    });
+    // The thing itself may hold a bar; only the first one parts them.
+    expect(readTodoReminder("2031-03-07T18:00Z|Chairs | tables")?.item).toBe("Chairs | tables");
+    for (const bad of [
+      "",
+      "Book the hall",
+      "2031-03-07|x",
+      "2031-03-07T18:00|x",
+      "2031-13-40T18:00Z|x",
+      "soon|x",
+    ])
+      expect(readTodoReminder(bad), bad).toBeNull();
+    expect(momentWords("2031-03-07T18:00+05:30")).toBe("Fri 7 Mar, 6:00 PM");
+
+    const me = await signUp("Test Tele Todo");
+    const { chat, group } = await link(me, newChat("Test Todo Lane"));
+    await hook(said(chat, 980, "I'm here", { from: ANU }));
+    const todo = (items: string[]) => ({
+      title: "Street party",
+      blocks: [{ type: "checklist", id: "todo", heading: "To do", items }],
+    });
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { ...todo(["Book the hall", "Order chairs", "Print signs"]), notify: true },
+      idempotencyKey: "tele-todo-1",
+    });
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    type Item = { text: string; done: boolean; reminders: string[] };
+    type Seen = {
+      page: { reminders?: unknown; blocks: { type: string; can_remind?: boolean; items: Item[] }[] };
+    };
+    const mark = async (who: typeof ANU, block: string, item: string, on: boolean, seq: number) =>
+      call(`${APP}/mark`, {
+        body: { init_data: await initData(who.id, param, who.first_name), block, item, on, seq },
+      });
+    const seen = async (who: typeof ANU) =>
+      (
+        await json<Seen>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, param, who.first_name) } }),
+        )
+      ).page.blocks[0]!;
+    const set = async (who: typeof ANU) => (await seen(who)).items.map((i) => i.reminders);
+    const waiting = () =>
+      runInDurableObject(stubOf(chat), (_o, state) =>
+        state.storage.sql
+          .exec<{ text: string }>(`select text from page_tells where kind = 'todo' order by due_at`)
+          .toArray()
+          .map((r) => r.text),
+      );
+    const comes = async () => {
+      await runInDurableObject(stubOf(chat), async (_o, state) => {
+        state.storage.sql.exec(
+          `update page_tells set due_at = '2000-01-01T00:00:00.000Z' where kind = 'todo'`,
+        );
+        await state.storage.setAlarm(Date.now() + 1000);
+      });
+      await runDurableObjectAlarm(stubOf(chat));
+    };
+    expect((await seen(ANU)).can_remind).toBe(true);
+    expect(await set(ANU)).toEqual([[], [], []]);
+
+    // Set for a moment of their choosing; several for one thing; everyone sees them, soonest first.
+    const d3 = `${dayIn(3)}T18:00+05:30`;
+    const d2 = `${dayIn(2)}T09:30+05:30`;
+    let before = fakeSent.length;
+    expect((await mark(ANU, "#todo:todo", `${d3}|Book the hall`, true, 10)).status).toBe(200);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    expect(fakeSent.at(-1)!.text).toBe(
+      `Test Anu set a reminder for "Book the hall" (To do): ${momentWords(d3)}`,
+    );
+    expect((await mark(BIJU, "#todo:todo", `${d2}|Book the hall`, true, 11)).status).toBe(200);
+    expect((await mark(BIJU, "#todo:todo", `${d2}|Order chairs`, true, 12)).status).toBe(200);
+    expect((await mark(BIJU, "#todo:todo", `${d3}|Print signs`, true, 13)).status).toBe(200);
+    expect(await set(ANU)).toEqual([[d2, d3], [d2], [d3]]);
+    // Sent again, an older change arriving late, and the same instant on another clock: nothing more.
+    await mark(ANU, "#todo:todo", `${d3}|Book the hall`, true, 10);
+    await mark(ANU, "#todo:todo", `${d3}|Book the hall`, false, 9);
+    await mark(BIJU, "#todo:todo", `${new Date(d3).toISOString().slice(0, 16)}Z|Book the hall`, true, 14);
+    expect(await set(BIJU)).toEqual([[d2, d3], [d2], [d3]]);
+    // Many for one thing: there is no end to how many. Then taken off again.
+    for (let i = 0; i < 25; i++)
+      expect(
+        (await mark(BIJU, "#todo:todo", `${dayIn(10 + i)}T10:00+05:30|Print signs`, true, 100 + i)).status,
+      ).toBe(200);
+    expect((await set(ANU))[2]!.length).toBe(26);
+    for (let i = 0; i < 25; i++)
+      await mark(ANU, "#todo:todo", `${dayIn(10 + i)}T10:00+05:30|Print signs`, false, 200 + i);
+    expect(await set(ANU)).toEqual([[d2, d3], [d2], [d3]]);
+
+    // A moment gone, a thing not on the list, another block, no shape, a stranger: all the same "no".
+    const past = `${dayIn(-1)}T10:00+05:30`;
+    expect((await mark(ANU, "#todo:todo", `${past}|Book the hall`, true, 300)).status).toBe(404);
+    expect((await mark(ANU, "#todo:todo", `${d3}|Something else`, true, 301)).status).toBe(404);
+    expect((await mark(ANU, "#todo:other", `${d3}|Book the hall`, true, 302)).status).toBe(404);
+    expect((await mark(ANU, "#todo:todo", "Book the hall", true, 303)).status).toBe(404);
+    expect(
+      (await mark({ id: 698, first_name: "Test Stranger" }, "#todo:todo", `${d3}|Order chairs`, true, 304))
+        .status,
+    ).toBe(404);
+    expect(await set(BIJU)).toEqual([[d2, d3], [d2], [d3]]);
+
+    // Ticked by the time it comes: nothing is said of it. Taken off the page: nothing either.
+    await mark(ANU, "todo", "Order chairs", true, 400);
+    const saved = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: todo(["Book the hall", "Order chairs"]),
+      idempotencyKey: "tele-todo-2",
+    });
+    expect(saved.status).toBe(200);
+    // A page written afresh keeps the reminders of what is still on it, and lets go of the rest.
+    expect(await waiting()).toEqual(["Book the hall", "Order chairs", "Book the hall"]);
+    expect(await set(ANU)).toEqual([[d2, d3], [d2]]);
+    // An older change of theirs from before the page was written afresh is still known as old.
+    await mark(ANU, "#todo:todo", `${d3}|Book the hall`, false, 9);
+    expect((await set(ANU))[0]).toEqual([d2, d3]);
+
+    // Their time comes: each said once in the page's topic, though the page does not ask to be told of changes.
+    before = fakeSent.length;
+    await comes();
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 2));
+    expect(fakeSent.slice(-2).map((m) => m.text)).toEqual([
+      "Reminder: Book the hall\nTo do · Street party",
+      "Reminder: Book the hall\nTo do · Street party",
+    ]);
+    expect(await waiting()).toEqual([]);
+    expect(await set(ANU)).toEqual([[], []]);
+    await runInDurableObject(stubOf(chat), async (_o, state) => state.storage.setAlarm(Date.now() + 1000));
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(fakeSent.length).toBe(before + 2);
+
+    // A guest reads them and sets none.
+    expect((await mark(BIJU, "#todo:todo", `${d3}|Book the hall`, true, 500)).status).toBe(200);
+    const guests = await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Anu"] },
+      idempotencyKey: "tele-todo-guests",
+    });
+    expect(guests.status).toBe(200);
+    expect((await seen(ANU)).can_remind).toBe(false);
+    expect((await mark(ANU, "#todo:todo", `${d2}|Book the hall`, true, 501)).status).toBe(404);
+    expect((await mark(ANU, "#todo:todo", `${d3}|Book the hall`, false, 502)).status).toBe(404);
+    expect((await set(ANU))[0]).toEqual([d3]);
   });
 });
