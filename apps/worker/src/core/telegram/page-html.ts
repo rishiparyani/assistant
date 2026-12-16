@@ -113,6 +113,10 @@ input.clock, select.clock { display: block; width: 100%; min-height: 56px; margi
 .pill.calm { background: var(--tint); color: var(--accent); }
 .hero > * { position: relative; }
 .hero img.back { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; border-radius: 0; object-fit: cover; filter: blur(5px) saturate(0.9); transform: scale(1.08); }
+.hero .backset { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 12px 0 -6px auto; padding: 0 14px; border-radius: 22px; color: #fff; font-size: 14px; font-weight: 600; background: rgba(255, 255, 255, 0.16); }
+.hero .backset .ic { width: 18px; height: 18px; }
+.hero .shade[hidden] { display: none; }
+.backsheet .of { margin: 0 0 6px; color: var(--muted); }
 .hero .shade { position: absolute; inset: 0; background: linear-gradient(rgba(20, 12, 44, 0.74), rgba(20, 12, 44, 0.9)); }
 .hero img { display: block; width: 100%; max-height: 180px; object-fit: cover; border-radius: 18px; margin: 0 0 16px; }
 .sub { margin-top: 8px; font-size: 16px; opacity: 0.85; }
@@ -1129,13 +1133,20 @@ const SCRIPT = String.raw`
     } else if (head.label) top.appendChild(el("span", head.label, "pill"));
     // A picture behind the top, only for looks: under a deep shade, so the words read as before.
     // One that can't be had leaves the top as it is without it.
-    if (head.backdrop_url && /^https:\/\//.test(head.backdrop_url)) {
+    // The one kept here (chosen from a phone by the group's linker) goes before one the page names.
+    if (page.backdrop || (head.backdrop_url && /^https:\/\//.test(head.backdrop_url))) {
       var back = el("img", null, "back"), shade = el("i", null, "shade");
+      var gone = function () { back.remove(); shade.remove(); };
       back.alt = "";
       back.setAttribute("aria-hidden", "true");
       back.referrerPolicy = "no-referrer";
-      back.addEventListener("error", function () { back.remove(); shade.remove(); });
-      back.src = head.backdrop_url;
+      back.addEventListener("error", gone);
+      if (!page.backdrop) back.src = head.backdrop_url;
+      else if (backs[page.id + "/" + page.backdrop]) back.src = backs[page.id + "/" + page.backdrop];
+      else {
+        shade.hidden = true;
+        backOf(page.id, page.backdrop).then(function (u) { shade.hidden = false; back.src = u; }, gone);
+      }
       box.appendChild(back);
       box.appendChild(shade);
     }
@@ -1167,7 +1178,105 @@ const SCRIPT = String.raw`
     if (at) box.appendChild(countdown(at, false));
     var next = nextEvent(page.blocks || [], at ? at.getTime() : 0);
     if (next) box.appendChild(countdown(new Date(next.t), true, next.item.title));
+    if (page.can_backdrop) {
+      var bs = btn(null, "backset", function () { haptic("tap"); backSet(page); });
+      bs.setAttribute("aria-label", "Picture behind the top");
+      bs.appendChild(icon("image"));
+      bs.appendChild(el("span", "Picture"));
+      box.appendChild(bs);
+    }
     return box;
+  }
+  // The picture kept here for behind the top: asked for with the same proof as the page, and
+  // held while the page is open. One that can't be had now is asked for again at the next drawing.
+  var backs = {}, backAsk = {};
+  function backOf(id, v) {
+    var k = id + "/" + v;
+    if (!backAsk[k])
+      backAsk[k] = fetch(base + "/backdrop/file", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ init_data: app.initData, page: id }),
+      })
+        .then(function (res) { if (!res.ok) throw new Error("none"); return res.blob(); })
+        .then(function (b) { backs[k] = URL.createObjectURL(b); return backs[k]; })
+        .catch(function (e) { delete backAsk[k]; throw e; });
+    return backAsk[k];
+  }
+  // A picture from the phone, made small enough to keep: it is only ever shown blurred.
+  function shrink(file) {
+    return new Promise(function (ok, no) {
+      var url = URL.createObjectURL(file), im = new Image();
+      im.onload = function () {
+        try {
+          var k = Math.min(1, 1280 / Math.max(im.naturalWidth, im.naturalHeight, 1));
+          var c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(im.naturalWidth * k));
+          c.height = Math.max(1, Math.round(im.naturalHeight * k));
+          c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+          var out = c.toDataURL("image/jpeg", 0.8);
+          if (out.length > 600000) out = c.toDataURL("image/jpeg", 0.5);
+          URL.revokeObjectURL(url);
+          if (out.indexOf("data:image/jpeg") !== 0 || out.length > 800000) return no();
+          ok(out.slice(out.indexOf(",") + 1));
+        } catch (e) { URL.revokeObjectURL(url); no(); }
+      };
+      im.onerror = function () { URL.revokeObjectURL(url); no(); };
+      im.src = url;
+    });
+  }
+  // The group's linker chooses the picture behind the top, or takes it away.
+  // online-only: a picture is sent whole and the page drawn from the answer.
+  function backSet(page) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    var mine = (sheet = el("div", null, "veil")), busy = false, at = page.id;
+    sheet.addEventListener("click", function (e) { if (e.target === mine) pages(false); });
+    var box = el("div", null, "sheet backsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Picture behind the top");
+    box.appendChild(el("h3", "Picture behind the top"));
+    box.appendChild(el("p", "Shown soft and dark behind the title, only for looks. Everyone in the group sees it.", "of"));
+    var inp = el("input");
+    inp.type = "file";
+    inp.accept = "image/*";
+    inp.hidden = true;
+    inp.setAttribute("aria-label", "Picture");
+    var words = page.backdrop ? "Choose another picture" : "Choose a picture";
+    var go = btn(words, "go", function () { if (!busy) inp.click(); });
+    function send(data) {
+      busy = true;
+      go.textContent = data === null ? words : "Saving…";
+      seq = Math.max(seq + 1, Date.now());
+      var done = function (bad) {
+        busy = false;
+        go.textContent = words;
+        if (bad) return oops(bad);
+        if (sheet === mine) pages(false);
+      };
+      ask("/backdrop", { page: at, data: data, seq: seq }, 30000).then(
+        function (r) {
+          if (r.status !== 200) return done(r.status >= 500 ? "That didn't save. Try again." : "That didn't save.");
+          done("");
+          // Only onto the page it was chosen for.
+          if (shown && shown.id === at) answered(r.body.page);
+        },
+        function () { done("That didn't save. Check your connection."); },
+      );
+    }
+    inp.addEventListener("change", function () {
+      var f = inp.files && inp.files[0];
+      inp.value = "";
+      if (!f || busy) return;
+      busy = true;
+      go.textContent = "Saving…";
+      shrink(f).then(send, function () { busy = false; go.textContent = words; oops("That picture couldn't be read."); });
+    });
+    box.appendChild(inp);
+    box.appendChild(go);
+    if (page.backdrop) box.appendChild(btn("Take it off", "cta ghost", function () { if (!busy) send(null); }));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   // The labels the top may take, to pick another.
   function labels(head, now) {

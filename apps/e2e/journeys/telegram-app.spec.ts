@@ -1223,6 +1223,140 @@ test("a picture behind the top of the page is only for looks: the words stay on 
   expect(errors).toEqual([]);
 });
 
+test("a picture behind the top chosen from the phone: the linker's alone to set and take off, never landing on another page", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let kept: string | null = null;
+  let can = true;
+  let fail = false;
+  let hold: (() => void) | null = null;
+  const sent: (string | null)[] = [];
+  const asked: string[] = [];
+  const body = (id: string) => ({
+    page: {
+      id,
+      title: id === "p1" ? "Test weekend at the hall" : "Test other day",
+      group: "Test group",
+      updated_at: at(sent.length),
+      others: [
+        { id: id === "p1" ? "p2" : "p1", title: id === "p1" ? "Test other day" : "Test weekend", at: null },
+      ],
+      ...(id === "p1" && kept ? { backdrop: kept } : {}),
+      ...(can ? { can_backdrop: true } : {}),
+      blocks: [
+        { type: "header", at: at(100 * HOUR), place: "Test Hall" },
+        { type: "lines", heading: "Plan", items: ["Doors at six"] },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({ json: body((route.request().postDataJSON() as { page?: string }).page ?? "p1") }),
+  );
+  await page.route("**/api/telegram/app/backdrop/file", (route) => {
+    asked.push((route.request().postDataJSON() as { page: string }).page);
+    return kept
+      ? route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="#ffe14a"/></svg>',
+        })
+      : route.fulfill({ status: 404, body: "" });
+  });
+  await page.route("**/api/telegram/app/backdrop", async (route) => {
+    const b = route.request().postDataJSON() as { page: string; data: string | null };
+    if (fail) return route.abort();
+    if (hold === null && b.data && sent.length === 1) await new Promise<void>((r) => (hold = r));
+    sent.push(b.data);
+    kept = b.data === null ? null : `v${sent.length}`;
+    await route.fulfill({ json: body(b.page) });
+  });
+  await page.goto("/api/telegram/app");
+  const back = page.locator(".hero img.back");
+  const open = page.getByRole("button", { name: "Picture behind the top" });
+  const sheet = page.getByRole("dialog", { name: "Picture behind the top" });
+  const file = sheet.locator('input[type="file"]');
+  await expect(back).toHaveCount(0);
+  // Its button is a full tap target and sits clear of the title.
+  const box = (await open.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  const h1 = (await page.locator(".hero h1").boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(h1.y + h1.height);
+
+  // Something that isn't a picture: said, nothing sent.
+  await open.click();
+  await expect(sheet.getByRole("button", { name: "Take it off" })).toHaveCount(0);
+  await file.setInputFiles({
+    name: "notes.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("not a picture"),
+  });
+  await expect(page.getByText("That picture couldn't be read.")).toBeVisible();
+  expect(sent).toEqual([]);
+
+  // The connection drops while it is sent: said, the sheet stays, the top as it was.
+  fail = true;
+  await file.setInputFiles({ name: "poster.png", mimeType: "image/png", buffer: PNG });
+  await expect(page.getByText("That didn't save. Check your connection.")).toBeVisible();
+  await expect(sheet).toBeVisible();
+  await expect(back).toHaveCount(0);
+
+  // Chosen again: made a small JPEG on the phone, kept, and drawn behind the top.
+  fail = false;
+  await file.setInputFiles({ name: "poster.png", mimeType: "image/png", buffer: PNG });
+  await expect(sheet).toHaveCount(0);
+  await expect(back).toHaveCount(1);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.startsWith("/9j/")).toBe(true);
+  await expect(page.locator(".hero .shade")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
+  await expectNoSideways(page);
+
+  // Another is chosen and, while it is still on its way, another page opened: nothing of it lands there.
+  await open.click();
+  await expect(sheet.getByRole("button", { name: "Choose another picture" })).toBeVisible();
+  await file.setInputFiles({ name: "poster.png", mimeType: "image/png", buffer: PNG });
+  await expect(sheet.getByRole("button", { name: "Saving…" })).toBeVisible();
+  // A second choice while the first is being sent does nothing.
+  await file.setInputFiles({ name: "poster.png", mimeType: "image/png", buffer: PNG });
+  await expect.poll(() => hold !== null).toBe(true);
+  await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
+  await page.getByRole("button", { name: /Test group/ }).click();
+  await page.getByRole("button", { name: /Test other day/ }).click();
+  await expect(page.getByRole("heading", { name: "Test other day" })).toBeVisible();
+  hold!();
+  await expect.poll(() => sent.length).toBe(2);
+  await expect(page.getByRole("heading", { name: "Test other day" })).toBeVisible();
+  await expect(back).toHaveCount(0);
+  expect(asked.every((p) => p === "p1")).toBe(true);
+
+  // Back on its own page it is there; taken off, the top is plain again.
+  await page.getByRole("button", { name: /Test group/ }).click();
+  await page.getByRole("button", { name: /Test weekend/ }).click();
+  await expect(back).toHaveCount(1);
+  await open.click();
+  await sheet.getByRole("button", { name: "Take it off" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(back).toHaveCount(0);
+  expect(sent).toHaveLength(3);
+  expect(sent[2]).toBeNull();
+
+  // Someone else in the group: the picture, and no way to change it.
+  kept = "v9";
+  can = false;
+  await page.reload();
+  await expect(back).toHaveCount(1);
+  await expect(open).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("things to do: a reminder for the chat set on each, as many as they like, taken off again, and none for a reader", async ({
   page,
 }) => {
