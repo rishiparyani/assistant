@@ -127,6 +127,7 @@ export function formPage(
     if (b.type === "events") return b.items?.length > 0 && !!b.heading;
     if (b.type === "button") return !!b.text && !!b.url;
     if (b.type === "list") return !!b.heading && Array.isArray(b.rows);
+    if (b.type === "media") return !!b.heading;
     return true;
   });
   for (const b of blocks)

@@ -48,6 +48,8 @@ export type PageBlock =
   | ({ type: "checklist"; id?: string; heading: string; items: string[] } & Tab)
   /** Telegram's own polls posted in the page's topic through here, with who voted for what, as they stand. */
   | ({ type: "polls"; heading?: string } & Tab)
+  /** Photos and videos people in the group add from the page and look through there (media.ts). */
+  | ({ type: "media"; id?: string; heading: string } & Tab)
   /** Things with a moment of their own, in order of time; the next one is counted down to. */
   | ({ type: "events"; heading: string; items: EventItem[] } & Tab)
   /** A numbered list in a set order, which people with the right may change from the page. */
@@ -269,7 +271,9 @@ export type MarkRow = {
 
 /** The name a block's marks (or a list's changes) are kept under: its `id`, or its heading. */
 export const blockKey = (b: PageBlock): string | null =>
-  b.type === "choices" || b.type === "checklist" || b.type === "list" ? (b.id ?? b.heading) : null;
+  b.type === "choices" || b.type === "checklist" || b.type === "list" || b.type === "media"
+    ? (b.id ?? b.heading)
+    : null;
 
 /** The things in a block that can be marked. */
 export const blockItems = (b: PageBlock): string[] =>
@@ -309,7 +313,21 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
 export interface ListRights {
   canEdit: boolean;
   undo: Map<string, { by: string; kind: string }>;
+  /** The viewer is the one whose account the group is linked to: may take away what anyone added. */
+  owner?: boolean;
 }
+
+/** One photo or video of a media block, as kept (never its bytes: those are in Drive). */
+export type MediaRow = {
+  id: string;
+  block: string;
+  who: string;
+  name: string;
+  file_name: string;
+  mime: string;
+  size: number;
+  at: string;
+};
 
 /** Something people answer in the chat (choices under a post, or one of Telegram's polls) as a page shows it. */
 export interface PollSeen {
@@ -334,16 +352,40 @@ export interface PollSeen {
 export interface PageLive {
   polls: PollSeen[];
   poll: (messageId: string) => PollSeen | null;
+  /** What was added to the media block kept under that name, newest first. */
+  media?: (block: string) => MediaRow[];
 }
-const NO_LIVE: PageLive = { polls: [], poll: () => null };
+export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
 export type BlockView =
   /** `can_set`: the person looking may change the label to another of its `labels`; `can_time`: its time of day. */
   | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean })
   | Exclude<
       PageBlock,
-      { type: "choices" } | { type: "checklist" } | { type: "list" } | { type: "polls" } | { type: "events" }
+      | { type: "choices" }
+      | { type: "checklist" }
+      | { type: "list" }
+      | { type: "polls" }
+      | { type: "events" }
+      | { type: "media" }
     >
+  | ({
+      type: "media";
+      key: string;
+      heading: string;
+      /** The person looking may add to it. */
+      can_add: boolean;
+      items: {
+        id: string;
+        kind: "photo" | "video";
+        name: string;
+        by: string;
+        at: string;
+        size: number;
+        /** The person looking may take it away: it is theirs, or the group is linked to their account. */
+        can_remove: boolean;
+      }[];
+    } & Tab)
   | (Omit<ListBlock, "id"> & { key: string; can_edit: boolean; undo: { by: string; kind: string } | null })
   | ({
       type: "choices";
@@ -385,6 +427,25 @@ export function blocksView(
       };
     if (b.type === "polls")
       return { type: "polls", ...(b.heading ? { heading: b.heading } : {}), ...tab(b), polls: live.polls };
+    if (b.type === "media") {
+      const key = blockKey(b)!;
+      return {
+        type: "media",
+        key,
+        heading: b.heading,
+        ...tab(b),
+        can_add: rights.canEdit,
+        items: (live.media?.(key) ?? []).map((m) => ({
+          id: m.id,
+          kind: m.mime.startsWith("video/") ? ("video" as const) : ("photo" as const),
+          name: m.file_name,
+          by: m.name,
+          at: m.at,
+          size: m.size,
+          can_remove: viewer !== null && rights.canEdit && (m.who === viewer || rights.owner === true),
+        })),
+      };
+    }
     if (b.type === "events")
       return {
         type: "events",
@@ -460,6 +521,11 @@ export function plainSections(
   for (const b of blocksView(body.blocks ?? [], marks, null)) {
     // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
+    // Nothing of a photo or video is words to hand on; only that the page has a place for them.
+    if (b.type === "media") {
+      out.push({ heading: b.heading, items: ["Photos and videos are added and looked at on the page"] });
+      continue;
+    }
     if (b.type === "events") {
       out.push({
         heading: b.heading,

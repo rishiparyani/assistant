@@ -109,6 +109,8 @@ import {
   type MarkRow,
   type PageBody,
   type PageLive,
+  type MediaRow,
+  NO_LIVE,
   type PollSeen,
 } from "./pages.ts";
 
@@ -508,6 +510,28 @@ const MIGRATIONS: Migrations = [
   alter table activity add column topic integer;
   create index activity_topic_idx on activity (topic);
   `,
+  // The photos and videos of a page's media block (decision "Photos and videos on a page, kept
+  // in Drive"): who added which file and when, never its bytes. `drive_id` is null until the
+  // phone has sent the file and Drive has it (`state` 'pending' → 'ready').
+  `
+  create table page_media (
+    id text primary key,
+    page_id text not null,
+    block text not null,
+    who text not null,
+    name text not null,
+    file_name text not null,
+    mime text not null,
+    size integer not null default 0,
+    drive_id text,
+    state text not null default 'pending',
+    at text not null,
+    deleted_at text
+  ) without rowid;
+  create index page_media_page_idx on page_media (page_id, block, state, id);
+  create unique index page_media_drive_idx on page_media (drive_id) where drive_id is not null;
+  create index page_media_state_idx on page_media (state, at);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -741,12 +765,15 @@ const CHANGES_KEPT = 20;
 /** Changes to lists a group may make from its pages in a day (each leaves an audit line). */
 const EDITS_A_DAY = 500;
 /** The kinds of thing people do that are kept (decision "Everything is kept"). */
-export type ActivityKind = "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label" | "time";
+export type ActivityKind =
+  "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label" | "time" | "media";
 /** How long after someone's last change to a list the group is told of it, in one line. */
 export const TELL_QUIET_MS = 10 * 60_000;
 /** How long that line is rewritten, rather than a new one posted, when they carry on. */
 export const TELL_SAME_MS = 30 * 60_000;
 const TELL_TRIES = 5;
+/** Photos and videos added in a run are told as one line, this long after the last one. */
+export const TELL_MEDIA_MS = 2 * 60_000;
 /** One thing someone in the group did: who, what, when. `what` holds how it was and how it is. */
 export interface ActivityView {
   id: string;
@@ -1287,6 +1314,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from activity`);
         this.sql.exec(`delete from page_tells`);
+        this.sql.exec(`delete from page_media`);
         this.sql.exec(`delete from forms`);
         this.sql.exec(`delete from form_runs`);
         this.bumpLinkSeq();
@@ -3271,6 +3299,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`delete from page_changes where page_id = ?`, pageId);
       this.sql.exec(`delete from page_edit_keys where page_id = ?`, pageId);
       this.sql.exec(`delete from page_tells where page_id = ?`, pageId);
+      // The files stay in Drive, the owner's to keep or bin; the page's record of them goes.
+      this.sql.exec(`delete from page_media where page_id = ?`, pageId);
       audit(this.sql, actor, {
         action: "telegram.page_remove",
         entityType: "telegram_page",
@@ -3346,16 +3376,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
           return { id: r.id, title: r.title, at: (head?.type === "header" && head.at) || null };
         }),
       sections: body.sections,
-      blocks: blocksView(
-        blocks,
-        this.pageMarks(pageId),
-        viewer,
-        this.listRights(pageId, viewer),
+      blocks: blocksView(blocks, this.pageMarks(pageId), viewer, this.listRights(pageId, viewer), {
         // Read only when the page shows them.
-        blocks.some((b) => b.type === "polls" || (b.type === "events" && b.items.some((i) => i.poll)))
+        ...(blocks.some((b) => b.type === "polls" || (b.type === "events" && b.items.some((i) => i.poll)))
           ? this.pageLive(page.topic, viewer)
-          : undefined,
-      ),
+          : NO_LIVE),
+        media: (block) => this.mediaOf(pageId, block),
+      }),
       updated_at: page.updated_at,
       ...(viewer === null
         ? {}
@@ -3566,6 +3593,244 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
   }
 
+  /**
+   * Photos or videos added: one line per person for a run of them, two minutes after their
+   * last one, rewritten if they add more soon after (as a list's changes are).
+   */
+  private tellMedia(
+    pageId: string,
+    body: PageBody,
+    block: string,
+    by: { id: string; name: string },
+    kind: "photo" | "video",
+  ) {
+    if (!body.notify) return;
+    const now = nowIso();
+    const due = new Date(Date.now() + TELL_MEDIA_MS).toISOString();
+    const open = this.sql
+      .exec<{ id: string; before: string | null }>(
+        `select id, before from page_tells where page_id = ? and block = ? and who = ? and kind = 'media'
+           and (tg_id is null or until > ?) order by at desc limit 1`,
+        pageId,
+        block,
+        by.id,
+        now,
+      )
+      .toArray()[0];
+    const n = JSON.parse(open?.before ?? "{}") as { photo?: number; video?: number };
+    n[kind] = (n[kind] ?? 0) + 1;
+    if (open)
+      this.sql.exec(
+        `update page_tells set due_at = ?, name = ?, before = ?, tries = 0 where id = ?`,
+        due,
+        by.name.slice(0, 200),
+        JSON.stringify(n),
+        open.id,
+      );
+    else
+      this.sql.exec(
+        `insert into page_tells (id, page_id, kind, block, who, name, before, due_at, at)
+         values (?, ?, 'media', ?, ?, ?, ?, ?, ?)`,
+        ulid(),
+        pageId,
+        block,
+        by.id,
+        by.name.slice(0, 200),
+        JSON.stringify(n),
+        due,
+        now,
+      );
+  }
+
+  /** What was added to a page's media block and is in Drive, newest first. */
+  private mediaOf(pageId: string, block: string): MediaRow[] {
+    return this.sql
+      .exec<MediaRow>(
+        `select id, block, who, name, file_name, mime, size, at from page_media
+         where page_id = ? and block = ? and state = 'ready' and deleted_at is null order by id desc`,
+        pageId,
+        block,
+      )
+      .toArray();
+  }
+
+  /**
+   * Someone in the group (not a guest) is about to send a photo or a video for a page's media
+   * block: it is noted as on its way, and the route is told where in Drive it goes. Null for
+   * every "no". `folder` is the page's Drive folder once one was made (`mediaFolder`).
+   */
+  async mediaStart(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    file: { block: string; name: string; mime: string },
+  ): Promise<{ id: string; group: string; page: string; folder: string | null; users: string[] } | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaStart(pageId, viewer, file);
+    if (!(await this.pageFor(pageId, viewer.tgId)) || !this.mayEdit(viewer.tgId)) return null;
+    const page = this.pageRow(pageId)!;
+    const body = JSON.parse(page.body) as PageBody;
+    if (!(body.blocks ?? []).some((b) => b.type === "media" && blockKey(b) === file.block)) return null;
+    // What was started and never arrived is let go after a day.
+    this.sql.exec(
+      `delete from page_media where state = 'pending' and at < ?`,
+      new Date(Date.now() - 86_400_000).toISOString(),
+    );
+    const id = ulid();
+    this.sql.exec(
+      `insert into page_media (id, page_id, block, who, name, file_name, mime, at) values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      pageId,
+      file.block,
+      viewer.tgId,
+      viewer.name.slice(0, 200),
+      file.name,
+      file.mime,
+      nowIso(),
+    );
+    return {
+      id,
+      group: getMeta(this.sql, "title") ?? "",
+      page: page.title,
+      folder: getMeta(this.sql, `media_folder:${pageId}`),
+      users: this.owners(),
+    };
+  }
+
+  /**
+   * The Drive folder a page's photos and videos go in: the first one made for it stays, and
+   * is the answer whichever was offered (two people adding at once may each have made one).
+   */
+  async mediaFolder(pageId: string, folder: string): Promise<string | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaFolder(pageId, folder);
+    if (!this.pageRow(pageId)) return null;
+    const kept = getMeta(this.sql, `media_folder:${pageId}`);
+    if (kept) return kept;
+    setMeta(this.sql, `media_folder:${pageId}`, folder);
+    return folder;
+  }
+
+  /**
+   * The file has reached Drive: `found` is what Drive itself says of it (asked by the route,
+   * never taken from the phone). Kept only when it is the one this person started, sits in
+   * the page's own folder, and is a photo or a video. The answer is the page as it now stands.
+   */
+  async mediaDone(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    id: string,
+    found: { id: string; mime: string; size: number; parents: string[]; trashed: boolean },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaDone(pageId, viewer, id, found);
+    if (!(await this.pageFor(pageId, viewer.tgId)) || !this.mayEdit(viewer.tgId)) return null;
+    const folder = getMeta(this.sql, `media_folder:${pageId}`);
+    const kind = found.mime.startsWith("video/") ? "video" : found.mime.startsWith("image/") ? "photo" : null;
+    if (!folder || !found.parents.includes(folder) || found.trashed || !kind) return null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const row = this.sql
+        .exec<{ block: string; state: string; drive_id: string | null; file_name: string }>(
+          `select block, state, drive_id, file_name from page_media where id = ? and page_id = ? and who = ? and deleted_at is null`,
+          id,
+          pageId,
+          viewer.tgId,
+        )
+        .toArray()[0];
+      if (!row) return false;
+      // Told twice (the answer to the first was lost): the same file is the same thing.
+      if (row.state === "ready") return row.drive_id === found.id;
+      if (this.sql.exec(`select 1 from page_media where drive_id = ?`, found.id).toArray().length)
+        return false;
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      this.sql.exec(
+        `update page_media set state = 'ready', drive_id = ?, mime = ?, size = ?, at = ? where id = ?`,
+        found.id,
+        found.mime,
+        found.size,
+        nowIso(),
+        id,
+      );
+      const by = { id: viewer.tgId, name: viewer.name };
+      this.note(by, "media", { pageId }, { block: row.block, change: "add", item: row.file_name });
+      this.tellMedia(pageId, body, row.block, by, kind);
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        // Never the file or its name: only that one was added.
+        { action: "telegram.page_media_add", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return true;
+    });
+    if (!went) return null;
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * A photo or a video taken off the page: by whoever added it, or by the one whose account
+   * the group is linked to. `drive` is the file for the route to put in Drive's bin.
+   */
+  async mediaRemove(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    id: string,
+  ): Promise<{ page: PageSeen; drive: string | null } | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaRemove(pageId, viewer, id);
+    if (!(await this.pageFor(pageId, viewer.tgId)) || !this.mayEdit(viewer.tgId)) return null;
+    const row = this.sql
+      .exec<{
+        who: string;
+        block: string;
+        drive_id: string | null;
+        file_name: string;
+        deleted_at: string | null;
+      }>(
+        `select who, block, drive_id, file_name, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
+        id,
+        pageId,
+      )
+      .toArray()[0];
+    if (!row || (row.who !== viewer.tgId && !this.listRights(pageId, viewer.tgId).owner)) return null;
+    if (row.deleted_at === null) {
+      this.sql.exec(`update page_media set deleted_at = ? where id = ?`, nowIso(), id);
+      this.note(
+        { id: viewer.tgId, name: viewer.name },
+        "media",
+        { pageId },
+        { block: row.block, change: "remove", item: row.file_name },
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_media_remove", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+    }
+    // Asked again (the first answer was lost): the file is put in the bin again, which is harmless.
+    return { page: this.pageSeen(pageId, viewer.tgId)!, drive: row.drive_id };
+  }
+
+  /** The Drive file behind something on a page, for the route that passes its bytes on. */
+  async mediaFile(pageId: string, id: string): Promise<{ drive: string; mime: string } | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaFile(pageId, id);
+    const body = this.pageRow(pageId);
+    if (!body) return null;
+    const row = this.sql
+      .exec<{ drive_id: string; mime: string; block: string }>(
+        `select drive_id, mime, block from page_media where id = ? and page_id = ? and state = 'ready' and deleted_at is null`,
+        id,
+        pageId,
+      )
+      .toArray()[0];
+    // Only what the page still shows: a block taken off the page takes its files from view.
+    const shown = ((JSON.parse(body.body) as PageBody).blocks ?? []).some(
+      (b) => b.type === "media" && blockKey(b) === row?.block,
+    );
+    return row && shown ? { drive: row.drive_id, mime: row.mime } : null;
+  }
+
   /** Says what is due without holding up whoever made the change, and wakes for the rest. */
   private tellSoon() {
     this.ctx.waitUntil(
@@ -3595,7 +3860,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         return void this.sql.exec(`delete from page_tells`);
       const bot = getMeta(this.sql, "bot");
       const now = nowIso();
-      this.sql.exec(`delete from page_tells where kind = 'list' and due_at is null and until <= ?`, now);
+      this.sql.exec(`delete from page_tells where kind <> 'line' and due_at is null and until <= ?`, now);
       const due = this.sql
         .exec<{
           id: string;
@@ -3623,7 +3888,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
           continue;
         }
         let text = r.text;
-        if (r.kind === "list") {
+        if (r.kind === "media") {
+          const block = (body.blocks ?? []).find((b) => b.type === "media" && blockKey(b) === r.block);
+          const n = JSON.parse(r.before ?? "{}") as { photo?: number; video?: number };
+          const count = (k: number | undefined, one: string) => (k ? `${k} ${one}${k === 1 ? "" : "s"}` : "");
+          const words = [count(n.photo, "photo"), count(n.video, "video")].filter(Boolean).join(" and ");
+          if (!block || block.type !== "media" || !words) {
+            drop();
+            continue;
+          }
+          text = `${r.name} added ${words} to ${block.heading}`;
+        } else if (r.kind === "list") {
           const block = (body.blocks ?? []).find((b) => b.type === "list" && blockKey(b) === r.block);
           if (!block || block.type !== "list") {
             drop();
@@ -4043,7 +4318,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }>(`select block, name, kind from page_changes where page_id = ? and undone = 0 order by n`, pageId)
         .toArray())
         undo.set(c.block, { by: c.name, kind: c.kind });
-    return { canEdit, undo };
+    const owner =
+      viewer !== null &&
+      Object.values(JSON.parse(getMeta(this.sql, "linker_tg") ?? "{}") as Record<string, string>).includes(
+        viewer,
+      );
+    return { canEdit, undo, owner };
   }
 
   private guestNames(): string[] {
@@ -6474,6 +6754,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from activity`);
         this.sql.exec(`delete from page_tells`);
+        this.sql.exec(`delete from page_media`);
         this.sql.exec(REPLY_OFF);
         this.sql.exec(`delete from _meta where key in ('personas', 'persona', 'linker_tg', 'notes_day')`);
         this.sql.exec(`delete from forms`);
