@@ -115,6 +115,11 @@ export type OwnRow = { who: string; name: string; role: string; items: string[] 
 export const OWN_ITEMS_MAX = 40;
 export const OWN_ITEM_MAX = 200;
 export const OWN_ROLE_MAX = 40;
+export const OWN_NAME_MAX = 60;
+/** Whose part a change is to, when not the person's own: one that is there (`key`), or a name. */
+export type OwnTo = { key?: string; name: string };
+/** What a part is kept under when it is written for someone by name, not by that person. */
+export const ownKey = (name: string) => `n:${name.trim().replace(/\s+/g, " ").toLowerCase()}`;
 /** What a person's own lines are kept under, where a phone's changes are counted by block: this, then the block's name. */
 export const OWN_SLOT = "#own:";
 
@@ -606,10 +611,12 @@ export type BlockView =
       add: string;
       role_hint?: string;
       pdf?: boolean;
-      /** The person looking may write theirs. */
+      /** The person looking may write theirs, and anyone else's. */
       can_add: boolean;
-      /** `mine`: the person looking wrote it, and may change it. */
-      people: { name: string; role: string; items: string[]; mine: boolean }[];
+      /** People of the group with no part yet, to pick from when writing someone else's. */
+      names?: string[];
+      /** `mine`: the person looking's own. `key`: what a change to that part names it by. */
+      people: { key: string; name: string; role: string; items: string[]; mine: boolean }[];
     } & Tab)
   | ({
       type: "media";
@@ -644,6 +651,8 @@ export type BlockView =
       can_remind: boolean;
       /** The person looking may add a thing to it from the page, and change the things on it. */
       can_add: boolean;
+      /** People of the group may add to it from the page, whoever is looking. */
+      add?: true;
       /** Who a thing may be given to, for someone who may change the list. */
       people?: { id: string; name: string }[];
       /**
@@ -673,6 +682,8 @@ export type BlockView =
       key: string;
       /** The person looking may add a dated thing from the page; the names offered for one. */
       can_add: boolean;
+      /** People of the group may add to it from the page, whoever is looking. */
+      add?: true;
       titles?: string[];
       /** A thing added from the page can also be asked about in the chat. */
       asks?: boolean;
@@ -733,6 +744,7 @@ export function blocksView(
         heading: b.heading,
         ...tab(b),
         can_add: b.add === true && rights.canEdit,
+        ...(b.add === true ? { add: true as const } : {}),
         ...(b.add === true && rights.canEdit && b.titles?.length ? { titles: b.titles } : {}),
         ...(b.add === true && rights.canEdit && b.ask?.length ? { asks: true } : {}),
         items: b.items
@@ -791,6 +803,35 @@ export function blocksView(
       const key = blockKey(b)!;
       const rows = live.own?.(key) ?? [];
       const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      const people = [
+        // Written with the page for someone: until a part of that name is written on the page.
+        ...(b.people ?? [])
+          .filter((p) => !rows.some((r) => same(r.name, p.name)))
+          .map((p) => ({
+            key: ownKey(p.name),
+            name: p.name,
+            role: p.role ?? "",
+            items: p.items,
+            mine: false,
+          })),
+        // A part with no lines only says that what the page was written with was taken off.
+        ...rows
+          .filter((r) => r.items.length)
+          .map((r) => ({
+            key: r.who,
+            name: r.name,
+            role: r.role,
+            items: r.items,
+            mine: viewer !== null && r.who === viewer,
+          })),
+      ];
+      const names =
+        rights.canEdit && live.people
+          ? live
+              .people()
+              .map((p) => p.name)
+              .filter((n, i, all) => !people.some((p) => same(p.name, n)) && all.indexOf(n) === i)
+          : [];
       return {
         type: "own",
         key,
@@ -800,18 +841,8 @@ export function blocksView(
         ...(b.pdf ? { pdf: true } : {}),
         ...tab(b),
         can_add: rights.canEdit,
-        people: [
-          // Written for someone from outside the page: until a person of that name writes their own.
-          ...(b.people ?? [])
-            .filter((p) => !rows.some((r) => same(r.name, p.name)))
-            .map((p) => ({ name: p.name, role: p.role ?? "", items: p.items, mine: false })),
-          ...rows.map((r) => ({
-            name: r.name,
-            role: r.role,
-            items: r.items,
-            mine: viewer !== null && r.who === viewer,
-          })),
-        ],
+        ...(names.length ? { names } : {}),
+        people,
       };
     }
     if (b.type === "checklist") {
@@ -825,6 +856,7 @@ export function blocksView(
         ...tab(b),
         can_remind: rights.canEdit,
         can_add: b.add === true && rights.canEdit,
+        ...(b.add === true ? { add: true as const } : {}),
         ...(b.add === true && rights.canEdit && live.people ? { people: live.people() } : {}),
         items: b.items.map((text) => {
           const tick = on.find((m) => m.block === key && m.item === text && m.who === "");
@@ -896,7 +928,7 @@ export function plainSections(
       });
       out.push({
         items: [
-          `In "${b.heading}" each person has their own lines, and theirs can be set for them when they ask`,
+          `In "${b.heading}" each person has their own lines; theirs, or anyone else's they name, can be set for them when they ask`,
         ],
       });
       continue;

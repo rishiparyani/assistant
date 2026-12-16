@@ -23,7 +23,7 @@ import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "
 import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
 import { linesPdf, listPdf } from "./page-pdf.ts";
-import { LINES_SHEET, ListEditSchema, type BlockView } from "./pages.ts";
+import { LINES_SHEET, ListEditSchema, type BlockView, type OwnTo } from "./pages.ts";
 import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
 import { isAdmin } from "../admin/service.ts";
 import { toAppError } from "../objects/errors.ts";
@@ -570,6 +570,7 @@ export const telegramRoutes = new Hono<AppEnv>()
       role?: unknown;
       items?: unknown;
       seq?: unknown;
+      to?: unknown;
     } | null;
     try {
       body = await c.req.json();
@@ -594,12 +595,14 @@ export const telegramRoutes = new Hono<AppEnv>()
       role.length > 200
     )
       return none();
+    const to = ownTo(body?.to);
+    if (to === null) return none();
     let page;
     try {
       page = await telegramGroupOf(c.env, where.key).ownPage(
         where.pageId,
         { tgId: who.userId, name: who.name },
-        { block, role, items, seq },
+        { block, role, items, seq, ...(to ? { to } : {}) },
       );
     } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
@@ -1207,6 +1210,16 @@ export const telegramRoutes = new Hono<AppEnv>()
       "x-content-type-options": "nosniff",
     });
   });
+
+/** Whose part a change is to, as a phone sent it: none is the person's own, null is not one. */
+function ownTo(to: unknown): OwnTo | undefined | null {
+  if (to === undefined || to === null) return undefined;
+  if (typeof to !== "object") return null;
+  const { key, name } = to as { key?: unknown; name?: unknown };
+  if (typeof name !== "string" || name.length > 200) return null;
+  if (key !== undefined && (typeof key !== "string" || key.length > 200)) return null;
+  return { name, ...(typeof key === "string" ? { key } : {}) };
+}
 
 /**
  * The plain lines of one of a page's views, when asked for as a sheet (`LINES_SHEET` and the

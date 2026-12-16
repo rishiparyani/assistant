@@ -1910,3 +1910,16 @@ The owner (through another session): "we should represent the entire gig itenara
 - With `ask` (the answers to tap), the person adding may have the bot post the thing in the page's own topic with those answers, and that post is the thing's (`poll`), so who answered shows on the page as for any other. The answers are the page writer's words, never the app's. Nothing gets a topic or a page of its own.
 - An added thing is kept in the page's own words, marked with who added it and an id its phone gave it (so one sent again is the same thing), and so is reminded of like any other. Writing the page afresh keeps what people added; only `items_replace: true` on the block drops it.
 - The chat is told in a line, unless the post that asks about the thing already says it. The record keeps that something was added or taken off and by whom, never the words.
+
+## 2026-12-16: Anyone's part, by anyone
+
+The owner (through another session), of a page's parts where each person has their own lines: "anybody should be able to add anybody's tech rider." and "There should also be a cumulative export." This changes "Each person's own lines", which let a person change only their own.
+
+- Everyone in the group but its guests writes, changes and takes off anyone's part in an `own` block, not only their own: one that is there, or a new one under a name picked from the people of the chat or typed. Checked in the group's object (`setOwn`), as before.
+- A part written for someone by name is kept under that name (`n:` and the name in small letters), not under a person. Names are matched whole, ignoring case, only to find the part: the same name is the same part, never a second one. When the person of that name writes their own, that part becomes theirs, in its place.
+- A change names the part by its key (in the page's view) or by its name. One person's changes to one part are ordered by their phone's number for that part; two people's changes to the same part: the last to arrive stays.
+- A part the page was written with (`people` on the block) can be changed and taken off like any other. Taken off, it stays off (a row with no lines is kept to say so) until the page is written with something else for that name.
+- The group is told as before, naming whose: "A added B's in …".
+- The bot's `set_own` takes `for`, a name, for someone else's lines.
+- Everyone's parts together are one PDF (the view's sheet, as in "A view's lines as a sheet", when the block has `pdf: true`): the button on the block now says so ("Everyone's in one PDF").
+- Taking a part off from the page asks once more first.
