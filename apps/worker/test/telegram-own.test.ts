@@ -286,6 +286,18 @@ describe("Telegram groups: each person's own lines on a page", () => {
       "Test Chitra's lines are off What I'll bring",
     );
     expect((await people()).map((p) => p.name)).toEqual(["Test Anu"]);
+    // A part written for someone by someone else, then changed by that person with no word
+    // about the word beside the name: it becomes theirs and keeps that word.
+    const GITA = { id: 697, first_name: "Test Gita" };
+    fakeMembers.add(`${chat.id}:${GITA.id}`);
+    await ask(ANU, set({ for: "Test Gita", items: ["A tray"], role: "Sweets" }));
+    await ask(GITA, set({ items: ["A tray", "A spoon"] }));
+    expect((await people()).at(-1)).toEqual({
+      name: "Test Gita",
+      role: "Sweets",
+      items: ["A tray", "A spoon"],
+    });
+    expect(await people()).toHaveLength(2);
   });
   it("lets anyone in the group write, change and take off anyone's part, and never a guest", async () => {
     const me = await signUp("Test Tele Own Any");

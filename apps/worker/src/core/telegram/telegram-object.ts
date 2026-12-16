@@ -5787,7 +5787,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
       const other = named && !same(named, who.from_name) ? named : "";
       const rows = this.ownRows(pageId, key);
-      const was = other ? rows.find((r) => same(r.name, other)) : rows.find((r) => r.who === who.from_id);
+      // (Their own may still be a part someone wrote for them under their name.)
+      const was = other
+        ? rows.find((r) => same(r.name, other))
+        : (rows.find((r) => r.who === who.from_id) ?? rows.find((r) => r.who === ownKey(who.from_name)));
       const whose = other ? (was?.name ?? other) : who.from_name;
       // Written for them before: what they start from, as on the page.
       const seed = (block.people ?? []).find((p) => same(p.name, whose));
