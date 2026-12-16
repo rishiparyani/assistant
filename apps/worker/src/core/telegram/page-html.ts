@@ -84,6 +84,28 @@ button.fact.set .ic { margin-top: 0; }
 .sethead h2 { margin: 0; font-size: 20px; }
 .sethead button { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); color: var(--fg); font-size: 14px; font-weight: 600; }
 .todoadd { margin-top: 12px; }
+.plan .rail { position: relative; padding-left: 22px; }
+.plan .rail::before { content: ""; position: absolute; left: 5px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--line); }
+.plan .day { margin: 14px 0 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.plan .day:first-child { margin-top: 0; }
+.plan .line, .plan .line:first-of-type, .plan .line:last-child { border-top: 0; padding: 8px 0; align-items: flex-start; }
+.plan .line.past { opacity: 1; }
+.plan .line.past .tx { opacity: 0.5; }
+.plan .dot { position: absolute; left: -22px; top: 13px; width: 12px; height: 12px; border-radius: 6px; background: var(--card); border: 2px solid var(--muted); box-sizing: border-box; }
+.plan .line.past .dot { background: var(--line); border-color: var(--line); }
+.plan .line.next .dot, .plan .line.now .dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 4px var(--tint); }
+.plan .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.plan .marks .tally { max-width: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 -4px; }
+.chipb { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); color: var(--fg); font-size: 15px; font-weight: 600; }
+.askrow { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 12px 2px 0; font-weight: 500; }
+.askrow input { width: 22px; height: 22px; flex: 0 0 auto; accent-color: var(--accent); }
+li.todo.late .by { color: var(--bad); }
+.sheet .fl { display: block; margin: 16px 2px -8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.go.alt { background: var(--soft); color: var(--fg); }
+.go.alt:disabled { opacity: 0.4; }
+.go.alt.bad { background: var(--badsoft); color: var(--bad); }
+.sheet .pair .go { margin-top: 12px; }
 .rem .line .tx { overflow-wrap: anywhere; }
 .rem.ownsheet .go + .line { margin-top: 14px; }
 .own .ownp { padding: 14px 0 12px; border-top: 1px solid var(--line); }
@@ -334,6 +356,8 @@ const SCRIPT = String.raw`
     expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     rows: "M4 6h16M4 10h16M4 14h16M4 18h16",
     down: "M12 4v11M7 11l5 5 5-5M5 20h14",
+    dots: "M5 12h.01M12 12h.01M19 12h.01",
+    up: "M12 20V9M7 13l5-5 5 5M5 4h14",
     copy: "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
     pen: "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4",
     arrow: "M7 17L17 7M9 7h8v8",
@@ -661,15 +685,24 @@ const SCRIPT = String.raw`
     var list = el("ul");
     b.items.forEach(function (i) {
       var set = i.reminders || [];
-      var under = i.done ? [i.by, ago(i.at)].filter(Boolean).join(" · ") : set.map(function (at) { return dayTime(new Date(at)); }).join(" · ");
+      var meta = [i.for ? "For " + i.for : "", i.due ? "Due " + dueWords(i.due) : ""].filter(Boolean);
+      var under = i.done ? [i.by, ago(i.at)].filter(Boolean).join(" · ") : meta.concat(set.map(function (at) { return dayTime(new Date(at)); })).join(" · ");
       var li = pick("tick", i.done, i.text, under, 0, pend[b.key + "\n" + i.text], function () {
         i.done = !i.done;
         i.by = null;
         i.at = null;
         mark(b.key, i.text, i.done);
       });
-      // A thing still to do: a reminder of it for the chat, set by those who may.
-      if (!i.done && (b.can_remind || set.length)) {
+      // On a list kept for the page, one way in to everything about a thing, for those who may
+      // change it: its words, who it is for, its day, its place, its reminders, taking it off.
+      if (b.can_add) {
+        li.className = "todo" + (set.length ? " set" : "") + (!i.done && i.due && i.due < today() ? " late" : "");
+        var more = btn(null, "bell", function () { haptic("tap"); todoItem(b, i); });
+        more.setAttribute("aria-label", "Change: " + i.text);
+        more.appendChild(icon("dots"));
+        li.appendChild(more);
+      } else if (!i.done && (b.can_remind || set.length)) {
+        // A thing still to do: a reminder of it for the chat, set by those who may.
         li.className = "todo" + (set.length ? " set" : "");
         if (b.can_remind) {
           var bell = btn(null, "bell", function () { haptic("tap"); todoRem(b, i); });
@@ -690,6 +723,116 @@ const SCRIPT = String.raw`
       box.appendChild(add);
     }
     return box;
+  }
+  // A day as it is said ("Sat, 19 Dec"), and today as days are written.
+  function dueWords(d) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) : d;
+  }
+  function today() { var n = new Date(); return n.getFullYear() + "-" + two(n.getMonth() + 1) + "-" + two(n.getDate()); }
+  // One thing on a list kept for the page: its words, who it is for, the day it is due, its
+  // place on the list, the reminders of it, and taking it off.
+  function todoItem(b, i) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Thing to do");
+    box.appendChild(el("h3", "Thing to do"));
+    // The page may have been drawn afresh while the sheet is open: the thing as it now stands.
+    function now() {
+      var nb = ((shown && shown.blocks) || []).filter(function (x) { return x.type === "checklist" && x.key === b.key; })[0];
+      var ni = nb && nb !== b ? nb.items.filter(function (x) { return x.text === i.text; })[0] : null;
+      if (ni) { b = nb; i = ni; }
+    }
+    function put(path, body) {
+      haptic("tap");
+      seq = Math.max(seq + 1, Date.now());
+      body.block = b.key; body.seq = seq;
+      change(path, body);
+    }
+    var what = el("input", null, "clock");
+    what.type = "text"; what.maxLength = 100; what.value = i.text;
+    what.setAttribute("aria-label", "What needs doing");
+    what.setAttribute("enterkeyhint", "done");
+    box.appendChild(what);
+    box.appendChild(el("span", "For", "fl"));
+    var who = el("select", null, "clock");
+    who.setAttribute("aria-label", "Who it is for");
+    var people = (b.people || []).slice();
+    if (i.for_id && !people.some(function (p) { return p.id === i.for_id; })) people.push({ id: i.for_id, name: i.for });
+    [{ id: "", name: "Nobody in particular" }].concat(people).forEach(function (p) { var o = el("option", p.name); o.value = p.id; who.appendChild(o); });
+    who.value = i.for_id || "";
+    box.appendChild(who);
+    box.appendChild(el("span", "Due", "fl"));
+    var due = el("input", null, "clock");
+    due.type = "date"; due.value = i.due || "";
+    due.setAttribute("aria-label", "Due");
+    box.appendChild(due);
+    function save() {
+      now();
+      var text = what.value.trim().replace(/\s+/g, " ");
+      if (!text) return oops("Write what needs doing.");
+      if (b.items.some(function (x) { return x !== i && x.text.toLowerCase() === text.toLowerCase(); })) return oops("That is already on the list.");
+      var body = { text: i.text }, any = false;
+      if (text !== i.text) { body.to = text; any = true; }
+      if ((who.value || null) !== (i.for_id || null)) {
+        body.for = who.value || null; any = true;
+        i.for_id = who.value || undefined;
+        i.for = who.value ? who.options[who.selectedIndex].text : undefined;
+      }
+      if ((due.value || null) !== (i.due || null)) { body.due = due.value || null; i.due = due.value || undefined; any = true; }
+      pages(false);
+      if (!any) return;
+      i.text = text;
+      pend[b.key + "\n" + text] = "saving";
+      put("/todo/set", body);
+    }
+    what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); save(); } });
+    box.appendChild(btn("Save", "go", save));
+    // Its place: one up or one down at a time, the sheet staying open for the next.
+    var mv = el("div", null, "pair");
+    var up = btn("Move up", "go alt", function () { move(-1); }), down = btn("Move down", "go alt", function () { move(1); });
+    function ends() { now(); var k = b.items.indexOf(i); up.disabled = k <= 0; down.disabled = k < 0 || k >= b.items.length - 1; }
+    function move(d) {
+      now();
+      var k = b.items.indexOf(i), o = b.items[k + d];
+      if (k < 0 || !o) return;
+      b.items[k + d] = i; b.items[k] = o;
+      ends();
+      put("/todo/set", { text: i.text, move: d });
+    }
+    up.insertBefore(icon("up"), up.firstChild);
+    down.insertBefore(icon("down"), down.firstChild);
+    ends();
+    mv.appendChild(up); mv.appendChild(down);
+    if (b.items.length > 1) box.appendChild(mv);
+    if (b.can_remind && !i.done) {
+      var bell = btn((i.reminders || []).length ? "Reminders" : "Remind the chat", "go alt", function () { haptic("tap"); todoRem(b, i); });
+      bell.insertBefore(icon("bell"), bell.firstChild);
+      box.appendChild(bell);
+    }
+    if (i.can_remove) {
+      var off = btn("Take it off the list", "go alt bad", function () {
+        var pair = el("div", null, "pair");
+        var yes = btn("Take off", "go alt bad", function () {
+          now();
+          b.items = b.items.filter(function (x) { return x !== i; });
+          pages(false);
+          pend[b.key + "\n" + i.text] = "saving";
+          put("/todo", { text: i.text, on: false });
+        });
+        yes.setAttribute("aria-label", "Yes, take off: " + i.text);
+        pair.appendChild(yes);
+        pair.appendChild(btn("Keep", "go alt", function () { box.replaceChild(off, pair); }));
+        box.replaceChild(pair, off);
+      });
+      box.appendChild(off);
+    }
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   // A thing added to a list of things to do, and the added ones this person may take off again.
   function todoAdd(b) {
@@ -724,7 +867,8 @@ const SCRIPT = String.raw`
       box.appendChild(what);
       box.appendChild(btn("Add", "go", go));
     }
-    b.items.filter(function (i) { return i.can_remove; }).forEach(function (i) {
+    // (Where the list takes things, each is taken off from its own sheet.)
+    b.items.filter(function (i) { return !b.can_add && i.can_remove; }).forEach(function (i) {
       var line = el("div", null, "line");
       line.appendChild(icon("check"));
       var t = el("div", null, "tx");
@@ -838,30 +982,148 @@ const SCRIPT = String.raw`
     }
     return b.polls.map(poll);
   }
+  // Dated things as a line through time: each day named once, a mark for each thing, the next
+  // one lit with how long is left. Where the block takes them, people add one from the page.
   function events(b) {
     var box = card(b.heading);
-    var now = Date.now(), flagged = false;
+    box.className += " plan";
+    var now = Date.now(), flagged = false, day = "";
+    var rail = el("div", null, "rail");
     b.items.forEach(function (i) {
       var at = new Date(i.at);
       if (isNaN(at)) return;
+      var key = at.toDateString();
+      if (key !== day) {
+        day = key;
+        rail.appendChild(el("div", at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }), "day"));
+      }
       var r = el("div", null, "line");
       var past = at.getTime() + (i.minutes || 0) * 60000 < now;
+      var next = !past && !flagged && at.getTime() > now;
       if (past) r.className += " past";
-      var d = el("div", null, "date");
-      d.appendChild(el("span", at.toLocaleDateString([], { month: "short" })));
-      d.appendChild(el("b", String(at.getDate())));
-      r.appendChild(d);
+      else if (next) { flagged = true; r.className += " next"; }
+      else if (at.getTime() <= now) r.className += " now";
+      r.appendChild(el("i", null, "dot"));
       var t = el("div", null, "tx");
-      var title = el("b", i.title);
-      t.appendChild(title);
-      var bits = [at.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }), lasts(i.minutes), i.place].filter(Boolean);
+      t.appendChild(el("b", i.title));
+      var bits = [at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), lasts(i.minutes), i.place].filter(Boolean);
       t.appendChild(el("small", bits.join(" · ")));
+      var marks = el("div", null, "marks");
+      var left = next ? until(at) : null;
+      if (left) marks.appendChild(el("span", left.text, "pill calm"));
+      else if (!past && !next && at.getTime() <= now) marks.appendChild(el("span", "Under way", "pill calm"));
+      if (i.answer) marks.appendChild(el("span", i.answer.answered ? i.answer.text + ": " + i.answer.n : "No answers", "tally" + (i.answer.answered ? "" : " none")));
+      if (pend["#event\n" + i.id]) marks.appendChild(el("span", pend["#event\n" + i.id] === "saved" ? "Saved" : "Saving…", "state"));
+      if (marks.childNodes.length) t.appendChild(marks);
       r.appendChild(t);
-      if (!past && !flagged && at.getTime() > now) { flagged = true; r.appendChild(el("span", "Next", "pill calm")); }
-      else if (i.answer) r.appendChild(el("span", i.answer.answered ? i.answer.text + ": " + i.answer.n : "No answers", "tally" + (i.answer.answered ? "" : " none")));
-      box.appendChild(r);
+      if (i.can_remove && i.id) r.appendChild(offBtn(i.title, function () {
+        b.items = b.items.filter(function (x) { return x !== i; });
+        pend["#event\n" + i.id] = "saving";
+        change("/event", { block: b.key, id: i.id });
+      }));
+      rail.appendChild(r);
     });
+    box.appendChild(rail);
+    if (b.can_add) {
+      var add = btn("Add", "go todoadd", function () { haptic("tap"); eventAdd(b); });
+      add.insertBefore(icon("plus"), add.firstChild);
+      add.setAttribute("aria-label", "Add to " + b.heading);
+      box.appendChild(add);
+    }
     return box;
+  }
+  // A name for a thing that only this phone could have given, so one sent again is the same thing.
+  function newId() {
+    var a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ", out = "", r = new Uint8Array(20);
+    crypto.getRandomValues(r);
+    for (var k = 0; k < 20; k++) out += a[r[k] % 32];
+    return out;
+  }
+  // A dated thing added to a block of them: what, the day, when it starts, how long, where,
+  // and (where the block can) whether the chat is asked about it.
+  function eventAdd(b) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Add to " + b.heading);
+    box.appendChild(el("h3", "Add to " + b.heading));
+    var what = el("input", null, "clock");
+    what.type = "text"; what.maxLength = 80;
+    what.placeholder = "What it is";
+    what.setAttribute("aria-label", "What it is");
+    var day = el("input", null, "clock"), time = el("input", null, "clock"), span = el("select", null, "clock"), where = el("input", null, "clock");
+    var next = new Date(Date.now() + 86400000);
+    day.type = "date"; day.value = next.getFullYear() + "-" + two(next.getMonth() + 1) + "-" + two(next.getDate());
+    day.setAttribute("aria-label", "Day");
+    time.type = "time"; time.value = "18:00";
+    time.setAttribute("aria-label", "Starts");
+    [["", "No set length"], ["30", "30 min"], ["60", "1 hour"], ["90", "1 h 30 min"], ["120", "2 hours"], ["180", "3 hours"], ["240", "4 hours"]].forEach(function (o) { var x = el("option", o[1]); x.value = o[0]; span.appendChild(x); });
+    span.setAttribute("aria-label", "How long");
+    where.type = "text"; where.maxLength = 120;
+    where.placeholder = "Where (if it matters)";
+    where.setAttribute("aria-label", "Where");
+    // A name offered: tapped, it brings the time, length and place of the last thing of that name.
+    function like(name) {
+      what.value = name;
+      var last = b.items.filter(function (i) { return i.title.toLowerCase() === name.toLowerCase(); }).pop();
+      if (!last) return;
+      var at = new Date(last.at);
+      if (!isNaN(at)) time.value = two(at.getHours()) + ":" + two(at.getMinutes());
+      span.value = [].some.call(span.options, function (o) { return o.value === String(last.minutes || ""); }) ? String(last.minutes || "") : "";
+      where.value = last.place || "";
+    }
+    if ((b.titles || []).length) {
+      var chips = el("div", null, "chips");
+      b.titles.forEach(function (name) { chips.appendChild(btn(name, "chipb", function () { haptic("tap"); like(name); })); });
+      box.appendChild(chips);
+    }
+    box.appendChild(what);
+    var pair = el("div", null, "pair");
+    pair.appendChild(day); pair.appendChild(time);
+    box.appendChild(pair);
+    box.appendChild(span);
+    box.appendChild(where);
+    var asks = null;
+    if (b.asks) {
+      var lab = el("label", null, "askrow");
+      asks = el("input");
+      asks.type = "checkbox"; asks.checked = true;
+      lab.appendChild(asks);
+      lab.appendChild(el("span", "Ask in the chat who is coming"));
+      box.appendChild(lab);
+    }
+    function go() {
+      var title = what.value.trim().replace(/\s+/g, " ");
+      if (!title) return oops("Write what it is.");
+      var d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.value), t = /^(\d{2}):(\d{2})/.exec(time.value);
+      if (!d) return oops("Give a day.");
+      if (!t) return oops("Give a time.");
+      // On this phone's clock, written with how far it is from the world's.
+      var when = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]), Number(t[2]));
+      if (!(when.getTime() > Date.now())) return oops("That time has passed.");
+      var off = -when.getTimezoneOffset(), a = Math.abs(off);
+      var at = d[0] + "T" + t[1] + ":" + t[2] + ":00" + (off < 0 ? "-" : "+") + two(Math.floor(a / 60)) + ":" + two(a % 60);
+      if (b.items.some(function (i) { return i.title === title && Date.parse(i.at) === when.getTime(); })) return oops("That is already there.");
+      var id = newId(), place = where.value.trim().replace(/\s+/g, " ");
+      var item = { title: title, at: at, id: id, added_by: me() || "You", can_remove: true };
+      var add = { title: title, at: at };
+      if (span.value) { item.minutes = add.minutes = Number(span.value); }
+      if (place) { item.place = add.place = place; }
+      if (asks && asks.checked) add.ask = true;
+      b.items.push(item);
+      b.items.sort(function (x, y) { return Date.parse(x.at) - Date.parse(y.at); });
+      pages(false);
+      haptic("tap");
+      pend["#event\n" + id] = "saving";
+      change("/event", { block: b.key, id: id, add: add });
+    }
+    what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    box.appendChild(btn("Add", "go", go));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   var lists = PageList({
     el: el,
@@ -1822,17 +2084,21 @@ const SCRIPT = String.raw`
   // Changes to a list go one at a time, in the order they were made: the next is sent when
   // the one before it is answered. When one's answer never comes, it and those waiting
   // behind it are owed together, in that order.
+  // (So do changes to a list of things to do: a thing moved twice must be moved in that order.)
   var line = [], sending = false;
+  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event"; }
   function change(path, body) {
     // A change belongs to the page it was made on, wherever the person is by the time it is sent again.
     if (cur) body.page = cur;
-    var job = { path: path, body: body, mine: ++turn, tries: 0 };
+    // (A tick or a reminder made while such changes are on their way waits its turn behind
+    // them: it may be of a thing whose new words are not kept yet.)
+    var job = { path: path, body: body, mine: ++turn, tries: 0, q: queued(path) || (path === "/mark" && sending) };
     late = null;
     if (waiting) mixed = true;
     waiting++;
     if (path === "/edit") listState = "saving";
     if (shown) draw(shown);
-    if (path === "/edit") {
+    if (job.q) {
       if (sending) return void line.push(job);
       sending = true;
     }
@@ -1855,7 +2121,7 @@ const SCRIPT = String.raw`
     if (lost) {
       failed = lost;
       owed.push(job);
-      if (job.path === "/edit") {
+      if (job.q) {
         waiting -= line.length;
         owed = owed.concat(line);
         line = [];
@@ -1865,7 +2131,7 @@ const SCRIPT = String.raw`
       if (r.status === 404) failed = "gone";
       else if (r.status === 429) failed = "That's enough changes for one day.";
       else if (!(r.status === 200 && r.body && r.body.page)) failed = "That didn't save. Try again.";
-      if (job.path === "/edit") {
+      if (job.q) {
         var next = line.shift();
         if (next) send(next); else sending = false;
       }

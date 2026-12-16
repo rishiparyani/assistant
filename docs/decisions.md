@@ -1889,3 +1889,24 @@ The owner (through another session, after taking a reminder off by mistake): "Th
 
 - A Telegram page has a Settings view, opened from the top of the first view: the page's reminders, and for the group's linker the picture behind the top. They are no longer among what is read and ticked. It is not kept as the view to come back to.
 - Taking a thing off in the Mini App (a page reminder, a reminder of a thing to do, a thing someone added) is asked once more, in place: "Take off" and "Keep", with "Keep" where the first tap was, so a tap made twice takes nothing off.
+
+## 2026-12-16: Things to do kept for the page
+
+The owner (through another session, about adding things to do from the page): "Not just add but everything in todo".
+
+- A list of things to do that takes things from the page (`add: true`) is kept for the page from then on: every thing on it is a row in the group's object, in its place (`page_added`, `page_kept`). It changes "Things to do added from the page", where only the added things were kept apart.
+- From the page, anyone in the group but its guests adds a thing, changes its words (its tick and its reminders go with it), says who it is for (someone who wrote or voted in the group, not a guest), gives it a day it is due, and moves it up or down. Anyone in the group but its guests also takes any thing off, asked once more (the owner, asked whether that should stay with whoever added it: "Everyone can delete"). It adds to "Chat makes, screens use" as the adding did.
+- Writing the page afresh leaves such a list exactly as it stands, whatever the new words say of it, so a page changed from outside never undoes what people did on it. Only `items_replace: true` on that update makes the list the things sent, things with the same words keeping their tick, who they are for and their day. A list that stops taking things (`add` gone) is the page's words' again; what people had added stays after them.
+- The chat is told of new words and of who a thing is given to, not of days or places (the owner, earlier, on too many notices). Every change is in the record, without the words in the audit log.
+- Changes to a list go from the phone one at a time, in the order they were made, so a thing moved twice ends where it was put.
+- A list emptied from the page stays empty. Who a thing may be given to is read from the newest of the group's messages, votes and taps only, however long its history. A tick or a reminder made while a list's changes are on their way waits its turn behind them, so the app knows the thing by its new words.
+
+## 2026-12-16: Dated things added from the page
+
+The owner (through another session): "we should represent the entire gig itenarary a good way then"; asked whether a thing added from the page could also get its poll, "I'm asking can we do that", "Ask for it"; and of a timeline with an Add, "Better way".
+
+- A block of dated things is drawn as a line through time: each day named once, what is over dimmed, the next one lit with how long is left, and how many answered beside each thing that was asked about.
+- With `add: true` anyone in the group but its guests adds a dated thing from the page (what, the day, when it starts, how long, where), and whoever added it or the group's linker takes it off, asked once more. `titles` are names offered for one; a name tapped brings the time, length and place of the last thing of that name. It adds to "Chat makes, screens use" as adding things to do did.
+- With `ask` (the answers to tap), the person adding may have the bot post the thing in the page's own topic with those answers, and that post is the thing's (`poll`), so who answered shows on the page as for any other. The answers are the page writer's words, never the app's. Nothing gets a topic or a page of its own.
+- An added thing is kept in the page's own words, marked with who added it and an id its phone gave it (so one sent again is the same thing), and so is reminded of like any other. Writing the page afresh keeps what people added; only `items_replace: true` on the block drops it.
+- The chat is told in a line, unless the post that asks about the thing already says it. The record keeps that something was added or taken off and by whom, never the words.
