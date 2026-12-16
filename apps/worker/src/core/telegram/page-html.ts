@@ -76,6 +76,9 @@ button.fact.set .ic { margin-top: 0; }
 .rem .line .ic { color: var(--muted); }
 .rem .off { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
 .rem .go { margin-top: 12px; }
+.todoadd { margin-top: 12px; }
+.rem .line .tx { overflow-wrap: anywhere; }
+.rem.ownsheet .go + .line { margin-top: 14px; }
 .own .ownp { padding: 14px 0 12px; border-top: 1px solid var(--line); }
 .own h2 + .ownp { border-top: 0; padding-top: 2px; }
 .own .ownh { display: flex; align-items: center; gap: 10px; min-height: 44px; }
@@ -655,7 +658,68 @@ const SCRIPT = String.raw`
       list.appendChild(li);
     });
     box.appendChild(list);
+    // Things added from the page: by those who may, and taken off again by whoever added them.
+    var theirs = b.items.filter(function (i) { return i.can_remove; }).length;
+    if (b.can_add || theirs) {
+      var add = btn(b.can_add ? "Add" : "Added here", "go todoadd", function () { haptic("tap"); todoAdd(b); });
+      if (b.can_add) add.insertBefore(icon("plus"), add.firstChild);
+      add.setAttribute("aria-label", (b.can_add ? "Add to " : "Added to ") + b.heading);
+      box.appendChild(add);
+    }
     return box;
+  }
+  // A thing added to a list of things to do, and the added ones this person may take off again.
+  function todoAdd(b) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", (b.can_add ? "Add to " : "Added to ") + b.heading);
+    box.appendChild(el("h3", (b.can_add ? "Add to " : "Added to ") + b.heading));
+    function send(text, on) {
+      pages(false);
+      haptic("tap");
+      pend[b.key + "\n" + text] = "saving";
+      seq = Math.max(seq + 1, Date.now());
+      change("/todo", { block: b.key, text: text, on: on, seq: seq });
+    }
+    if (b.can_add) {
+      var what = el("input", null, "clock");
+      what.type = "text"; what.maxLength = 100;
+      what.placeholder = "What needs doing";
+      what.setAttribute("aria-label", "What needs doing");
+      what.setAttribute("enterkeyhint", "done");
+      var go = function () {
+        var text = what.value.trim().replace(/\s+/g, " ");
+        if (!text) return oops("Write what needs doing.");
+        if (b.items.some(function (i) { return i.text.toLowerCase() === text.toLowerCase(); })) return oops("That is already on the list.");
+        b.items.push({ text: text, done: false, by: null, at: null, reminders: [], added_by: me() || "You", can_remove: true });
+        send(text, true);
+      };
+      what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+      box.appendChild(what);
+      box.appendChild(btn("Add", "go", go));
+    }
+    b.items.filter(function (i) { return i.can_remove; }).forEach(function (i) {
+      var line = el("div", null, "line");
+      line.appendChild(icon("check"));
+      var t = el("div", null, "tx");
+      t.appendChild(el("span", i.text));
+      line.appendChild(t);
+      var off = btn(null, "off", function () {
+        b.items = b.items.filter(function (x) { return x !== i; });
+        send(i.text, false);
+      });
+      off.setAttribute("aria-label", "Take off: " + i.text);
+      off.appendChild(icon("x"));
+      line.appendChild(off);
+      box.appendChild(line);
+    });
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+    if (b.can_add) tg(function () { what.focus(); });
   }
   function poll(p) {
     var total = p.answered + p.waiting.length + (p.waiting_me ? 1 : 0);

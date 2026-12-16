@@ -47,7 +47,8 @@ export type PageBlock =
   /** Options people pick from (one each, or several with `multiple`), with who picked what. */
   | ({ type: "choices"; id?: string; heading: string; options: string[]; multiple?: boolean } & Tab)
   /** Things to tick off; anyone in the group ticks, and it shows who did. */
-  | ({ type: "checklist"; id?: string; heading: string; items: string[] } & Tab)
+  /** `add`: people in the group (not its guests) add things to it from the page. */
+  | ({ type: "checklist"; id?: string; heading: string; items: string[]; add?: boolean } & Tab)
   /** Telegram's own polls posted in the page's topic through here, with who voted for what, as they stand. */
   | ({ type: "polls"; heading?: string } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
@@ -485,6 +486,14 @@ export interface ListRights {
   owner?: boolean;
 }
 
+/** A thing someone added from the page to a list of things to do: kept apart from the page's words. */
+export type AddedRow = { block: string; text: string; who: string; name: string };
+/** How long such a thing may be, and how many a list takes from the page. */
+export const ADDED_ITEM_MAX = 100;
+export const ADDED_MAX = 200;
+/** The slot a person's numbers for adding and taking off are kept under, before the block's name. */
+export const ADD_SLOT = "#add:";
+
 /** One photo or video of a media block, as kept (never its bytes: those are in Drive). */
 export type MediaRow = {
   id: string;
@@ -528,6 +537,8 @@ export interface PageLive {
   todo?: (block: string) => { item: string; at: string }[];
   /** What people wrote for themselves in the block kept under that name, first written first. */
   own?: (block: string) => OwnRow[];
+  /** The things people added from the page to the list of things to do kept under that name. */
+  added?: (block: string) => AddedRow[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -587,8 +598,22 @@ export type BlockView =
       heading: string;
       /** The person looking may set a reminder of a thing to do, and take one off. */
       can_remind: boolean;
-      /** `reminders`: the moments the chat is reminded of it, soonest first, as they were written. */
-      items: { text: string; done: boolean; by: string | null; at: string | null; reminders: string[] }[];
+      /** The person looking may add a thing to it from the page. */
+      can_add: boolean;
+      /**
+       * `reminders`: the moments the chat is reminded of it, soonest first, as they were written.
+       * `added_by`: who added it from the page (absent for a thing the page was written with);
+       * `can_remove`: the person looking may take it off again (whoever added it, or the linker).
+       */
+      items: {
+        text: string;
+        done: boolean;
+        by: string | null;
+        at: string | null;
+        reminders: string[];
+        added_by?: string;
+        can_remove?: boolean;
+      }[];
     } & Tab)
   | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
   | ({
@@ -713,19 +738,35 @@ export function blocksView(
     if (b.type === "checklist") {
       const key = blockKey(b)!;
       const set = live.todo?.(key) ?? [];
+      const more = live.added?.(key) ?? [];
       return {
         type: "checklist",
         key,
         heading: b.heading,
         ...tab(b),
         can_remind: rights.canEdit,
+        can_add: b.add === true && rights.canEdit,
         items: b.items.map((text) => {
           const tick = on.find((m) => m.block === key && m.item === text && m.who === "");
           const reminders = set
             .filter((r) => r.item === text)
             .map((r) => r.at)
             .sort((x, y) => Date.parse(x) - Date.parse(y));
-          return { text, done: !!tick, by: tick ? tick.name : null, at: tick?.at ?? null, reminders };
+          const added = more.find((r) => r.text === text);
+          return {
+            text,
+            done: !!tick,
+            by: tick ? tick.name : null,
+            at: tick?.at ?? null,
+            reminders,
+            ...(added
+              ? {
+                  added_by: added.name,
+                  can_remove:
+                    viewer !== null && rights.canEdit && (added.who === viewer || rights.owner === true),
+                }
+              : {}),
+          };
         }),
       };
     }
