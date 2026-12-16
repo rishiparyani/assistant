@@ -853,14 +853,13 @@ describe("The bot answering when it is addressed", () => {
     expect(await ask(chat, "Test look up read_entries {}")).toContain("No more entries.");
     // A lookup that is not one of these does nothing: the model is not offered it, and answers plainly.
     expect(await ask(chat, 'Test look up delete_page {"id":"x"}')).toContain("Test answer to:");
-    // A model that never stops looking is stopped: a few lookups, then the group is told it can't answer.
-    expect(await ask(chat, "Test look up forever")).toBe(
-      "I can't answer just now. Please try again in a while.",
-    );
+    // A model that never stops looking is stopped: a few lookups, then it has nothing left to
+    // look up with and can only answer, so the person gets an answer, not "can't answer just now".
+    expect(await ask(chat, "Test look up forever")).toContain("Test answer to:");
     const { last } = await json<{ last: { outcome: string; why?: string } }>(
       await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
     );
-    expect(last).toMatchObject({ outcome: "no_model" });
+    expect(last).toMatchObject({ outcome: "answered" });
   });
 
   it("keeps who answered ahead of long pages when there is too much to hand over", () => {
