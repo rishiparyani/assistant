@@ -50,10 +50,38 @@ export type PageBlock =
   | ({ type: "polls"; heading?: string } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
   | ({ type: "media"; id?: string; heading: string } & Tab)
+  /**
+   * What each person has to say for themselves, under their own name: every person in the group
+   * (not its guests) writes and changes their own lines from the page, with a word beside their
+   * name if they like. `people` are lines written for someone from outside the page, shown until
+   * a person of that name writes their own.
+   */
+  | OwnBlock
   /** Things with a moment of their own, in order of time; the next one is counted down to. */
   | ({ type: "events"; heading: string; items: EventItem[] } & Tab)
   /** A numbered list in a set order, which people with the right may change from the page. */
   | ListBlock;
+
+export type OwnBlock = {
+  type: "own";
+  id?: string;
+  heading: string;
+  /** The words on the button a person adds theirs with ("Add mine" when left out). */
+  add?: string;
+  /** What the word beside a person's name is, shown where they type it ("What you do"). */
+  role_hint?: string;
+  people?: { name: string; role?: string; items: string[] }[];
+  /** With it, the view's sheet (`LINES_SHEET`) may be saved, and holds this too. */
+  pdf?: boolean;
+} & Tab;
+/** What one person wrote for themselves in such a block. */
+export type OwnRow = { who: string; name: string; role: string; items: string[] };
+/** How much one person may write for themselves. */
+export const OWN_ITEMS_MAX = 40;
+export const OWN_ITEM_MAX = 200;
+export const OWN_ROLE_MAX = 40;
+/** What a person's own lines are kept under, where a phone's changes are counted by block: this, then the block's name. */
+export const OWN_SLOT = "#own:";
 
 /** A block's `tab`, as every kind takes it. */
 export const TabName = z.string().trim().min(1).max(24);
@@ -337,6 +365,31 @@ export function dayOn(instant: string, like: string): string {
 /** The day a moment is written with ("2030-01-31"), or null. */
 export const dayOf = (at: string): string | null => MOMENT.exec(at)?.[1] ?? null;
 
+/** What reminders of a block's things to do are kept under, where marks are kept by block: this, then the block's name. */
+export const TODO_SLOT = "#todo:";
+const SET_FOR = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d)(Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
+/**
+ * A reminder of a thing to do as a page sends it: the moment it is for, written to the minute
+ * with its offset ("2030-01-31T18:00+05:30"), a bar, then the thing. Null for any other shape.
+ */
+export function readTodoReminder(sent: string): { at: string; item: string; due: string } | null {
+  const bar = sent.indexOf("|");
+  const at = bar < 0 ? "" : sent.slice(0, bar);
+  const ms = SET_FOR.test(at) ? Date.parse(at) : NaN;
+  return Number.isNaN(ms) ? null : { at, item: sent.slice(bar + 1), due: new Date(ms).toISOString() };
+}
+/** A moment as people read it, on the clock it was written with ("Fri 31 Jan, 6:00 PM"). */
+export function momentWords(at: string): string {
+  const m = MOMENT.exec(at);
+  if (!m) return at;
+  const d = new Date(`${m[1]}T00:00:00Z`);
+  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()];
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][
+    d.getUTCMonth()
+  ];
+  return `${day} ${d.getUTCDate()} ${month}, ${clock(m[2]!)}`;
+}
+
 /** The name a change of the header's label is kept under, where marks are kept by block. */
 export const LABEL_SLOT = "#label";
 /** The same for a change of the header's time of day. */
@@ -380,7 +433,11 @@ export type MarkRow = {
 
 /** The name a block's marks (or a list's changes) are kept under: its `id`, or its heading. */
 export const blockKey = (b: PageBlock): string | null =>
-  b.type === "choices" || b.type === "checklist" || b.type === "list" || b.type === "media"
+  b.type === "choices" ||
+  b.type === "checklist" ||
+  b.type === "list" ||
+  b.type === "media" ||
+  b.type === "own"
     ? (b.id ?? b.heading)
     : null;
 
@@ -465,6 +522,10 @@ export interface PageLive {
   unanswered?: (id?: string) => { question: string; people: { id: string; name: string }[] } | null;
   /** What was added to the media block kept under that name, newest first. */
   media?: (block: string) => MediaRow[];
+  /** The reminders set for the things to do of the block kept under that name. */
+  todo?: (block: string) => { item: string; at: string }[];
+  /** What people wrote for themselves in the block kept under that name, first written first. */
+  own?: (block: string) => OwnRow[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -479,7 +540,20 @@ export type BlockView =
       | { type: "polls" }
       | { type: "events" }
       | { type: "media" }
+      | { type: "own" }
     >
+  | ({
+      type: "own";
+      key: string;
+      heading: string;
+      add: string;
+      role_hint?: string;
+      pdf?: boolean;
+      /** The person looking may write theirs. */
+      can_add: boolean;
+      /** `mine`: the person looking wrote it, and may change it. */
+      people: { name: string; role: string; items: string[]; mine: boolean }[];
+    } & Tab)
   | ({
       type: "media";
       key: string;
@@ -509,7 +583,10 @@ export type BlockView =
       type: "checklist";
       key: string;
       heading: string;
-      items: { text: string; done: boolean; by: string | null; at: string | null }[];
+      /** The person looking may set a reminder of a thing to do, and take one off. */
+      can_remind: boolean;
+      /** `reminders`: the moments the chat is reminded of it, soonest first, as they were written. */
+      items: { text: string; done: boolean; by: string | null; at: string | null; reminders: string[] }[];
     } & Tab)
   | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
   | ({
@@ -604,16 +681,49 @@ export function blocksView(
         }),
       };
     }
+    if (b.type === "own") {
+      const key = blockKey(b)!;
+      const rows = live.own?.(key) ?? [];
+      const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      return {
+        type: "own",
+        key,
+        heading: b.heading,
+        add: b.add ?? "Add mine",
+        ...(b.role_hint ? { role_hint: b.role_hint } : {}),
+        ...(b.pdf ? { pdf: true } : {}),
+        ...tab(b),
+        can_add: rights.canEdit,
+        people: [
+          // Written for someone from outside the page: until a person of that name writes their own.
+          ...(b.people ?? [])
+            .filter((p) => !rows.some((r) => same(r.name, p.name)))
+            .map((p) => ({ name: p.name, role: p.role ?? "", items: p.items, mine: false })),
+          ...rows.map((r) => ({
+            name: r.name,
+            role: r.role,
+            items: r.items,
+            mine: viewer !== null && r.who === viewer,
+          })),
+        ],
+      };
+    }
     if (b.type === "checklist") {
       const key = blockKey(b)!;
+      const set = live.todo?.(key) ?? [];
       return {
         type: "checklist",
         key,
         heading: b.heading,
         ...tab(b),
+        can_remind: rights.canEdit,
         items: b.items.map((text) => {
           const tick = on.find((m) => m.block === key && m.item === text && m.who === "");
-          return { text, done: !!tick, by: tick ? tick.name : null, at: tick?.at ?? null };
+          const reminders = set
+            .filter((r) => r.item === text)
+            .map((r) => r.at)
+            .sort((x, y) => Date.parse(x) - Date.parse(y));
+          return { text, done: !!tick, by: tick ? tick.name : null, at: tick?.at ?? null, reminders };
         }),
       };
     }
@@ -644,6 +754,20 @@ export function plainSections(
       out.push({
         heading: b.heading,
         items: b.items.map((i) => [i.title, i.at, i.place].filter(Boolean).join(" · ")),
+      });
+      continue;
+    }
+    if (b.type === "own") {
+      out.push({
+        heading: b.heading,
+        items: b.people.length
+          ? b.people.map((p) => `${p.name}${p.role ? ` (${p.role})` : ""}: ${p.items.join("; ")}`)
+          : ["Nobody has written theirs yet"],
+      });
+      out.push({
+        items: [
+          `In "${b.heading}" each person has their own lines, and theirs can be set for them when they ask`,
+        ],
       });
       continue;
     }

@@ -102,6 +102,14 @@ import {
   dayOf,
   dayOn,
   readReminder,
+  readTodoReminder,
+  momentWords,
+  TODO_SLOT,
+  OWN_SLOT,
+  OWN_ITEMS_MAX,
+  OWN_ITEM_MAX,
+  OWN_ROLE_MAX,
+  type OwnRow,
   remindDue,
   remindersOf,
   remindTargets,
@@ -541,6 +549,20 @@ const MIGRATIONS: Migrations = [
   create unique index page_media_drive_idx on page_media (drive_id) where drive_id is not null;
   create index page_media_state_idx on page_media (state, at);
   `,
+  // What each person wrote for themselves in a page's `own` block (decision "Each person's own
+  // lines"): one row a person a block, theirs alone to change. `items` is a JSON list of lines.
+  `
+  create table page_own (
+    page_id text not null,
+    block text not null,
+    who text not null,
+    name text not null,
+    role text not null default '',
+    items text not null,
+    at text not null,
+    primary key (page_id, block, who)
+  ) without rowid;
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -777,7 +799,7 @@ const CHANGES_KEPT = 20;
 const EDITS_A_DAY = 500;
 /** The kinds of thing people do that are kept (decision "Everything is kept"). */
 export type ActivityKind =
-  "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label" | "time" | "media" | "remind";
+  "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label" | "time" | "media" | "remind" | "own";
 /** How long after someone's last change to a list the group is told of it, in one line. */
 export const TELL_QUIET_MS = 10 * 60_000;
 /** How long that line is rewritten, rather than a new one posted, when they carry on. */
@@ -972,12 +994,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       migrate(this.sql, MIGRATIONS);
       // Once: pages put up before reminders were the usual thing get theirs to wait.
+      // (An object with no page writes nothing here: one never used must hold nothing.)
       if (getMeta(this.sql, "reminders_set") === null) {
-        for (const p of this.sql
+        const pages = this.sql
           .exec<{ id: string }>(`select id from pages where deleted_at is null`)
-          .toArray())
-          this.remindSet(p.id);
-        setMeta(this.sql, "reminders_set", "1");
+          .toArray();
+        for (const p of pages) this.remindSet(p.id);
+        if (pages.length) setMeta(this.sql, "reminders_set", "1");
       }
     });
   }
@@ -1326,6 +1349,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
+        this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from notes`);
@@ -3245,6 +3269,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`update page_changes set undone = 1 where page_id = ?`, input.pageId);
       // Marks on what the page no longer has go with it.
       const kept = new Map((input.body.blocks ?? []).map((b) => [blockKey(b), new Set(blockItems(b))]));
+      // And what people wrote for themselves in a block the page no longer has.
+      for (const o of this.sql
+        .exec<{ block: string }>(`select distinct block from page_own where page_id = ?`, input.pageId)
+        .toArray())
+        if (!(input.body.blocks ?? []).some((b) => b.type === "own" && blockKey(b) === o.block))
+          this.sql.exec(`delete from page_own where page_id = ? and block = ?`, input.pageId, o.block);
+      // So do the reminders of things to do that are no longer there.
+      for (const t of this.sql
+        .exec<{
+          id: string;
+          block: string;
+          text: string;
+        }>(`select id, block, text from page_tells where page_id = ? and kind = 'todo'`, input.pageId)
+        .toArray())
+        if (!kept.get(t.block)?.has(t.text)) this.sql.exec(`delete from page_tells where id = ?`, t.id);
       for (const m of this.pageMarks(input.pageId))
         if (!kept.get(m.block)?.has(m.item))
           this.sql.exec(
@@ -3265,6 +3304,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           m.block !== LABEL_SLOT &&
           m.block !== TIME_SLOT &&
           m.block !== REMIND_SLOT &&
+          !m.block.startsWith(TODO_SLOT) &&
+          !m.block.startsWith(OWN_SLOT) &&
           (!kept.has(m.block) || (m.item !== "" && !kept.get(m.block)!.has(m.item)))
         )
           this.sql.exec(
@@ -3323,6 +3364,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!row) throw new ObjectError("not_found", "No such page in this group");
       this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_own where page_id = ?`, pageId);
       this.sql.exec(`delete from page_mark_seen where page_id = ?`, pageId);
       this.sql.exec(`delete from page_changes where page_id = ?`, pageId);
       this.sql.exec(`delete from page_edit_keys where page_id = ?`, pageId);
@@ -3414,6 +3456,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ? this.pageLive(page.topic, viewer)
           : NO_LIVE),
         media: (block) => this.mediaOf(pageId, block),
+        todo: (block) => this.todoReminders(pageId, block),
+        own: (block) => this.ownRows(pageId, block),
       }),
       updated_at: page.updated_at,
       ...(viewer === null
@@ -4064,6 +4108,249 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return this.pageSeen(pageId, viewer.tgId);
   }
 
+  /** What people wrote for themselves in one block of a page, first written first. */
+  private ownRows(pageId: string, block: string): OwnRow[] {
+    return this.sql
+      .exec<{
+        who: string;
+        name: string;
+        role: string;
+        items: string;
+      }>(
+        `select who, name, role, items from page_own where page_id = ? and block = ? order by at, who`,
+        pageId,
+        block,
+      )
+      .toArray()
+      .map((r) => ({ who: r.who, name: r.name, role: r.role, items: JSON.parse(r.items) as string[] }));
+  }
+
+  /**
+   * Someone in the group writes their own lines in a page's `own` block, changes them, or (with
+   * no lines) takes them away; never a guest, and only ever their own (decision "Each person's
+   * own lines"). The same check as reading the page. `seq` is their phone's own number for the
+   * change: sent again, or arriving after a newer one of theirs, it changes nothing. Null is
+   * every kind of "no".
+   */
+  async ownPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    own: { block: string; role: string; items: string[]; seq: number },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.ownPage(pageId, viewer, own);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    const went = this.setOwn(pageId, viewer, own);
+    if (went === "refused" || went === "bad" || went === "closed") return null;
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /** The change itself, for the page and for the bot asked in the chat; the caller has checked they are in the group. */
+  private setOwn(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    own: { block: string; role: string; items: string[]; seq: number },
+  ): "done" | "same" | "late" | "closed" | "refused" | "bad" {
+    const role = own.role.trim().replace(/\s+/g, " ");
+    const items = own.items.map((i) => i.trim().replace(/\s+/g, " ")).filter(Boolean);
+    if (!this.mayEdit(viewer.tgId)) return "refused";
+    if (
+      role.length > OWN_ROLE_MAX ||
+      items.length > OWN_ITEMS_MAX ||
+      items.some((i) => i.length > OWN_ITEM_MAX)
+    )
+      return "bad";
+    return this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const block = (body.blocks ?? []).find((b) => b.type === "own" && blockKey(b) === own.block);
+      if (!block || block.type !== "own") return "closed";
+      const slot = `${OWN_SLOT}${own.block}`;
+      const seen = this.sql
+        .exec<{
+          seq: number | null;
+        }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+          pageId,
+          slot,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= own.seq) return "late";
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
+         on conflict (page_id, block, item, who) do update set seq = ?4`,
+        pageId,
+        slot,
+        viewer.tgId,
+        own.seq,
+      );
+      const was = this.ownRows(pageId, own.block).find((r) => r.who === viewer.tgId);
+      const name = viewer.name.slice(0, 200);
+      if (!items.length) {
+        if (!was) return "same";
+        this.sql.exec(
+          `delete from page_own where page_id = ? and block = ? and who = ?`,
+          pageId,
+          own.block,
+          viewer.tgId,
+        );
+      } else {
+        if (was && was.role === role && was.name === name && was.items.join("\n") === items.join("\n"))
+          return "same";
+        this.sql.exec(
+          `insert into page_own (page_id, block, who, name, role, items, at) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+           on conflict (page_id, block, who) do update set name = ?4, role = ?5, items = ?6`,
+          pageId,
+          own.block,
+          viewer.tgId,
+          name,
+          role,
+          JSON.stringify(items),
+          nowIso(),
+        );
+      }
+      const by = { id: viewer.tgId, name: viewer.name };
+      this.note(by, "own", { pageId }, { block: own.block, from: was?.items ?? [], to: items });
+      this.tell(
+        pageId,
+        body,
+        by,
+        !items.length
+          ? `${viewer.name} took theirs off ${block.heading}`
+          : `${viewer.name} ${was ? "changed" : "added"} theirs in ${block.heading}: ${items.join(", ")}`,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_own", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+  }
+
+  /** The reminders set for the things to do of one block of a page (decision "Reminders of things to do"). */
+  private todoReminders(pageId: string, block: string): { item: string; at: string }[] {
+    return this.sql
+      .exec<{
+        item: string;
+        at: string;
+      }>(
+        `select text as item, before as at from page_tells
+         where page_id = ? and block = ? and kind = 'todo' and before is not null`,
+        pageId,
+        block,
+      )
+      .toArray();
+  }
+
+  /**
+   * Someone in the group sets a reminder of a thing to do on a page, for a moment of their
+   * choosing, or takes one off (`on`); never a guest. As many for one thing as they like. It
+   * waits with what the group is told (`page_tells`, kind 'todo': `text` the thing, `before`
+   * the moment as written) and is said in the page's topic when it is due, unless the thing
+   * is ticked or gone by then. Sent again, or arriving after a newer change of theirs to the
+   * same one, it changes nothing.
+   */
+  private todoRemind(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    mark: { block: string; item: string; on: boolean; seq: number },
+  ): PageSeen | null {
+    const key = mark.block.slice(TODO_SLOT.length);
+    const asked = readTodoReminder(mark.item);
+    if (!this.mayEdit(viewer.tgId) || !asked) return null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const block = (body.blocks ?? []).find((b) => b.type === "checklist" && blockKey(b) === key);
+      if (!block || block.type !== "checklist" || !block.items.includes(asked.item)) return "closed";
+      const seen = this.sql
+        .exec<{
+          seq: number | null;
+        }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
+          pageId,
+          mark.block,
+          mark.item,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= mark.seq) return "late";
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?3, ?4, ?5)
+         on conflict (page_id, block, item, who) do update set seq = ?5`,
+        pageId,
+        mark.block,
+        mark.item,
+        viewer.tgId,
+        mark.seq,
+      );
+      // The same instant is the same reminder, however its clock was written.
+      const have = this.sql
+        .exec<{
+          id: string;
+          before: string;
+        }>(
+          `select id, before from page_tells
+           where page_id = ? and block = ? and kind = 'todo' and text = ? and before is not null`,
+          pageId,
+          key,
+          asked.item,
+        )
+        .toArray()
+        .filter((r) => Date.parse(r.before) === Date.parse(asked.at));
+      if (!!have.length === mark.on) return "same";
+      const now = nowIso();
+      if (mark.on) {
+        // One for a moment already gone would never be said.
+        if (asked.due <= now) return "closed";
+        this.sql.exec(
+          `insert into page_tells (id, page_id, kind, block, who, name, text, before, due_at, at)
+           values (?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?)`,
+          ulid(),
+          pageId,
+          key,
+          viewer.tgId,
+          viewer.name.slice(0, 200),
+          asked.item,
+          asked.at,
+          asked.due,
+          now,
+        );
+      } else for (const r of have) this.sql.exec(`delete from page_tells where id = ?`, r.id);
+      const by = { id: viewer.tgId, name: viewer.name };
+      this.note(
+        by,
+        "remind",
+        { pageId },
+        {
+          block: key,
+          item: asked.item,
+          ...(mark.on ? { to: asked.at } : { from: asked.at }),
+        },
+      );
+      this.tell(
+        pageId,
+        body,
+        by,
+        mark.on
+          ? `${viewer.name} set a reminder for "${asked.item}" (${block.heading}): ${momentWords(asked.at)}`
+          : `${viewer.name} took a reminder off "${asked.item}" (${block.heading})`,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_todo_remind", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+    if (went === "closed") return null;
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
   /** Says what is due without holding up whoever made the change, and wakes for the rest. */
   private tellSoon() {
     this.ctx.waitUntil(
@@ -4116,7 +4403,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         const drop = () => this.sql.exec(`delete from page_tells where id = ?`, r.id);
         const page = this.pageRow(r.page_id);
         const body = page ? (JSON.parse(page.body) as PageBody) : null;
-        if (!page || !body || (r.kind !== "remind" && !body.notify)) {
+        if (!page || !body || (r.kind !== "remind" && r.kind !== "todo" && !body.notify)) {
           drop();
           continue;
         }
@@ -4132,6 +4419,23 @@ export class TelegramGroupObject extends DurableObject<Env> {
           }
           text = said.text;
           mentions = said.mentions;
+        }
+        if (r.kind === "todo") {
+          // Said only of what is still there to do: not once it is ticked, or gone from the page.
+          const block = (body.blocks ?? []).find((b) => b.type === "checklist" && blockKey(b) === r.block);
+          const done = this.sql
+            .exec(
+              `select 1 from page_marks where page_id = ? and block = ? and item = ? and who = '' and "on" = 1`,
+              r.page_id,
+              r.block,
+              r.text,
+            )
+            .toArray().length;
+          if (!block || block.type !== "checklist" || !block.items.includes(r.text) || done) {
+            drop();
+            continue;
+          }
+          text = `Reminder: ${r.text}\n${block.heading} · ${page.title}`;
         }
         if (r.kind === "media") {
           const block = (body.blocks ?? []).find((b) => b.type === "media" && blockKey(b) === r.block);
@@ -4178,7 +4482,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
               page.topic,
               JSON.stringify(links),
             );
-            if (r.kind === "line" || r.kind === "remind") drop();
+            if (r.kind === "line" || r.kind === "remind" || r.kind === "todo") drop();
             else
               // They may have changed it again meanwhile: then it stays due.
               this.sql.exec(
@@ -4206,7 +4510,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         } catch {
           // Telegram can't be reached, or won't take it: a few more tries, further apart.
           if (r.tries + 1 >= TELL_TRIES) {
-            if (r.kind === "line" || r.kind === "remind" || r.tg_id === null) drop();
+            if (r.kind === "line" || r.kind === "remind" || r.kind === "todo" || r.tg_id === null) drop();
             else this.sql.exec(`update page_tells set due_at = null where id = ?`, r.id);
           } else
             this.sql.exec(
@@ -4403,7 +4707,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     asked: { tgIds: number[]; topic: number | null },
     still: () => boolean,
   ): Promise<string | null> {
-    if (name !== "set_label" && name !== "set_time") return null;
+    if (name !== "set_label" && name !== "set_time" && name !== "set_own") return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
@@ -4432,6 +4736,48 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
+    if (name === "set_own") {
+      const asks = typeof a.block === "string" ? a.block.trim().toLowerCase() : "";
+      const blocks = ((JSON.parse(page.body) as PageBody).blocks ?? []).flatMap((b) =>
+        b.type === "own" ? [b] : [],
+      );
+      const block =
+        blocks.find((b) => blockKey(b)!.toLowerCase() === asks || b.heading.toLowerCase() === asks) ??
+        (blocks.length === 1 && !asks ? blocks[0] : undefined);
+      if (!block)
+        return blocks.length
+          ? `Not done: "${page.title}" has no such part. Its parts where each person has their own lines: ${blocks.map((b) => b.heading).join(", ")}.`
+          : `Not done: "${page.title}" has no part where each person has their own lines.`;
+      const key = blockKey(block)!;
+      if (!Array.isArray(a.items) || !a.items.every((i): i is string => typeof i === "string"))
+        return "Not done: give `items`, a list of their lines as they should now be. Nothing changed.";
+      const was = this.ownRows(pageId, key).find((r) => r.who === who.from_id);
+      // Written for them before: what they start from, as on the page.
+      const seed = (block.people ?? []).find(
+        (p) => p.name.trim().toLowerCase() === who.from_name.trim().toLowerCase(),
+      );
+      const role = typeof a.role === "string" ? a.role : (was?.role ?? seed?.role ?? "");
+      const set = this.setOwn(
+        pageId,
+        { tgId: who.from_id, name: who.from_name },
+        { block: key, role, items: a.items, seq: Date.now() },
+      );
+      const now = a.items.map((i) => i.trim()).filter(Boolean);
+      if (set === "done") {
+        this.tellSoon();
+        return now.length
+          ? `Done: ${who.from_name}'s lines in ${block.heading} are now: ${now.join("; ")}.`
+          : `Done: ${who.from_name}'s lines are off ${block.heading}.`;
+      }
+      if (set === "same")
+        return `Nothing to change: ${who.from_name}'s lines in ${block.heading} are already so.`;
+      if (set === "refused")
+        return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+      if (set === "bad")
+        return `Not done: at most ${OWN_ITEMS_MAX} lines of ${OWN_ITEM_MAX} letters each, and ${OWN_ROLE_MAX} for the word beside the name. Nothing changed.`;
+      if (set === "late") return "Not done: a newer change of theirs is already in. Nothing changed.";
+      return "Not done: that part is no longer on the page.";
+    }
     if (name === "set_time") {
       const time = typeof a.time === "string" ? a.time.trim().slice(0, 5) : "";
       const set = this.setTime(pageId, { tgId: who.from_id, name: who.from_name }, time, Date.now());
@@ -4812,6 +5158,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (mark.block === LABEL_SLOT) return this.labelPage(pageId, viewer, mark);
     if (mark.block === TIME_SLOT) return this.timePage(pageId, viewer, mark);
     if (mark.block === REMIND_SLOT) return this.remindPage(pageId, viewer, mark);
+    if (mark.block.startsWith(TODO_SLOT)) return this.todoRemind(pageId, viewer, mark);
     const row = this.pageRow(pageId);
     const body = JSON.parse(row!.body) as PageBody;
     const block = (body.blocks ?? []).find((b) => blockKey(b) === mark.block);
@@ -7009,6 +7356,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.forgetMessages();
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
+        this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from notes`);

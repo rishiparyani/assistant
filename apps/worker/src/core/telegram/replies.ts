@@ -117,6 +117,31 @@ export const REPLY_TOOLS: ToolSpec[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "set_own",
+      description:
+        "Where a page of this part of the chat has a part in which each person has their own lines (the notes say so), set the lines of the person who asked, and only theirs: nobody's lines can be set for them by someone else. `items` is all of their lines as they should now be: to add or take one away, give their present lines from the notes with that change; an empty list takes theirs off. The app checks that they may and answers with what happened; the group is told by a line of its own when the page says so.",
+      parameters: {
+        type: "object",
+        properties: {
+          page: { type: "string", description: "The page's id, from the notes." },
+          block: { type: "string", description: "The heading of that part of the page, as in the notes." },
+          items: {
+            type: "array",
+            items: { type: "string" },
+            description: "All of the asker's lines as they should now be, one thing each.",
+          },
+          role: {
+            type: "string",
+            description: "The word beside their name, only when they say what it should be.",
+          },
+        },
+        required: ["page", "block", "items"],
+      },
+    },
+  },
 ];
 
 /** What a lookup found, as it is handed to the model: data, like the notes. */
