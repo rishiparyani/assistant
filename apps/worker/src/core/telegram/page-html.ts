@@ -111,6 +111,9 @@ input.clock, select.clock { display: block; width: 100%; min-height: 56px; margi
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
 .pill.calm { background: var(--tint); color: var(--accent); }
+.hero > * { position: relative; }
+.hero img.back { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; border-radius: 0; object-fit: cover; filter: blur(5px) saturate(0.9); transform: scale(1.08); }
+.hero .shade { position: absolute; inset: 0; background: linear-gradient(rgba(20, 12, 44, 0.74), rgba(20, 12, 44, 0.9)); }
 .hero img { display: block; width: 100%; max-height: 180px; object-fit: cover; border-radius: 18px; margin: 0 0 16px; }
 .sub { margin-top: 8px; font-size: 16px; opacity: 0.85; }
 .facts { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
@@ -1124,6 +1127,18 @@ const SCRIPT = String.raw`
       pill.setAttribute("aria-label", "Change: " + lab);
       top.appendChild(pill);
     } else if (head.label) top.appendChild(el("span", head.label, "pill"));
+    // A picture behind the top, only for looks: under a deep shade, so the words read as before.
+    // One that can't be had leaves the top as it is without it.
+    if (head.backdrop_url && /^https:\/\//.test(head.backdrop_url)) {
+      var back = el("img", null, "back"), shade = el("i", null, "shade");
+      back.alt = "";
+      back.setAttribute("aria-hidden", "true");
+      back.referrerPolicy = "no-referrer";
+      back.addEventListener("error", function () { back.remove(); shade.remove(); });
+      back.src = head.backdrop_url;
+      box.appendChild(back);
+      box.appendChild(shade);
+    }
     box.appendChild(top);
     if (!small && head.image_url && /^https:\/\//.test(head.image_url)) {
       var img = el("img");

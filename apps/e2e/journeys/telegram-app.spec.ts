@@ -1161,6 +1161,68 @@ test("each person's own lines: theirs added, changed and taken off from the page
   expect(errors).toEqual([]);
 });
 
+test("a picture behind the top of the page is only for looks: the words stay on top, and one that can't be had is left out", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  let there = true;
+  await page.route("https://pictures.test/**", (route) =>
+    there
+      ? route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="#ffe14a"/></svg>',
+        })
+      : route.abort(),
+  );
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test weekend at the hall",
+          group: "Test group",
+          updated_at: at(0),
+          blocks: [
+            {
+              type: "header",
+              at: at(100 * HOUR),
+              place: "Test Hall",
+              backdrop_url: "https://pictures.test/a.svg",
+            },
+            { type: "lines", heading: "Plan", items: ["Doors at six"] },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/api/telegram/app");
+  const back = page.locator(".hero img.back");
+  await expect(back).toHaveCount(1);
+  // It fills the top and no more, under a shade, and the title is drawn over both.
+  const hero = (await page.locator(".hero").boundingBox())!;
+  const pic = (await page.locator(".hero .shade").boundingBox())!;
+  expect(Math.round(pic.width)).toBe(Math.round(hero.width));
+  expect(Math.round(pic.height)).toBe(Math.round(hero.height));
+  const onTop = await page.evaluate(() => {
+    const h = document.querySelector(".hero h1")!.getBoundingClientRect();
+    const el = document.elementFromPoint(h.left + 10, h.top + h.height / 2);
+    return !!el && !!el.closest("h1");
+  });
+  expect(onTop).toBe(true);
+  await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
+  await expectNoSideways(page);
+  // The picture gone from where it was kept: the top is as it is without one.
+  there = false;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
+  await expect(back).toHaveCount(0);
+  await expect(page.locator(".hero .shade")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("things to do: a reminder for the chat set on each, as many as they like, taken off again, and none for a reader", async ({
   page,
 }) => {

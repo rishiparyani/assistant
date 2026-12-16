@@ -1852,3 +1852,11 @@ The owner (through another session), of a page's list of what each person needs,
 - What people wrote is kept apart from the page's words: a page written afresh keeps it, as long as the block is still there.
 - With `pdf: true` it has the view's PDF button and is on that sheet, a part a person.
 - The bot does it for the one who asks (the owner: "we build the view… and bot can just add elements in it"): a tool `set_own` sets the asker's own lines in a page of that part of the chat, through the same rule as the page (never a guest, only their own, the group told). It can't write anyone else's.
+
+## 2026-12-16: A picture behind the top of a page
+
+The owner (through another session): "can we have for each gig, like if I want the gig creative to be the background… not in such a way that the background interferes with the readability of the text… just for aesthetics".
+
+- A header takes `backdrop_url` (an https picture): drawn behind the top of the page only, softened and under a deep shade, so the title, the facts and the countdown read as they do without it. Cards below stay solid.
+- Only for looks: a picture that can't be had is left out and nothing else changes. `image_url` stays what it was (a picture shown above the title).
+- The picture is fetched by each person's phone from where it is kept, with no referrer; the app keeps no copy.
