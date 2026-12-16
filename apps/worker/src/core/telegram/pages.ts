@@ -842,8 +842,7 @@ export function blocksView(
             ...(added
               ? {
                   ...(added.who ? { added_by: added.name } : {}),
-                  can_remove:
-                    viewer !== null && rights.canEdit && (added.who === viewer || rights.owner === true),
+                  can_remove: viewer !== null && rights.canEdit,
                   ...(added.for_name
                     ? {
                         for: added.for_name,

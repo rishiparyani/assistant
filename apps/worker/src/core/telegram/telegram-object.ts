@@ -4651,7 +4651,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (rows.length >= ADDED_MAX) return "closed";
       } else {
         if (!had) return "same";
-        if (had.who !== viewer.tgId && !this.listRights(pageId, viewer.tgId).owner) return "closed";
       }
       if (ask.on)
         this.sql.exec(

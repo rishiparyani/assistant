@@ -85,11 +85,11 @@ describe("Telegram groups: things to do added from the page", () => {
     expect((await todo(ANU, "  Bring   cups ")).status).toBe(200);
     expect((await todo(CARA, "Sweep the yard")).status).toBe(200);
     expect((await list(ANU)).items.map((i) => [i.text, i.added_by, i.can_remove])).toEqual([
-      ["Buy bread", undefined, false],
+      ["Buy bread", undefined, true],
       ["Bring cups", "Test Anu", true],
-      ["Sweep the yard", "Test Cara", false],
+      ["Sweep the yard", "Test Cara", true],
     ]);
-    // The linker may take off anything, the page's own things too; a guest nothing.
+    // Anyone in the group may take off anything, the page's own things too; a guest nothing.
     expect((await list(LINKER)).items.map((i) => i.can_remove)).toEqual([true, true, true]);
     expect((await list(BIJU)).items.map((i) => i.can_remove)).toEqual([false, false, false]);
     // Already there, in any letters, or the same change sent again or late: nothing more.
@@ -168,10 +168,8 @@ describe("Telegram groups: things to do added from the page", () => {
       "Test Cara",
     ]);
 
-    // Taken off: not someone else's, not by a guest, not a thing the page was written with.
-    expect((await todo(ANU, "Sweep the yard", false)).status).toBe(404);
+    // Taken off: never by a guest.
     expect((await todo(BIJU, "Bring cups", false)).status).toBe(404);
-    expect((await todo(ANU, "Buy bread", false)).status).toBe(404);
     expect((await list(ANU)).items).toHaveLength(4);
 
     // Changed from the page: its words (the tick and the reminder go with it), who it is for,
@@ -248,9 +246,9 @@ describe("Telegram groups: things to do added from the page", () => {
       "Bring cups",
       "Sweep the yard",
     ]);
-    // One's own, with its tick; anyone's by the linker, with the reminder of it.
+    // One's own, with its tick; someone else's too, with the reminder of it.
     expect((await todo(ANU, "Bring cups", false)).status).toBe(200);
-    expect((await todo(LINKER, "Sweep the yard", false)).status).toBe(200);
+    expect((await todo(ANU, "Sweep the yard", false)).status).toBe(200);
     expect((await list(ANU)).items.map((i) => i.text)).toEqual(["Buy bread", "Buy milk"]);
     await runInDurableObject(stubOf(chat), async (_o, state) => {
       const n = (q: string) => state.storage.sql.exec(q).one().n;
@@ -267,7 +265,7 @@ describe("Telegram groups: things to do added from the page", () => {
     // Every thing taken off: the list is empty, not the page's first words again; and it
     // fills again from there.
     for (const t of ["Buy bread", "Buy milk", "Bring cups"])
-      expect((await todo(LINKER, t, false)).status).toBe(200);
+      expect((await todo(CARA, t, false)).status).toBe(200);
     expect((await list(ANU)).items).toEqual([]);
     expect((await todo(LINKER, "Buy bread")).status).toBe(200);
     expect((await todo(ANU, "Bring cups")).status).toBe(200);
@@ -305,11 +303,11 @@ describe("Telegram groups: things to do added from the page", () => {
     ).toEqual([
       ["Test Anu", "add", "Bring cups"],
       ["Test", "add", "Buy bread"],
-      ["Test", "remove", "Bring cups"],
-      ["Test", "remove", "Buy milk"],
-      ["Test", "remove", "Buy bread"],
+      ["Test Cara", "remove", "Bring cups"],
+      ["Test Cara", "remove", "Buy milk"],
+      ["Test Cara", "remove", "Buy bread"],
       ["Test Anu", "add", "Bring cups"],
-      ["Test", "remove", "Sweep the yard"],
+      ["Test Anu", "remove", "Sweep the yard"],
       ["Test Anu", "remove", "Bring cups"],
       ["Test Cara", "remove", "Carry tables"],
       ["Test Cara", "remove", "Hang lamps"],
