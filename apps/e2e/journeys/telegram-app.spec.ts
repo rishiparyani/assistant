@@ -1593,6 +1593,8 @@ test("things to do: a thing's words, who it is for, its day and its place change
     { text: "Test cups" },
   ];
   const sent: Record<string, unknown>[] = [];
+  const order: string[] = [];
+  const ticked = new Set<string>();
   let gate: Promise<void> | null = null;
   let open_ = () => {};
   const body = () => ({
@@ -1611,7 +1613,7 @@ test("things to do: a thing's words, who it is for, its day and its place change
           people,
           items: things.map((t) => ({
             text: t.text,
-            done: false,
+            done: ticked.has(t.text),
             by: null,
             at: null,
             reminders: [],
@@ -1624,6 +1626,15 @@ test("things to do: a thing's words, who it is for, its day and its place change
     },
   });
   await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  await page.route("**/api/telegram/app/mark", (route) => {
+    const b = route.request().postDataJSON() as { item: string; on: boolean };
+    order.push(`mark:${b.item}`);
+    // A thing the app does not have under those words is refused, as the real one does.
+    if (!things.some((t) => t.text === b.item)) return route.fulfill({ status: 404, json: {} });
+    if (b.on) ticked.add(b.item);
+    else ticked.delete(b.item);
+    return route.fulfill({ json: body() });
+  });
   await page.route("**/api/telegram/app/todo/set", async (route) => {
     const b = route.request().postDataJSON() as {
       text: string;
@@ -1632,6 +1643,7 @@ test("things to do: a thing's words, who it is for, its day and its place change
       due?: string | null;
       move?: number;
     };
+    order.push("set");
     sent.push({ text: b.text, to: b.to, for: b.for, due: b.due, move: b.move });
     const k = things.findIndex((t) => t.text === b.text);
     const t = things[k];
@@ -1731,9 +1743,167 @@ test("things to do: a thing's words, who it is for, its day and its place change
   await expect(rows).toContainText(["Test milk", "Test brown bread", "Test cups"]);
   await expect.poll(() => sent.length).toBe(5);
   expect(things.map((t) => t.text)).toEqual(["Test milk", "Test brown bread", "Test cups"]);
-  // The reminders of it are reached from here.
+  // New words, and a tick before they are kept: the tick waits its turn behind them, so the
+  // app knows the thing by its new words when the tick comes.
+  await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
+  await page.getByRole("button", { name: "Change: Test cups" }).click();
+  await what.fill("Test paper cups");
+  order.length = 0;
+  gate = new Promise<void>((r) => (open_ = r));
+  await save.click();
+  const cups = page.getByRole("button", { name: /^(?!Change).*Test paper cups/ });
+  await cups.click();
+  await expect(cups).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => order).toEqual(["set"]);
+  open_();
+  await expect.poll(() => order).toEqual(["set", "mark:Test paper cups"]);
+  await expect(cups).toHaveAttribute("aria-pressed", "true");
+  expect(ticked.has("Test paper cups")).toBe(true);
+  // The reminders of a thing are reached from its sheet.
+  await page.getByRole("button", { name: "Change: Test brown bread" }).click();
   await item.getByRole("button", { name: "Remind the chat" }).click();
   await expect(page.getByRole("dialog", { name: "Remind the chat" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("dated things: a line through time with the next one counted down, one added from the page with the chat asked, not twice, taken off by who added it", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  type Thing = {
+    title: string;
+    at: string;
+    minutes?: number;
+    place?: string;
+    id?: string;
+    mine?: boolean;
+    asked?: boolean;
+  };
+  let things: Thing[] = [
+    { title: "Test tidy-up", at: at(-30 * HOUR), minutes: 60 },
+    { title: "Test practice", at: at(26.5 * HOUR), minutes: 120, place: "Test Room" },
+    { title: "Test set-up", at: at(98 * HOUR), place: "Test Hall" },
+    { title: "Test weekend", at: at(100 * HOUR), place: "Test Hall" },
+  ];
+  let can = true;
+  let fail = false;
+  const sent: { id: string; add?: Record<string, unknown> }[] = [];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      blocks: [
+        {
+          type: "events",
+          key: "Coming up",
+          heading: "Coming up",
+          can_add: can,
+          ...(can ? { titles: ["Test practice", "Test travel"], asks: true } : {}),
+          items: [...things]
+            .sort((x, y) => Date.parse(x.at) - Date.parse(y.at))
+            .map(({ mine, asked, ...t }) => ({
+              ...t,
+              ...(t.id ? { added_by: "Test Ada", can_remove: !!mine && can } : {}),
+              ...(asked ? { answer: { text: "Coming", n: 0, answered: 0 } } : {}),
+            })),
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  await page.route("**/api/telegram/app/event", (route) => {
+    const b = route.request().postDataJSON() as { id: string; add?: Thing & { ask?: boolean } };
+    if (fail) return route.abort();
+    sent.push({ id: b.id, add: b.add });
+    if (b.add) {
+      const { ask, ...rest } = b.add;
+      if (!things.some((t) => t.id === b.id)) things.push({ ...rest, id: b.id, mine: true, asked: !!ask });
+    } else things = things.filter((t) => t.id !== b.id);
+    return route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+
+  // In order of time, each day named once; what is over is dimmed, the next one lit and counted down.
+  const rows = page.locator(".plan .line");
+  await expect(rows).toHaveCount(4);
+  await expect(page.locator(".plan .day")).toHaveCount(3);
+  await expect(page.locator(".plan .line.past")).toContainText("Test tidy-up");
+  await expect(page.locator(".plan .line.next")).toContainText("Test practice");
+  await expect(page.locator(".plan .line.next")).toContainText("In 1 day, 2 h");
+  await expect(page.locator(".plan .line.next")).toContainText("2 h · Test Room");
+  await expectNoSideways(page);
+
+  // Nothing written, and a moment that has passed: said, nothing sent.
+  const open = page.getByRole("button", { name: "Add to Coming up" });
+  const sheet = page.getByRole("dialog", { name: "Add to Coming up" });
+  expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await open.click();
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Write what it is.")).toBeVisible();
+  // A name offered brings the time, the length and the place of the last thing of that name.
+  const chip = sheet.getByRole("button", { name: "Test practice" });
+  expect((await chip.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await chip.click();
+  await expect(sheet.getByLabel("What it is")).toHaveValue("Test practice");
+  await expect(sheet.getByLabel("How long")).toHaveValue("120");
+  await expect(sheet.getByLabel("Where", { exact: true })).toHaveValue("Test Room");
+  await sheet.getByLabel("Day").fill("2030-01-09");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("That time has passed.")).toBeVisible();
+  expect(sent).toEqual([]);
+  await expectNoSideways(page);
+
+  // Added, with the chat asked (as it is unless they say not): on the line at once, in its place.
+  await sheet.getByLabel("Day").fill("2030-01-13");
+  await expect(sheet.getByLabel("Ask in the chat who is coming")).toBeChecked();
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(2)).toContainText("Test practice");
+  await expect(rows.nth(2)).toContainText("No answers");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.add).toMatchObject({ title: "Test practice", minutes: 120, place: "Test Room", ask: true });
+  expect(String(sent[0]!.add!.at)).toMatch(/^2030-01-13T\d{2}:\d{2}:00[+-]\d{2}:\d{2}$/);
+  // The same thing at the same moment again: said, not sent.
+  await open.click();
+  await chip.click();
+  await sheet.getByLabel("Day").fill("2030-01-13");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("That is already there.")).toBeVisible();
+  expect(sent).toHaveLength(1);
+
+  // One with a very long name and the chat not asked; the connection drops as it is sent:
+  // said, and sent once more with the same id when tried again.
+  const long = "Test a-very-long-word-with-no-spaces-at-all-that-must-still-wrap-in-its-row";
+  await sheet.getByLabel("What it is").fill(long);
+  await sheet.getByLabel("Ask in the chat who is coming").uncheck();
+  fail = true;
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("That didn't save. Check your connection.")).toBeVisible();
+  fail = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(rows).toHaveCount(6);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]!.add).not.toHaveProperty("ask");
+  await expectNoSideways(page);
+
+  // Taken off by who added it, asked once more; what the page was written with has no way off.
+  await expect(page.getByRole("button", { name: /^Take off: / })).toHaveCount(2);
+  await page.getByRole("button", { name: `Take off: ${long}` }).click();
+  await page.getByRole("button", { name: `Yes, take off: ${long}` }).click();
+  await expect(rows).toHaveCount(5);
+  expect(sent[2]).toEqual({ id: sent[1]!.id });
+
+  // Someone who only reads: the line, and no way to add or take off.
+  can = false;
+  await page.reload();
+  await expect(rows).toHaveCount(5);
+  await expect(page.getByRole("button", { name: /Add to Coming up|Take off/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

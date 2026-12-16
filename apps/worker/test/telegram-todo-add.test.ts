@@ -264,6 +264,15 @@ describe("Telegram groups: things to do added from the page", () => {
     expect((await todo(ANU, "Bring cups")).status).toBe(200);
     expect((await list(ANU)).items[2]).toMatchObject({ text: "Bring cups", done: false });
 
+    // Every thing taken off: the list is empty, not the page's first words again; and it
+    // fills again from there.
+    for (const t of ["Buy bread", "Buy milk", "Bring cups"])
+      expect((await todo(LINKER, t, false)).status).toBe(200);
+    expect((await list(ANU)).items).toEqual([]);
+    expect((await todo(LINKER, "Buy bread")).status).toBe(200);
+    expect((await todo(ANU, "Bring cups")).status).toBe(200);
+    expect((await list(ANU)).items.map((i) => i.text)).toEqual(["Buy bread", "Bring cups"]);
+
     // The list no longer takes them: what was added stays and can still be taken off; nothing new goes on.
     await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
       method: "PUT",
@@ -294,6 +303,11 @@ describe("Telegram groups: things to do added from the page", () => {
         .filter((a) => a.kind === "todo" && (a.what.change === "add" || a.what.change === "remove"))
         .map((a) => [a.by, a.what.change, a.what.item]),
     ).toEqual([
+      ["Test Anu", "add", "Bring cups"],
+      ["Test", "add", "Buy bread"],
+      ["Test", "remove", "Bring cups"],
+      ["Test", "remove", "Buy milk"],
+      ["Test", "remove", "Buy bread"],
       ["Test Anu", "add", "Bring cups"],
       ["Test", "remove", "Sweep the yard"],
       ["Test Anu", "remove", "Bring cups"],

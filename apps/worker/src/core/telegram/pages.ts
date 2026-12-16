@@ -20,7 +20,18 @@ export interface EventItem {
   minutes?: number;
   place?: string;
   poll?: string;
+  /**
+   * Only on a thing someone added from the page (never taken from the page's writer): its own
+   * id, who added it (Telegram's id) and their name.
+   */
+  id?: string;
+  who?: string;
+  by?: string;
 }
+/** How many dated things a block holds with those added from the page. */
+export const EVENTS_MAX = 80;
+/** The name a block of dated things is known by from the page: its `id`, or its heading. */
+export const eventsKey = (b: { id?: string; heading: string }): string => b.id ?? b.heading;
 
 export type PageBlock =
   /** A heading and plain lines. */
@@ -69,7 +80,20 @@ export type PageBlock =
    */
   | OwnBlock
   /** Things with a moment of their own, in order of time; the next one is counted down to. */
-  | ({ type: "events"; heading: string; items: EventItem[] } & Tab)
+  | ({
+      type: "events";
+      id?: string;
+      heading: string;
+      items: EventItem[];
+      /** People in the group (not its guests) add a dated thing from the page. */
+      add?: boolean;
+      /** Names offered for a thing added from the page. */
+      titles?: string[];
+      /** The answers to tap under the post that asks about a thing added from the page. */
+      ask?: string[];
+      /** Only ever on its way in: what people added from the page goes too. Never stored. */
+      items_replace?: boolean;
+    } & Tab)
   /** A numbered list in a set order, which people with the right may change from the page. */
   | ListBlock;
 
@@ -646,8 +670,22 @@ export type BlockView =
   | ({
       type: "events";
       heading: string;
-      /** In order of time. `answer` is the poll's first option and how many picked it. */
-      items: (Omit<EventItem, "poll"> & { answer?: { text: string; n: number; answered: number } })[];
+      key: string;
+      /** The person looking may add a dated thing from the page; the names offered for one. */
+      can_add: boolean;
+      titles?: string[];
+      /** A thing added from the page can also be asked about in the chat. */
+      asks?: boolean;
+      /**
+       * In order of time. `answer` is the poll's first option and how many picked it.
+       * `id` and `added_by` only on a thing added from the page; `can_remove`: the person
+       * looking may take it off (whoever added it, or the linker).
+       */
+      items: (Omit<EventItem, "poll" | "who" | "by"> & {
+        answer?: { text: string; n: number; answered: number };
+        added_by?: string;
+        can_remove?: boolean;
+      })[];
     } & Tab);
 
 /** The blocks as someone sees them: each markable one with what people have marked. */
@@ -691,15 +729,29 @@ export function blocksView(
     if (b.type === "events")
       return {
         type: "events",
+        key: eventsKey(b),
         heading: b.heading,
         ...tab(b),
+        can_add: b.add === true && rights.canEdit,
+        ...(b.add === true && rights.canEdit && b.titles?.length ? { titles: b.titles } : {}),
+        ...(b.add === true && rights.canEdit && b.ask?.length ? { asks: true } : {}),
         items: b.items
-          .map(({ poll, ...rest }) => {
+          .map(({ poll, who, by, ...rest }) => {
             const p = poll ? live.poll(poll) : null;
             const first = p?.options[0];
-            return first
-              ? { ...rest, answer: { text: first.text, n: first.people.length, answered: p.answered } }
-              : rest;
+            return {
+              ...rest,
+              ...(first
+                ? { answer: { text: first.text, n: first.people.length, answered: p!.answered } }
+                : {}),
+              ...(who
+                ? {
+                    added_by: by ?? "",
+                    can_remove:
+                      viewer !== null && rights.canEdit && (who === viewer || rights.owner === true),
+                  }
+                : {}),
+            };
           })
           .sort((x, y) => Date.parse(x.at) - Date.parse(y.at)),
       };

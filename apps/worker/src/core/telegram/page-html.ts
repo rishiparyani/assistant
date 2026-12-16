@@ -84,6 +84,22 @@ button.fact.set .ic { margin-top: 0; }
 .sethead h2 { margin: 0; font-size: 20px; }
 .sethead button { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); color: var(--fg); font-size: 14px; font-weight: 600; }
 .todoadd { margin-top: 12px; }
+.plan .rail { position: relative; padding-left: 22px; }
+.plan .rail::before { content: ""; position: absolute; left: 5px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--line); }
+.plan .day { margin: 14px 0 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.plan .day:first-child { margin-top: 0; }
+.plan .line, .plan .line:first-of-type, .plan .line:last-child { border-top: 0; padding: 8px 0; align-items: flex-start; }
+.plan .line.past { opacity: 1; }
+.plan .line.past .tx { opacity: 0.5; }
+.plan .dot { position: absolute; left: -22px; top: 13px; width: 12px; height: 12px; border-radius: 6px; background: var(--card); border: 2px solid var(--muted); box-sizing: border-box; }
+.plan .line.past .dot { background: var(--line); border-color: var(--line); }
+.plan .line.next .dot, .plan .line.now .dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 4px var(--tint); }
+.plan .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.plan .marks .tally { max-width: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 -4px; }
+.chipb { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); color: var(--fg); font-size: 15px; font-weight: 600; }
+.askrow { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 12px 2px 0; font-weight: 500; }
+.askrow input { width: 22px; height: 22px; flex: 0 0 auto; accent-color: var(--accent); }
 li.todo.late .by { color: var(--bad); }
 .sheet .fl { display: block; margin: 16px 2px -8px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .go.alt { background: var(--soft); color: var(--fg); }
@@ -966,30 +982,148 @@ const SCRIPT = String.raw`
     }
     return b.polls.map(poll);
   }
+  // Dated things as a line through time: each day named once, a mark for each thing, the next
+  // one lit with how long is left. Where the block takes them, people add one from the page.
   function events(b) {
     var box = card(b.heading);
-    var now = Date.now(), flagged = false;
+    box.className += " plan";
+    var now = Date.now(), flagged = false, day = "";
+    var rail = el("div", null, "rail");
     b.items.forEach(function (i) {
       var at = new Date(i.at);
       if (isNaN(at)) return;
+      var key = at.toDateString();
+      if (key !== day) {
+        day = key;
+        rail.appendChild(el("div", at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }), "day"));
+      }
       var r = el("div", null, "line");
       var past = at.getTime() + (i.minutes || 0) * 60000 < now;
+      var next = !past && !flagged && at.getTime() > now;
       if (past) r.className += " past";
-      var d = el("div", null, "date");
-      d.appendChild(el("span", at.toLocaleDateString([], { month: "short" })));
-      d.appendChild(el("b", String(at.getDate())));
-      r.appendChild(d);
+      else if (next) { flagged = true; r.className += " next"; }
+      else if (at.getTime() <= now) r.className += " now";
+      r.appendChild(el("i", null, "dot"));
       var t = el("div", null, "tx");
-      var title = el("b", i.title);
-      t.appendChild(title);
-      var bits = [at.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }), lasts(i.minutes), i.place].filter(Boolean);
+      t.appendChild(el("b", i.title));
+      var bits = [at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), lasts(i.minutes), i.place].filter(Boolean);
       t.appendChild(el("small", bits.join(" · ")));
+      var marks = el("div", null, "marks");
+      var left = next ? until(at) : null;
+      if (left) marks.appendChild(el("span", left.text, "pill calm"));
+      else if (!past && !next && at.getTime() <= now) marks.appendChild(el("span", "Under way", "pill calm"));
+      if (i.answer) marks.appendChild(el("span", i.answer.answered ? i.answer.text + ": " + i.answer.n : "No answers", "tally" + (i.answer.answered ? "" : " none")));
+      if (pend["#event\n" + i.id]) marks.appendChild(el("span", pend["#event\n" + i.id] === "saved" ? "Saved" : "Saving…", "state"));
+      if (marks.childNodes.length) t.appendChild(marks);
       r.appendChild(t);
-      if (!past && !flagged && at.getTime() > now) { flagged = true; r.appendChild(el("span", "Next", "pill calm")); }
-      else if (i.answer) r.appendChild(el("span", i.answer.answered ? i.answer.text + ": " + i.answer.n : "No answers", "tally" + (i.answer.answered ? "" : " none")));
-      box.appendChild(r);
+      if (i.can_remove && i.id) r.appendChild(offBtn(i.title, function () {
+        b.items = b.items.filter(function (x) { return x !== i; });
+        pend["#event\n" + i.id] = "saving";
+        change("/event", { block: b.key, id: i.id });
+      }));
+      rail.appendChild(r);
     });
+    box.appendChild(rail);
+    if (b.can_add) {
+      var add = btn("Add", "go todoadd", function () { haptic("tap"); eventAdd(b); });
+      add.insertBefore(icon("plus"), add.firstChild);
+      add.setAttribute("aria-label", "Add to " + b.heading);
+      box.appendChild(add);
+    }
     return box;
+  }
+  // A name for a thing that only this phone could have given, so one sent again is the same thing.
+  function newId() {
+    var a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ", out = "", r = new Uint8Array(20);
+    crypto.getRandomValues(r);
+    for (var k = 0; k < 20; k++) out += a[r[k] % 32];
+    return out;
+  }
+  // A dated thing added to a block of them: what, the day, when it starts, how long, where,
+  // and (where the block can) whether the chat is asked about it.
+  function eventAdd(b) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Add to " + b.heading);
+    box.appendChild(el("h3", "Add to " + b.heading));
+    var what = el("input", null, "clock");
+    what.type = "text"; what.maxLength = 80;
+    what.placeholder = "What it is";
+    what.setAttribute("aria-label", "What it is");
+    var day = el("input", null, "clock"), time = el("input", null, "clock"), span = el("select", null, "clock"), where = el("input", null, "clock");
+    var next = new Date(Date.now() + 86400000);
+    day.type = "date"; day.value = next.getFullYear() + "-" + two(next.getMonth() + 1) + "-" + two(next.getDate());
+    day.setAttribute("aria-label", "Day");
+    time.type = "time"; time.value = "18:00";
+    time.setAttribute("aria-label", "Starts");
+    [["", "No set length"], ["30", "30 min"], ["60", "1 hour"], ["90", "1 h 30 min"], ["120", "2 hours"], ["180", "3 hours"], ["240", "4 hours"]].forEach(function (o) { var x = el("option", o[1]); x.value = o[0]; span.appendChild(x); });
+    span.setAttribute("aria-label", "How long");
+    where.type = "text"; where.maxLength = 120;
+    where.placeholder = "Where (if it matters)";
+    where.setAttribute("aria-label", "Where");
+    // A name offered: tapped, it brings the time, length and place of the last thing of that name.
+    function like(name) {
+      what.value = name;
+      var last = b.items.filter(function (i) { return i.title.toLowerCase() === name.toLowerCase(); }).pop();
+      if (!last) return;
+      var at = new Date(last.at);
+      if (!isNaN(at)) time.value = two(at.getHours()) + ":" + two(at.getMinutes());
+      span.value = [].some.call(span.options, function (o) { return o.value === String(last.minutes || ""); }) ? String(last.minutes || "") : "";
+      where.value = last.place || "";
+    }
+    if ((b.titles || []).length) {
+      var chips = el("div", null, "chips");
+      b.titles.forEach(function (name) { chips.appendChild(btn(name, "chipb", function () { haptic("tap"); like(name); })); });
+      box.appendChild(chips);
+    }
+    box.appendChild(what);
+    var pair = el("div", null, "pair");
+    pair.appendChild(day); pair.appendChild(time);
+    box.appendChild(pair);
+    box.appendChild(span);
+    box.appendChild(where);
+    var asks = null;
+    if (b.asks) {
+      var lab = el("label", null, "askrow");
+      asks = el("input");
+      asks.type = "checkbox"; asks.checked = true;
+      lab.appendChild(asks);
+      lab.appendChild(el("span", "Ask in the chat who is coming"));
+      box.appendChild(lab);
+    }
+    function go() {
+      var title = what.value.trim().replace(/\s+/g, " ");
+      if (!title) return oops("Write what it is.");
+      var d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.value), t = /^(\d{2}):(\d{2})/.exec(time.value);
+      if (!d) return oops("Give a day.");
+      if (!t) return oops("Give a time.");
+      // On this phone's clock, written with how far it is from the world's.
+      var when = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]), Number(t[2]));
+      if (!(when.getTime() > Date.now())) return oops("That time has passed.");
+      var off = -when.getTimezoneOffset(), a = Math.abs(off);
+      var at = d[0] + "T" + t[1] + ":" + t[2] + ":00" + (off < 0 ? "-" : "+") + two(Math.floor(a / 60)) + ":" + two(a % 60);
+      if (b.items.some(function (i) { return i.title === title && Date.parse(i.at) === when.getTime(); })) return oops("That is already there.");
+      var id = newId(), place = where.value.trim().replace(/\s+/g, " ");
+      var item = { title: title, at: at, id: id, added_by: me() || "You", can_remove: true };
+      var add = { title: title, at: at };
+      if (span.value) { item.minutes = add.minutes = Number(span.value); }
+      if (place) { item.place = add.place = place; }
+      if (asks && asks.checked) add.ask = true;
+      b.items.push(item);
+      b.items.sort(function (x, y) { return Date.parse(x.at) - Date.parse(y.at); });
+      pages(false);
+      haptic("tap");
+      pend["#event\n" + id] = "saving";
+      change("/event", { block: b.key, id: id, add: add });
+    }
+    what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    box.appendChild(btn("Add", "go", go));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   var lists = PageList({
     el: el,
@@ -1952,17 +2086,19 @@ const SCRIPT = String.raw`
   // behind it are owed together, in that order.
   // (So do changes to a list of things to do: a thing moved twice must be moved in that order.)
   var line = [], sending = false;
-  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set"; }
+  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event"; }
   function change(path, body) {
     // A change belongs to the page it was made on, wherever the person is by the time it is sent again.
     if (cur) body.page = cur;
-    var job = { path: path, body: body, mine: ++turn, tries: 0 };
+    // (A tick or a reminder made while such changes are on their way waits its turn behind
+    // them: it may be of a thing whose new words are not kept yet.)
+    var job = { path: path, body: body, mine: ++turn, tries: 0, q: queued(path) || (path === "/mark" && sending) };
     late = null;
     if (waiting) mixed = true;
     waiting++;
     if (path === "/edit") listState = "saving";
     if (shown) draw(shown);
-    if (queued(path)) {
+    if (job.q) {
       if (sending) return void line.push(job);
       sending = true;
     }
@@ -1985,7 +2121,7 @@ const SCRIPT = String.raw`
     if (lost) {
       failed = lost;
       owed.push(job);
-      if (queued(job.path)) {
+      if (job.q) {
         waiting -= line.length;
         owed = owed.concat(line);
         line = [];
@@ -1995,7 +2131,7 @@ const SCRIPT = String.raw`
       if (r.status === 404) failed = "gone";
       else if (r.status === 429) failed = "That's enough changes for one day.";
       else if (!(r.status === 200 && r.body && r.body.page)) failed = "That didn't save. Try again.";
-      if (queued(job.path)) {
+      if (job.q) {
         var next = line.shift();
         if (next) send(next); else sending = false;
       }

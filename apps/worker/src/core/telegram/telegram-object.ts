@@ -109,6 +109,8 @@ import {
   TODO_SLOT,
   OWN_SLOT,
   ADD_SLOT,
+  EVENTS_MAX,
+  eventsKey,
   ADDED_ITEM_MAX,
   ADDED_MAX,
   type AddedRow,
@@ -863,6 +865,7 @@ export type ActivityKind =
   | "remind"
   | "own"
   | "backdrop"
+  | "event"
   | "todo";
 /** The most a picture behind the top of a page may weigh (the phone makes it small first). */
 export const BACKDROP_MAX = 600_000;
@@ -3340,6 +3343,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (was.reminders) input.body.reminders = was.reminders;
         else if (was.remind === false) input.body.remind = false;
       }
+      // Dated things people added from the page stay when it is written afresh (as they stand,
+      // with the post that asks about each), unless the new words are sent to take their place.
+      for (const b of input.body.blocks ?? []) {
+        if (b.type !== "events") continue;
+        const swap = b.items_replace === true;
+        delete b.items_replace;
+        const old = (was.blocks ?? []).find((o) => o.type === "events" && eventsKey(o) === eventsKey(b));
+        if (swap || old?.type !== "events") continue;
+        for (const o of old.items) {
+          if (!o.who) continue;
+          const at = b.items.findIndex((i) => i.title === o.title && i.at === o.at);
+          if (at >= 0) b.items[at] = o;
+          else b.items.push(o);
+        }
+      }
       // A list kept for the page keeps its things whatever the new words say of them, unless
       // they are sent to take their place (`items_replace`); one that no longer takes things
       // from the page is the page's words' again.
@@ -4473,20 +4491,52 @@ export class TelegramGroupObject extends DurableObject<Env> {
     );
   }
 
-  /** The people a thing to do may be given to: whoever wrote or voted in the group, guests left out. */
+  /**
+   * The people a thing to do may be given to: whoever lately wrote in the group, voted in one
+   * of its latest polls or tapped an answer under one of its latest posts; guests left out.
+   * Only the newest of each is read, however long the group's history is.
+   */
   private people(): { id: string; name: string }[] {
-    return this.sql
-      .exec<{ id: string; name: string }>(
-        `select id, name from (
-           select from_id as id, from_name as name, max(tg_id) as last from messages
-             where from_id is not null and by_user_id is null group by from_id
-           union all
-           select from_id, from_name, 0 from poll_votes
-         ) where id not in (select who from guests) group by id order by max(last) desc limit 60`,
-      )
-      .toArray()
-      .map((r) => ({ id: r.id, name: r.name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const guests = new Set(
+      this.sql
+        .exec<{ who: string }>(`select who from guests`)
+        .toArray()
+        .map((r) => r.who),
+    );
+    const known = new Map<string, string>();
+    const take = (rows: { id: string | null; name: string | null }[]) => {
+      for (const r of rows)
+        if (r.id && r.name && !guests.has(r.id) && !known.has(r.id) && known.size < 60)
+          known.set(r.id, r.name);
+    };
+    take(
+      this.sql
+        .exec<{ id: string | null; name: string | null }>(
+          `select from_id as id, from_name as name from
+             (select from_id, from_name, by_user_id from messages order by tg_id desc limit 400)
+           where from_id is not null and by_user_id is null`,
+        )
+        .toArray(),
+    );
+    take(
+      this.sql
+        .exec<{ id: string; name: string }>(
+          `select v.from_id as id, v.from_name as name from poll_votes v
+           where v.poll_id in (select poll_id from polls order by tg_id desc limit 12)`,
+        )
+        .toArray(),
+    );
+    take(
+      this.sql
+        .exec<{ id: string; name: string }>(
+          `select a.from_id as id, a.from_name as name from answers a
+           where a.tg_id in (
+             select tg_id from (select tg_id, buttons from messages order by tg_id desc limit 400)
+             where buttons is not null)`,
+        )
+        .toArray(),
+    );
+    return [...known].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /**
@@ -4527,7 +4577,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       kept.add(name);
     }
     const rows = this.addedRows(pageId);
-    if (!rows.length) return body;
+    // (A kept list with nothing left on it is empty, not the page's words again.)
+    if (!rows.length && !kept.size) return body;
     return {
       ...body,
       blocks: (body.blocks ?? []).map((b) => {
@@ -4820,6 +4871,140 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
     if (went === "closed") return null;
     if (went === "done") this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * Someone in the group adds a dated thing to a block of them on a page, where the block takes
+   * them (`add`), or takes off one that was added from the page: their own, or anyone's for the
+   * group's linker (decision "Dated things added from the page"). Never a guest; the same check
+   * as reading the page. A thing carries the id its phone gave it, so one sent again is the
+   * same thing. With `ask`, where the block has answers for it, the thing is also posted in the
+   * page's topic with those answers to tap, and that post is the thing's. Null is every "no".
+   */
+  async eventPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: {
+      block: string;
+      id: string;
+      add?: { title: string; at: string; minutes?: number; place?: string; ask?: boolean };
+    },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.eventPage(pageId, viewer, ask);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.mayEdit(viewer.tgId) || !/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    const add = ask.add;
+    const title = add?.title.trim().replace(/\s+/g, " ") ?? "";
+    const place = add?.place?.trim().replace(/\s+/g, " ") ?? "";
+    if (add) {
+      if (!title || title.length > 80 || place.length > 120) return null;
+      if (!dayOf(add.at) || Number.isNaN(Date.parse(add.at))) return null;
+      if (
+        add.minutes !== undefined &&
+        !(Number.isInteger(add.minutes) && add.minutes >= 1 && add.minutes <= 6000)
+      )
+        return null;
+    }
+    let post: { text: string; answers: string[]; topic: number | null } | null = null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const block = (body.blocks ?? []).find((b) => b.type === "events" && eventsKey(b) === ask.block);
+      if (!block || block.type !== "events") return "closed";
+      const had = block.items.find((i) => i.id === ask.id);
+      const by = { id: viewer.tgId, name: viewer.name };
+      if (add) {
+        // Sent again, or the same thing at the same moment already there: nothing more.
+        if (had || block.items.some((i) => i.title === title && i.at === add.at)) return "same";
+        if (block.add !== true || block.items.length >= EVENTS_MAX) return "closed";
+        block.items.push({
+          title,
+          at: add.at,
+          ...(add.minutes ? { minutes: add.minutes } : {}),
+          ...(place ? { place } : {}),
+          id: ask.id,
+          who: viewer.tgId,
+          by: viewer.name.slice(0, 200),
+        });
+        const words = `${title}, ${momentWords(add.at)}${place ? `, ${place}` : ""}`;
+        // Asked about in the chat, the post itself tells of it; otherwise a line does.
+        if (add.ask && block.ask?.length)
+          post = { text: words.slice(0, 1000), answers: block.ask, topic: page.topic };
+        else this.tell(pageId, body, by, `${viewer.name} added ${words} to ${block.heading}`);
+      } else {
+        if (!had) return "same";
+        if (!had.who || (had.who !== viewer.tgId && !this.listRights(pageId, viewer.tgId).owner))
+          return "closed";
+        block.items = block.items.filter((i) => i !== had);
+        this.tell(
+          pageId,
+          body,
+          by,
+          `${viewer.name} took ${had.title}, ${momentWords(had.at)} off ${block.heading}`,
+        );
+      }
+      this.sql.exec(`update pages set body = ? where id = ?`, JSON.stringify(body), pageId);
+      this.note(by, "event", { pageId }, { block: ask.block, change: add ? "add" : "remove" });
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_event", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+    if (went === "closed") return null;
+    if (went === "done") {
+      // The reminders follow the dated things as they now stand.
+      this.remindSet(pageId);
+      this.tellSoon();
+    }
+    const asked = post as { text: string; answers: string[]; topic: number | null } | null;
+    const chatId = getMeta(this.sql, "chat_id");
+    if (asked && chatId) {
+      // Not reaching Telegram leaves the thing on the page, only without its post.
+      try {
+        const buttons: ButtonInput[] = asked.answers.map((text) => ({ text }));
+        const sent = await sendMessage(
+          this.env,
+          chatId,
+          asked.text,
+          null,
+          asked.topic,
+          keyboardOf(buttons, new Map()),
+        );
+        if (getMeta(this.sql, "chat_id") === chatId) {
+          const id = ulid();
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec(
+              `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
+               values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
+              id,
+              sent.messageId,
+              sent.at,
+              asked.text,
+              this.owners()[0] ?? null,
+              asked.topic,
+              JSON.stringify(buttons),
+            );
+            // The thing may have been taken off, or the page written afresh, meanwhile.
+            const page = this.pageRow(pageId);
+            if (!page) return;
+            const body = JSON.parse(page.body) as PageBody;
+            for (const b of body.blocks ?? [])
+              if (b.type === "events")
+                for (const i of b.items)
+                  if (i.id === ask.id && !i.poll) {
+                    i.poll = id;
+                    this.sql.exec(`update pages set body = ? where id = ?`, JSON.stringify(body), pageId);
+                  }
+          });
+        }
+      } catch {
+        // Left without its post.
+      }
+    }
     return this.pageSeen(pageId, viewer.tgId);
   }
 

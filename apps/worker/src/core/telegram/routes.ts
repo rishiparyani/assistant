@@ -700,6 +700,62 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone adds a dated thing to a block of them on the page (`add`), or takes off one that
+  // was added there. The same proof and check as reading the page; `id` is the thing's own,
+  // given by the phone, so one sent again is the same thing.
+  .post(`${TELEGRAM_APP_PATH}/event`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+    const { block, id } = body ?? {};
+    const a = body?.add as Record<string, unknown> | null | undefined;
+    if (
+      !who ||
+      !where ||
+      !short(block, 200) ||
+      !short(id, 40) ||
+      (a != null &&
+        (typeof a !== "object" ||
+          !short(a.title, 300) ||
+          !short(a.at, 40) ||
+          (a.minutes !== undefined && typeof a.minutes !== "number") ||
+          (a.place !== undefined && !short(a.place, 300)) ||
+          (a.ask !== undefined && typeof a.ask !== "boolean")))
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).eventPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        {
+          block,
+          id,
+          ...(a != null
+            ? {
+                add: {
+                  title: a.title as string,
+                  at: a.at as string,
+                  ...(a.minutes !== undefined ? { minutes: a.minutes as number } : {}),
+                  ...(a.place !== undefined ? { place: a.place as string } : {}),
+                  ...(a.ask !== undefined ? { ask: a.ask as boolean } : {}),
+                },
+              }
+            : {}),
+        },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // The group's linker chooses a picture from their phone to go behind the top of the page, or
   // (with no `data`) takes it away. The same proof and check as reading the page; the group's
   // object decides whether they are the linker. The answer is the page as it now stands.
