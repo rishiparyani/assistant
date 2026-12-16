@@ -64,7 +64,14 @@ export interface FormSpec {
      * blocks as written ahead, with {Label} for a step's answer and {when} for the moment the
      * date and time steps name. `pin` pins its post.
      */
-    page?: { title: string | null; blocks: PageBlock[]; pin: boolean; notify?: boolean };
+    page?: {
+      title: string | null;
+      blocks: PageBlock[];
+      pin: boolean;
+      notify?: boolean;
+      remind?: boolean;
+      remind_skip?: string[];
+    };
   };
 }
 

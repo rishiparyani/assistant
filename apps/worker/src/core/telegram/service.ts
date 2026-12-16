@@ -440,6 +440,8 @@ function pageBody(i: {
   sections: PageBody["sections"];
   blocks?: PageBody["blocks"];
   notify?: boolean;
+  remind?: boolean;
+  remind_skip?: string[];
 }): PageBody {
   const blocks = i.blocks ?? [];
   if (!i.sections.length && !blocks.length)
@@ -450,6 +452,8 @@ function pageBody(i: {
     sections: i.sections,
     ...(blocks.length ? { blocks } : {}),
     ...(i.notify ? { notify: true } : {}),
+    ...(i.remind ? { remind: true } : {}),
+    ...(i.remind && i.remind_skip?.length ? { remind_skip: i.remind_skip } : {}),
   };
 }
 

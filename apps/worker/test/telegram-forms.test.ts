@@ -1185,6 +1185,8 @@ describe("Guided forms in a Telegram group", () => {
       title: "t",
       pin: true,
       notify: false,
+      remind: false,
+      remind_skip: [],
       blocks: [{ type: "header", place: "Test Hall" }],
     });
     expect(

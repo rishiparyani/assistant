@@ -226,7 +226,27 @@ export interface PageBody {
   blocks?: PageBlock[];
   /** The bot says in the page's topic what people change on it (decision "The group is told"). */
   notify?: boolean;
+  /**
+   * The evening before the header's moment, the bot says so in the page's topic, naming the
+   * people who have not answered what was last asked there (decision "The evening before").
+   */
+  remind?: boolean;
+  /** Labels at which nothing is said the evening before (for example one that calls it off). */
+  remind_skip?: string[];
 }
+
+/** When the evening before a moment is: six o'clock the day before, on the moment's own clock. Null for another shape. */
+export function eveningBefore(at: string): string | null {
+  const m = MOMENT.exec(at);
+  if (!m) return null;
+  const day = new Date(`${m[1]}T00:00:00Z`);
+  if (Number.isNaN(day.getTime())) return null;
+  day.setUTCDate(day.getUTCDate() - 1);
+  return `${day.toISOString().slice(0, 10)}T18:00:00${m[3]}`;
+}
+
+/** The day a moment is written with ("2030-01-31"), or null. */
+export const dayOf = (at: string): string | null => MOMENT.exec(at)?.[1] ?? null;
 
 /** The name a change of the header's label is kept under, where marks are kept by block. */
 export const LABEL_SLOT = "#label";
@@ -352,6 +372,8 @@ export interface PollSeen {
 export interface PageLive {
   polls: PollSeen[];
   poll: (messageId: string) => PollSeen | null;
+  /** Who has not answered the newest thing asked in the page's topic: for the bot to name, never shown. */
+  unanswered?: () => { question: string; people: { id: string; name: string }[] } | null;
   /** What was added to the media block kept under that name, newest first. */
   media?: (block: string) => MediaRow[];
 }
