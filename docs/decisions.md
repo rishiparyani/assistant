@@ -1923,3 +1923,11 @@ The owner (through another session), of a page's parts where each person has the
 - The bot's `set_own` takes `for`, a name, for someone else's lines.
 - Everyone's parts together are one PDF (the view's sheet, as in "A view's lines as a sheet", when the block has `pdf: true`): the button on the block now says so ("Everyone's in one PDF").
 - Taking a part off from the page asks once more first.
+
+## 2026-12-16: A place opens the map
+
+The owner (through another session): "I want to add the location of the rehearsal and the venue in the app so that we can just tap it and Google Maps opens."
+
+- Every place on a Telegram page is a button: the top's place and the place of each dated thing, also of things people add from the page. A tap opens Google Maps searching for the place's words (a link the page builds; the app looks nothing up and calls no service).
+- `place_url` (https) on the header and on a dated thing is a link of the place's own (the exact spot), set by whoever writes the page; when given, the tap goes there instead of the search.
+- The link opens outside the Mini App (`openLink`), so nothing of the page or the person goes with it but the place's words.

@@ -122,6 +122,11 @@ li.todo.late .by { color: var(--bad); }
 .own .ownp li::before { content: ""; position: absolute; left: 0; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .own .go { margin-top: 12px; }
 .ownsheet input.clock { font: 500 17px var(--body); min-height: 50px; }
+.plan button.where { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: 0 0 0 -10px; padding: 4px 10px; border-radius: 14px; color: var(--accent); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.plan button.where .ic { flex: 0 0 16px; width: 16px; height: 16px; }
+button.fact.where { flex-wrap: nowrap; }
+button.fact.where .ic { flex: 0 0 18px; }
+button.fact.where span { flex: 1 1 auto; min-width: 0; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.45); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .ownsheet .sure { display: flex; gap: 10px; }
 .ownsheet .sure .cta { flex: 1 1 0; }
 .ownsheet .sure .yes { background: var(--badsoft); color: var(--bad); }
@@ -491,6 +496,15 @@ const SCRIPT = String.raw`
     off.appendChild(icon("x"));
     wrap.appendChild(off);
     return wrap;
+  }
+  // A place, to tap: the map opens at the link given for it, or else searching for its words.
+  function placeBtn(place, url, cls) {
+    var to = typeof url === "string" && /^https:\/\//.test(url) ? url : "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(place);
+    var b = btn(null, cls, function () { haptic("tap"); open(to); });
+    b.setAttribute("aria-label", "Open in maps: " + place);
+    b.appendChild(icon("pin"));
+    b.appendChild(el("span", place));
+    return b;
   }
   function card(heading, right) {
     var c = el("section", null, "card");
@@ -1061,8 +1075,9 @@ const SCRIPT = String.raw`
       r.appendChild(el("i", null, "dot"));
       var t = el("div", null, "tx");
       t.appendChild(el("b", i.title));
-      var bits = [at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), lasts(i.minutes), i.place].filter(Boolean);
+      var bits = [at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), lasts(i.minutes)].filter(Boolean);
       t.appendChild(el("small", bits.join(" · ")));
+      if (i.place) t.appendChild(placeBtn(i.place, i.place_url, "where"));
       var marks = el("div", null, "marks");
       var left = next ? until(at) : null;
       if (left) marks.appendChild(el("span", left.text, "pill calm"));
@@ -1573,7 +1588,7 @@ const SCRIPT = String.raw`
         if (head.can_time) { f1.appendChild(icon("chev")); f1.setAttribute("aria-label", "Set the time: " + dayTime(at)); }
         facts.appendChild(f1);
       }
-      if (head.place) { var f2 = el("div", null, "fact where"); f2.appendChild(icon("pin")); f2.appendChild(el("span", head.place)); facts.appendChild(f2); }
+      if (head.place) facts.appendChild(placeBtn(head.place, head.place_url, "fact where set"));
       box.appendChild(facts);
     }
     if (at) box.appendChild(countdown(at, false));

@@ -1858,6 +1858,7 @@ test("dated things: a line through time with the next one counted down, one adde
   await page.clock.install({ time: NOW });
   await telegram(page);
   type Thing = {
+    place_url?: string;
     title: string;
     at: string;
     minutes?: number;
@@ -1869,7 +1870,7 @@ test("dated things: a line through time with the next one counted down, one adde
   let things: Thing[] = [
     { title: "Test tidy-up", at: at(-30 * HOUR), minutes: 60 },
     { title: "Test practice", at: at(26.5 * HOUR), minutes: 120, place: "Test Room" },
-    { title: "Test set-up", at: at(98 * HOUR), place: "Test Hall" },
+    { title: "Test set-up", at: at(98 * HOUR), place: "Test Hall", place_url: "https://maps.test/spot" },
     { title: "Test weekend", at: at(100 * HOUR), place: "Test Hall" },
   ];
   let can = true;
@@ -1882,6 +1883,7 @@ test("dated things: a line through time with the next one counted down, one adde
       group: "Test group",
       updated_at: at(sent.length),
       blocks: [
+        { type: "header", at: at(100 * HOUR), place: "Test Hall & Yard, Test Town" },
         {
           type: "events",
           key: "Coming up",
@@ -1919,8 +1921,22 @@ test("dated things: a line through time with the next one counted down, one adde
   await expect(page.locator(".plan .line.past")).toContainText("Test tidy-up");
   await expect(page.locator(".plan .line.next")).toContainText("Test practice");
   await expect(page.locator(".plan .line.next")).toContainText("In 1 day, 2 h");
-  await expect(page.locator(".plan .line.next")).toContainText("2 h · Test Room");
+  await expect(page.locator(".plan .line.next")).toContainText("2 h");
+  await expect(page.locator(".plan .line.next")).toContainText("Test Room");
   await expectNoSideways(page);
+
+  // A place is tapped to open the map: searching for its words, or at the link given for it.
+  const links = () => page.evaluate(() => (window as unknown as { __tg: { links: string[] } }).__tg.links);
+  const room = page.getByRole("button", { name: "Open in maps: Test Room" });
+  expect((await room.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await room.click();
+  await page.getByRole("button", { name: "Open in maps: Test Hall", exact: true }).first().click();
+  await page.getByRole("button", { name: "Open in maps: Test Hall & Yard, Test Town" }).click();
+  expect(await links()).toEqual([
+    "https://www.google.com/maps/search/?api=1&query=Test%20Room",
+    "https://maps.test/spot",
+    "https://www.google.com/maps/search/?api=1&query=Test%20Hall%20%26%20Yard%2C%20Test%20Town",
+  ]);
 
   // Nothing written, and a moment that has passed: said, nothing sent.
   const open = page.getByRole("button", { name: "Add to Coming up" });

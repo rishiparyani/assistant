@@ -19,6 +19,8 @@ export interface EventItem {
   at: string;
   minutes?: number;
   place?: string;
+  /** Where a tap on the place goes (a map's own link to it); without it, a map's search for the place's words. */
+  place_url?: string;
   poll?: string;
   /**
    * Only on a thing someone added from the page (never taken from the page's writer): its own
@@ -42,6 +44,8 @@ export type PageBlock =
       subtitle?: string;
       at?: string;
       place?: string;
+      /** Where a tap on the place goes; without it, a map's search for the place's words. */
+      place_url?: string;
       image_url?: string;
       /** A picture drawn behind the top of the page, under a shade: only for looks. */
       backdrop_url?: string;
