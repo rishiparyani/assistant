@@ -1795,3 +1795,13 @@ The owner (2026-12-16, through another session): "Can we also have the tech ride
 - **Taking off.** Whoever added it, or the one whose account the group is linked to. It leaves the page at once and goes to Drive's bin (kept there 30 days). A page taken down leaves its files in Drive.
 - **Told, and kept.** One line per person for a run of files ("… added 2 photos and 1 video to Photos"), two minutes after their last one; each add and removal is in the record.
 - **Not done here.** No admin view of anyone's files (decision "We don't read people's data" stands: the Worker only passes bytes to people of the group).
+
+## 2026-12-16: The evening before
+
+The owner (through another session, "All five", the first of them): the evening before a dated page's moment, the bot says so in the page's topic with the time, and names the people who have not answered.
+
+- A page asks for it with `remind: true`; nothing is said for pages that do not. It is a generic part of any dated page, not a thing about one kind of event.
+- When: 18:00 the day before the header's `at`, on that moment's own clock. A page put up later than that says nothing; a page whose day moves is told for the new evening; it is said once per evening.
+- What: the title, the time (with "to be confirmed" when it is a guess), the place, that day's dated things, and "Still to answer" with the people known in the group who have not answered the topic's newest question (buttons or a poll), mentioned so Telegram notifies them. Only what the page already shows; never money.
+- `remind_skip` names labels at which nothing is said (for instance one meaning it is off), read when the evening comes.
+- It does not depend on `notify`: a page can be quiet about changes and still say this.

@@ -125,6 +125,8 @@ const Blocks = z
     ]),
   )
   .max(30);
+/** Labels at which a page's reminder is not said. */
+const RemindSkip = z.array(z.string().trim().min(1).max(24)).max(6).default([]);
 const BLOCKS_HELP =
   'The page is a title and `blocks`, drawn in order, each one of: {type:"header", subtitle, at, place, image_url, label, labels, tbc, time_open} (the top of the page; `at` is a date and time with its offset like 2030-01-31T19:00:00+05:30 and is shown with a countdown; `image_url` an https picture; `label` a word or two shown as a small badge, for example "Not confirmed"; `labels` are the two to six labels it may take, for example ["Not confirmed", "Confirmed", "Called off"]: with them, anyone in the group but its guests changes the label from the page by tapping it, and everyone sees it; `tbc: true` says the time of day in `at` is a guess, shown as "to be confirmed"; with it, or with `time_open: true`, anyone in the group but its guests sets the time of day by tapping it on the page or by asking the bot there, the countdown moves with it, and `tbc` goes); {type:"polls", heading} (what people were asked in the topic the page is in, always as it now stands, with who answered what and who has not: posts made through here with choices to tap under them, which people answer on the page too, the same answer as a tap in the chat, and Telegram polls, which the page only shows. Use it instead of asking the same thing again on the page; for a question people should answer from either place, post a message with choice buttons, not a poll); {type:"events", heading, items} (things with a moment of their own, shown in order of time with a countdown to the next: each item is {title, at, minutes, place, poll}, where `minutes` is how long it runs and `poll` the id of the message that asks about it (one with choice buttons, or a poll), to show how many answered); {type:"lines", heading, items} (plain lines, for example "Starts: 7 pm"); {type:"choices", heading, options, multiple} (people in the group tap the option that is theirs, one each, or several with `multiple`, for example who can come, or which of some dates suit; it shows who picked what); {type:"checklist", heading, items} (things to tick off; anyone in the group ticks, and it shows who did); {type:"button", text, url} (opens an https link, for example a map); {type:"list", heading, people, rows} (a numbered list in a set order, with a large full-screen view and a compact one: each row is {id, title, sub, tag, tag_mark, people:[{role, name}], note, links:[{text, url}], parts:[{title, sub, tag, note, url, links}], spare}, where `id` is a short name of your own that stays the same when the row changes, `tag` is a few characters shown in a box at the right and `tag_mark` a word beside it, `parts` are the things a row is made of when several run together (a part may have `links` like a row), a `spare` row sits in its own group at the end (named by the block\'s `spare_heading`), and a row {id, divider} is a pause between rows; `people` on the block ([{name, role, every}]) are the people it is for, shown as chips that filter the rows to theirs). {type:"media", heading} (photos and videos: anyone in the group but its guests adds them from the page, everyone in the group looks through them there, and whoever added one may take it off; the files are kept in the Google Drive of the app team, in a folder for the page, never shared from there, so it works only in a group linked to one of their accounts with Drive connected, and says so on the page otherwise). Every block but the header may name a `tab` (a word or two; at most five on a page): blocks with the same tab are shown together under it and the page gets a bar to move between them; blocks without one are its first view. Never put fees, payments or any amount of money on a page: everyone in the group reads it. Everyone who is in the group may change a list from the page, except the guests set with telegram_guests_set.';
 
@@ -235,6 +237,8 @@ const FormInput = GroupRef.extend({
       blocks: Blocks,
       pin: z.boolean().default(true),
       notify: z.boolean().default(false),
+      remind: z.boolean().default(false),
+      remind_skip: RemindSkip,
     })
     .nullish(),
 }).superRefine((f, ctx) => {
@@ -337,6 +341,7 @@ export const telegramOperations = [
     description:
       "Put up a page for a linked Telegram group and post it there: a message from the bot with an Open button that shows the page inside Telegram. " +
       BLOCKS_HELP +
+      " With `remind: true` the bot says in the page's topic, at six in the evening the day before the header's `at` (on that moment's own clock), that it is tomorrow: the title, the time and place, the dated things of that day, and by name the people who have not answered what was last asked in that topic; once for a day, and not at all when the page is put up later than that evening. `remind_skip` are labels at which it says nothing (for example [\"Called off\"])." +
       " With `notify: true` the bot says in the page's topic, naming who, what people change on the page: a label changed, a thing ticked or unticked, an option picked, an answer given from the page, each in a line of its own at once, and a list's changes in one line once the person has stopped for ten minutes (the same line is rewritten if they carry on soon after). What people picked and ticked comes back in telegram_page_read. Everyone in the group can open it, and nobody outside the group can, so put in it only what the person asked to show the group. `text` is the message's words (the title if left out); `topic_id` posts it in that topic; `pin` asks Telegram to pin the post (the bot must be an admin who may pin; `pinned` says whether it did). Change what it says later with telegram_page_update: the same post and link then show the new words.",
     kind: "write",
     http: { method: "POST", path: "/telegram/groups/:group_id/pages", status: 201 },
@@ -348,6 +353,8 @@ export const telegramOperations = [
       topic_id: Id.nullish(),
       pin: z.boolean().default(false),
       notify: z.boolean().default(false),
+      remind: z.boolean().default(false),
+      remind_skip: RemindSkip,
     }),
     handler: (ctx, i) => postTelegramPage(ctx, { ...i, sections: cleanSections(i.sections) }),
   }),
@@ -364,6 +371,8 @@ export const telegramOperations = [
       blocks: Blocks.default([]),
       sections: Sections.default([]),
       notify: z.boolean().default(false),
+      remind: z.boolean().default(false),
+      remind_skip: RemindSkip,
     }),
     handler: (ctx, i) => updateTelegramPage(ctx, { ...i, sections: cleanSections(i.sections) }),
   }),
@@ -474,6 +483,7 @@ export const telegramOperations = [
                     blocks: i.page.blocks,
                     pin: i.page.pin,
                     notify: i.page.notify,
+                    ...(i.page.remind ? { remind: true, remind_skip: i.page.remind_skip } : {}),
                   },
                 }
               : {}),

@@ -99,6 +99,8 @@ import {
   clock,
   timeOf,
   timeOpen,
+  eveningBefore,
+  dayOf,
   type ListDiff,
   blocksView,
   plainSections,
@@ -3130,6 +3132,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
             now,
             now,
           );
+          this.remindSet(p.pageId);
           if (sameChat) {
             this.sql.exec(
               `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
@@ -3208,6 +3211,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         now,
         input.pageId,
       );
+      this.remindSet(input.pageId);
       audit(this.sql, actor, {
         action: "telegram.page_update",
         entityType: "telegram_page",
@@ -3513,6 +3517,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .slice(0, 12);
     return {
       polls: polls.map(seen),
+      unanswered: () => {
+        const p = polls[0];
+        return p
+          ? {
+              question: p.question,
+              people: [...known]
+                .filter(([who]) => !p.voted.has(who) && /^\d+$/.test(who))
+                .map(([id, name]) => ({ id, name }))
+                .slice(0, 30),
+            }
+          : null;
+      },
       poll: (id) => {
         const r = this.sql
           .exec<Row>(`select id, tg_id, text, topic, buttons from messages where id = ?`, id)
@@ -3831,6 +3847,91 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return row && shown ? { drive: row.drive_id, mime: row.mime } : null;
   }
 
+  /**
+   * Keeps what is to be said the evening before a page's moment in step with the page: one
+   * thing waiting when the page asks for it and that evening is still to come, none otherwise.
+   * Called wherever a page's words or its time change; the alarm is set by whoever calls.
+   */
+  private remindSet(pageId: string) {
+    const page = this.pageRow(pageId);
+    const body = page ? (JSON.parse(page.body) as PageBody) : null;
+    const head = (body?.blocks ?? []).find((b) => b.type === "header");
+    const due = body?.remind && head?.type === "header" && head.at ? eveningBefore(head.at) : null;
+    const at = due ? new Date(due).toISOString() : null;
+    // One already waiting for the same evening stays as it is: it may be past its time and
+    // being tried again, and is still owed.
+    this.sql.exec(
+      `delete from page_tells where page_id = ? and kind = 'remind' and text is not ?`,
+      pageId,
+      at,
+    );
+    if (!at) return;
+    if (
+      this.sql.exec(`select 1 from page_tells where page_id = ? and kind = 'remind'`, pageId).toArray().length
+    )
+      return;
+    // Too late for that evening, or already said for it: nothing.
+    if (at <= nowIso() || getMeta(this.sql, `reminded:${pageId}`) === at) return;
+    this.sql.exec(
+      // `text` is the evening it is for; `due_at` moves when a try fails.
+      `insert into page_tells (id, page_id, kind, who, name, text, due_at, at) values (?, ?, 'remind', '', '', ?, ?, ?)`,
+      ulid(),
+      pageId,
+      at,
+      at,
+      nowIso(),
+    );
+    this.ctx.waitUntil(this.tellWake().catch(() => undefined));
+  }
+
+  /**
+   * What is said the evening before, from the page as it stands then: nothing when the page
+   * no longer asks for it, its moment moved to another day, or its label is one to keep quiet at.
+   */
+  private remindWords(
+    page: { title: string; topic: number | null },
+    body: PageBody,
+    /** The evening it was set for. */
+    due: string,
+  ): { text: string; mentions: Mention[] } | null {
+    const head = (body.blocks ?? []).find((b) => b.type === "header");
+    if (head?.type !== "header" || !head.at) return null;
+    const evening = eveningBefore(head.at);
+    if (!evening || new Date(evening).toISOString() !== due) return null;
+    // Kept from being said until the moment itself has passed: "tomorrow" would be wrong.
+    if (Date.now() >= Date.parse(evening) + 86_400_000) return null;
+    const label = (head.label ?? "").toLowerCase();
+    if ((body.remind_skip ?? []).some((l) => l.toLowerCase() === label)) return null;
+    const time = timeOf(head.at);
+    const day = dayOf(head.at);
+    const lines = [`Tomorrow: ${page.title}`];
+    const when = [
+      time && time !== "00:00" ? `${clock(time)}${head.tbc ? " (to be confirmed)" : ""}` : null,
+      head.place ?? null,
+    ].filter(Boolean);
+    if (when.length) lines.push(when.join(" · "));
+    // The dated things of that day, in order.
+    for (const b of body.blocks ?? [])
+      if (b.type === "events")
+        for (const i of [...b.items].sort((x, y) => Date.parse(x.at) - Date.parse(y.at))) {
+          const t = timeOf(i.at);
+          if (dayOf(i.at) === day && t) lines.push(`${clock(t)}  ${i.title}`);
+        }
+    let text = lines.join("\n").slice(0, 1500);
+    const mentions: Mention[] = [];
+    const open = this.pageLive(page.topic, null).unanswered?.();
+    if (open?.people.length) {
+      text += `\n\nStill to answer${open.question ? ` "${open.question.slice(0, 80)}"` : ""}: `;
+      open.people.forEach((p, k) => {
+        const name = p.name.slice(0, 40) || "Someone";
+        if (k) text += ", ";
+        mentions.push({ offset: text.length, length: name.length, userId: p.id });
+        text += name;
+      });
+    }
+    return { text, mentions };
+  }
+
   /** Says what is due without holding up whoever made the change, and wakes for the rest. */
   private tellSoon() {
     this.ctx.waitUntil(
@@ -3883,11 +3984,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
         const drop = () => this.sql.exec(`delete from page_tells where id = ?`, r.id);
         const page = this.pageRow(r.page_id);
         const body = page ? (JSON.parse(page.body) as PageBody) : null;
-        if (!page || !body?.notify) {
+        if (!page || !body || (r.kind === "remind" ? !body.remind : !body.notify)) {
           drop();
           continue;
         }
         let text = r.text;
+        let mentions: Mention[] | null = null;
+        if (r.kind === "remind") {
+          const said = this.remindWords(page, body, r.text);
+          if (!said) {
+            drop();
+            continue;
+          }
+          text = said.text;
+          mentions = said.mentions;
+        }
         if (r.kind === "media") {
           const block = (body.blocks ?? []).find((b) => b.type === "media" && blockKey(b) === r.block);
           const n = JSON.parse(r.before ?? "{}") as { photo?: number; video?: number };
@@ -3918,8 +4029,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
         const keyboard = keyboardOf(links, new Map());
         try {
           if (r.tg_id === null) {
-            const sent = await sendMessage(this.env, chatId, text, null, page.topic, keyboard);
+            const sent = await sendMessage(this.env, chatId, text, null, page.topic, keyboard, mentions);
             if (getMeta(this.sql, "chat_id") !== chatId) return;
+            // Said for that evening: not again, whatever is changed on the page afterwards.
+            if (r.kind === "remind") setMeta(this.sql, `reminded:${r.page_id}`, r.text);
             this.sql.exec(
               `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
                values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
@@ -3931,7 +4044,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
               page.topic,
               JSON.stringify(links),
             );
-            if (r.kind === "line") drop();
+            if (r.kind === "line" || r.kind === "remind") drop();
             else
               // They may have changed it again meanwhile: then it stays due.
               this.sql.exec(
@@ -3959,7 +4072,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         } catch {
           // Telegram can't be reached, or won't take it: a few more tries, further apart.
           if (r.tries + 1 >= TELL_TRIES) {
-            if (r.kind === "line" || r.tg_id === null) drop();
+            if (r.kind === "line" || r.kind === "remind" || r.tg_id === null) drop();
             else this.sql.exec(`update page_tells set due_at = null where id = ?`, r.id);
           } else
             this.sql.exec(
@@ -4120,6 +4233,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         nowIso(),
         pageId,
       );
+      this.remindSet(pageId);
       const by = { id: viewer.tgId, name: viewer.name };
       this.note(by, "time", { pageId }, { from, to: time });
       this.tell(
@@ -6667,7 +6781,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
       { userId: owner, source: "system" },
       {
         title: page.title,
-        body: { sections: [], blocks: page.blocks, ...(page.notify ? { notify: true } : {}) },
+        body: {
+          sections: [],
+          blocks: page.blocks,
+          ...(page.notify ? { notify: true } : {}),
+          ...(page.remind ? { remind: true } : {}),
+          ...(page.remind && page.remind_skip.length ? { remind_skip: page.remind_skip } : {}),
+        },
         pin: page.pin,
         ...(topic ? { topic } : {}),
       },
