@@ -19,7 +19,7 @@ import {
   fakeSent,
 } from "../src/core/telegram/client.ts";
 import { ListRowSchema } from "../src/core/telegram/pages.ts";
-import { listPdf } from "../src/core/telegram/page-pdf.ts";
+import { linesPdf, listPdf } from "../src/core/telegram/page-pdf.ts";
 import {
   ANU,
   BIJU,
@@ -1297,6 +1297,18 @@ describe("Telegram groups: pages", () => {
     expect(text.slice(xref, xref + 4)).toBe("xref");
     const offsets = [...text.slice(xref).matchAll(/^(\d{10}) 00000 n /gm)].map((m) => Number(m[1]));
     offsets.forEach((o, i) => expect(text.slice(o, o + `${i + 1} 0 obj`.length)).toBe(`${i + 1} 0 obj`));
+    // A title that takes three lines: what is under it starts below its last line.
+    const tall = String.fromCharCode(
+      ...linesPdf("WWWWWWWW MMMMMMMM ".repeat(5).trim(), "Test group", [{ items: ["First line"] }]),
+    );
+    const down = (t: string) => 841.89 - Number(new RegExp(`([\\d.]+) Td \\(${t}`).exec(tall)![1]);
+    const titles = [...tall.matchAll(/\/F2 18\.00 Tf [\d.]+ g [\d.]+ ([\d.]+) Td/g)].map(
+      (m) => 841.89 - Number(m[1]),
+    );
+    expect(titles.length).toBe(3);
+    expect(down("Test group")).toBeGreaterThan(titles[2]! + 8);
+    expect(down("First line")).toBeGreaterThan(down("Test group") + 12);
+
     fakeMembers.delete(`${chat.id}:${ANU.id}`);
     forgetMembers();
   });

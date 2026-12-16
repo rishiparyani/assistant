@@ -214,11 +214,11 @@ export function linesPdf(
     out = [];
     y = TOP;
   };
-  for (const [i, l] of wrap(plain(title), 18, true, R - L)
+  for (const [, l] of wrap(plain(title), 18, true, R - L)
     .slice(0, 3)
     .entries()) {
     text(2, 18, 0.08, L, y + 14, l);
-    if (i < 2) y += 22;
+    y += 22;
   }
   if (under) {
     text(1, 9, 0.4, L, y + 6, cut(plain(under), 9, false, R - L));
