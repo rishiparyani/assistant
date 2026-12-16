@@ -1860,3 +1860,12 @@ The owner (through another session): "can we have for each gig, like if I want t
 - A header takes `backdrop_url` (an https picture): drawn behind the top of the page only, softened and under a deep shade, so the title, the facts and the countdown read as they do without it. Cards below stay solid.
 - Only for looks: a picture that can't be had is left out and nothing else changes. `image_url` stays what it was (a picture shown above the title).
 - The picture is fetched by each person's phone from where it is kept, with no referrer; the app keeps no copy.
+
+## 2026-12-16: A picture behind the top, from a phone
+
+The owner (through another session, with a picture he had only as a file on his phone): "Use this in the mini app".
+
+- The group's linker (whoever sent its link code) chooses the picture behind the top of a page from the page itself, or takes it away. Nobody else is offered it, and the group's object refuses anyone else. It adds to "Chat makes, screens use": a picture can't be given in words.
+- The phone makes it small (1280 px at most, JPEG) before sending; the group's object keeps the bytes with the page (`page_backdrop`, at most 600 KB) and gives them only to someone who may read the page, asked for with the same proof as the page. It has no address of its own. No new place to keep files: nothing to set up, nothing to pay for.
+- One kept here goes before a header's `backdrop_url`. It stays when the page is written afresh and goes when the page is taken down or the group unlinked.
+- Only for looks, so the chat is not told. Setting and taking away are kept in the record (kind `backdrop`), never the picture.

@@ -563,6 +563,18 @@ const MIGRATIONS: Migrations = [
     primary key (page_id, block, who)
   ) without rowid;
   `,
+  // A picture the group's linker chose from their phone to go behind the top of a page
+  // (decision "A picture behind the top, from a phone"): its bytes, made small on the phone.
+  // `v` changes with each new picture, so a phone knows the one it holds is old.
+  `
+  create table page_backdrop (
+    page_id text primary key,
+    mime text not null,
+    body blob not null,
+    v text not null,
+    at text not null
+  );
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -788,6 +800,10 @@ export interface PageSeen {
   blocks: BlockView[];
   /** Its reminders as they stand (pages.ts), where it has a moment; `can_set`: this person may add and take off. */
   reminders?: { items: string[]; can_set: boolean };
+  /** The picture kept here to go behind its top (its `v`, to ask for it by), if there is one. */
+  backdrop?: string;
+  /** This person may choose that picture, or take it away: the group's linker alone. */
+  can_backdrop?: boolean;
   updated_at: string;
   /** For the person looking: the newest number any of their changes here carried. */
   seq?: number;
@@ -799,7 +815,34 @@ const CHANGES_KEPT = 20;
 const EDITS_A_DAY = 500;
 /** The kinds of thing people do that are kept (decision "Everything is kept"). */
 export type ActivityKind =
-  "list" | "tick" | "untick" | "pick" | "answer" | "vote" | "label" | "time" | "media" | "remind" | "own";
+  | "list"
+  | "tick"
+  | "untick"
+  | "pick"
+  | "answer"
+  | "vote"
+  | "label"
+  | "time"
+  | "media"
+  | "remind"
+  | "own"
+  | "backdrop";
+/** The most a picture behind the top of a page may weigh (the phone makes it small first). */
+export const BACKDROP_MAX = 600_000;
+/** The slot a person's numbers for changes of that picture are kept under. */
+const BACKDROP_SLOT = "#backdrop";
+/** What kind of picture some bytes are, by how they start; null for anything else. */
+function pictureKind(b: Uint8Array): string | null {
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (
+    b.length > 12 &&
+    String.fromCharCode(b[0]!, b[1]!, b[2]!, b[3]!) === "RIFF" &&
+    String.fromCharCode(b[8]!, b[9]!, b[10]!, b[11]!) === "WEBP"
+  )
+    return "image/webp";
+  return null;
+}
 /** How long after someone's last change to a list the group is told of it, in one line. */
 export const TELL_QUIET_MS = 10 * 60_000;
 /** How long that line is rewritten, rather than a new one posted, when they carry on. */
@@ -1350,6 +1393,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
+        this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from notes`);
@@ -3306,6 +3350,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           m.block !== REMIND_SLOT &&
           !m.block.startsWith(TODO_SLOT) &&
           !m.block.startsWith(OWN_SLOT) &&
+          m.block !== BACKDROP_SLOT &&
           (!kept.has(m.block) || (m.item !== "" && !kept.get(m.block)!.has(m.item)))
         )
           this.sql.exec(
@@ -3365,6 +3410,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
       this.sql.exec(`delete from page_own where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_backdrop where page_id = ?`, pageId);
       this.sql.exec(`delete from page_mark_seen where page_id = ?`, pageId);
       this.sql.exec(`delete from page_changes where page_id = ?`, pageId);
       this.sql.exec(`delete from page_edit_keys where page_id = ?`, pageId);
@@ -3459,6 +3505,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         todo: (block) => this.todoReminders(pageId, block),
         own: (block) => this.ownRows(pageId, block),
       }),
+      ...this.backdropSeen(pageId, viewer),
       updated_at: page.updated_at,
       ...(viewer === null
         ? {}
@@ -4106,6 +4153,102 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (went === "closed") return null;
     this.tellSoon();
     return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  private backdropSeen(pageId: string, viewer: string | null): { backdrop?: string; can_backdrop?: boolean } {
+    const v = this.sql
+      .exec<{ v: string }>(`select v from page_backdrop where page_id = ?`, pageId)
+      .toArray()[0]?.v;
+    return {
+      ...(v ? { backdrop: v } : {}),
+      ...(viewer !== null && this.listRights(pageId, viewer).owner ? { can_backdrop: true } : {}),
+    };
+  }
+
+  /**
+   * The group's linker chooses a picture from their phone to go behind the top of a page, or
+   * (with none) takes it away (decision "A picture behind the top, from a phone"). Only for
+   * looks, so the chat is not told; it is kept in the record. The same check as reading the
+   * page, and then: the linker alone. `seq` is their phone's own number for the change: sent
+   * again, or arriving after a newer one of theirs, it changes nothing. Null is every kind of "no".
+   */
+  async backdropPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    set: { bytes: ArrayBuffer | null; seq: number },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.backdropPage(pageId, viewer, set);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.listRights(pageId, viewer.tgId).owner) return null;
+    const bytes = set.bytes ? new Uint8Array(set.bytes) : null;
+    const mime = bytes ? pictureKind(bytes) : null;
+    if (bytes && (!mime || bytes.length > BACKDROP_MAX)) return null;
+    this.ctx.storage.transactionSync(() => {
+      const seen = this.sql
+        .exec<{
+          seq: number | null;
+        }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+          pageId,
+          BACKDROP_SLOT,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= set.seq) return;
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
+         on conflict (page_id, block, item, who) do update set seq = ?4`,
+        pageId,
+        BACKDROP_SLOT,
+        viewer.tgId,
+        set.seq,
+      );
+      const had = this.sql.exec(`select 1 from page_backdrop where page_id = ?`, pageId).toArray().length > 0;
+      if (!bytes) {
+        if (!had) return;
+        this.sql.exec(`delete from page_backdrop where page_id = ?`, pageId);
+      } else
+        this.sql.exec(
+          `insert into page_backdrop (page_id, mime, body, v, at) values (?1, ?2, ?3, ?4, ?5)
+           on conflict (page_id) do update set mime = ?2, body = ?3, v = ?4, at = ?5`,
+          pageId,
+          mime,
+          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+          ulid(),
+          nowIso(),
+        );
+      this.note(
+        { id: viewer.tgId, name: viewer.name },
+        "backdrop",
+        { pageId },
+        { change: bytes ? "set" : "remove" },
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_backdrop", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+    });
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /** The picture kept to go behind the top of a page, for someone who may read the page. */
+  async backdropOf(
+    pageId: string,
+    viewerTgId: string,
+  ): Promise<{ mime: string; bytes: ArrayBuffer; v: string } | null> {
+    const home = this.home();
+    if (home) return home.stub.backdropOf(pageId, viewerTgId);
+    if (!(await this.pageFor(pageId, viewerTgId))) return null;
+    const row = this.sql
+      .exec<{
+        mime: string;
+        body: ArrayBuffer;
+        v: string;
+      }>(`select mime, body, v from page_backdrop where page_id = ?`, pageId)
+      .toArray()[0];
+    return row ? { mime: row.mime, bytes: row.body, v: row.v } : null;
   }
 
   /** What people wrote for themselves in one block of a page, first written first. */
@@ -7357,6 +7500,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
+        this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from notes`);

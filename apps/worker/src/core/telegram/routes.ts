@@ -27,6 +27,7 @@ import { LINES_SHEET, ListEditSchema, type BlockView } from "./pages.ts";
 import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
 import { isAdmin } from "../admin/service.ts";
 import {
+  BACKDROP_MAX,
   TELEGRAM_APP_PATH,
   readPageParam,
   telegramGroupOf,
@@ -441,7 +442,8 @@ export const telegramRoutes = new Hono<AppEnv>()
         "media-src 'self'",
         "font-src 'self'",
         // A page's picture (its header block): any https address, never a script.
-        "img-src 'self' https:",
+        // And the picture behind the top kept here, which the page asks for and holds as a blob.
+        "img-src 'self' https: blob:",
         "base-uri 'none'",
         "form-action 'none'",
         // Telegram's own web clients show it in a frame.
@@ -579,6 +581,74 @@ export const telegramRoutes = new Hono<AppEnv>()
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // The group's linker chooses a picture from their phone to go behind the top of the page, or
+  // (with no `data`) takes it away. The same proof and check as reading the page; the group's
+  // object decides whether they are the linker. The answer is the page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/backdrop`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown; data?: unknown; seq?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { data, seq } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      (data !== null && (typeof data !== "string" || !data || data.length > BACKDROP_MAX * 1.4))
+    )
+      return none();
+    let bytes: ArrayBuffer | null = null;
+    if (data !== null) {
+      try {
+        bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0)).buffer as ArrayBuffer;
+      } catch {
+        return none();
+      }
+    }
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).backdropPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { bytes, seq },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // That picture's bytes, for someone who may read the page: asked for with the same proof, so
+  // it has no address of its own to pass on.
+  .post(`${TELEGRAM_APP_PATH}/backdrop/file`, async (c) => {
+    let body: { init_data?: unknown; page?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.notFound();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    if (!who || !where) return c.notFound();
+    let file;
+    try {
+      file = await telegramGroupOf(c.env, where.key).backdropOf(where.pageId, who.userId);
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    if (!file) return c.notFound();
+    return c.body(file.bytes, 200, {
+      "content-type": file.mime,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
   })
   // Someone marks something on the page they have open (a pick, a tick). The same proof and
   // the same check as reading it; the answer is the page as it now stands.
