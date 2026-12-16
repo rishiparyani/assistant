@@ -441,7 +441,7 @@ export const telegramRoutes = new Hono<AppEnv>()
         "media-src 'self'",
         "font-src 'self'",
         // A page's picture (its header block): any https address, never a script.
-        "img-src https:",
+        "img-src 'self' https:",
         "base-uri 'none'",
         "form-action 'none'",
         // Telegram's own web clients show it in a frame.
