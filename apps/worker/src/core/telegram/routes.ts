@@ -606,6 +606,51 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone adds a thing to a list of things to do on the page, or takes off one that was added
+  // there. The same proof and check as reading the page; the answer is the page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/todo`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: {
+      init_data?: unknown;
+      page?: unknown;
+      block?: unknown;
+      text?: unknown;
+      on?: unknown;
+      seq?: unknown;
+    } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { block, text, on, seq } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      typeof block !== "string" ||
+      typeof text !== "string" ||
+      typeof on !== "boolean" ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      block.length > 200 ||
+      text.length > 1000
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).todoPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { block, text, on, seq },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // The group's linker chooses a picture from their phone to go behind the top of the page, or
   // (with no `data`) takes it away. The same proof and check as reading the page; the group's
   // object decides whether they are the linker. The answer is the page as it now stands.

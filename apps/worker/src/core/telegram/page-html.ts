@@ -76,6 +76,16 @@ button.fact.set .ic { margin-top: 0; }
 .rem .line .ic { color: var(--muted); }
 .rem .off { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
 .rem .go { margin-top: 12px; }
+.offs { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
+.offs .yes, .offs .keep { min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 14px; font-weight: 600; }
+.offs .yes { background: var(--badsoft); color: var(--bad); }
+.offs .keep { background: var(--soft); color: var(--fg); }
+.sethead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 2px 12px; }
+.sethead h2 { margin: 0; font-size: 20px; }
+.sethead button { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); color: var(--fg); font-size: 14px; font-weight: 600; }
+.todoadd { margin-top: 12px; }
+.rem .line .tx { overflow-wrap: anywhere; }
+.rem.ownsheet .go + .line { margin-top: 14px; }
 .own .ownp { padding: 14px 0 12px; border-top: 1px solid var(--line); }
 .own h2 + .ownp { border-top: 0; padding-top: 2px; }
 .own .ownh { display: flex; align-items: center; gap: 10px; min-height: 44px; }
@@ -334,6 +344,7 @@ const SCRIPT = String.raw`
     x: "M6 6l12 12M18 6L6 18",
     play: "M8 5.5v13l11-6.5z",
     bin: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+    gear: "M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
     bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0",
   };
   var SVG = "http://www.w3.org/2000/svg";
@@ -435,6 +446,21 @@ const SCRIPT = String.raw`
     var b = el("span", null, "bar" + (cls ? " " + cls : ""));
     b.appendChild(el("i", null, "w" + (whole > 0 ? Math.max(part > 0 ? 1 : 0, Math.round((part / whole) * 10)) : 0)));
     return b;
+  }
+  // The way to take a thing off: asked once more before it goes, with "Keep" where the first
+  // tap was, so a tap made twice by mistake takes nothing off.
+  function offBtn(words, fn) {
+    var wrap = el("span", null, "offs");
+    var off = btn(null, "off", function () {
+      haptic("tap");
+      var yes = btn("Take off", "yes", fn), keep = btn("Keep", "keep", function () { wrap.replaceChildren(off); });
+      yes.setAttribute("aria-label", "Yes, take off: " + words);
+      wrap.replaceChildren(yes, keep);
+    });
+    off.setAttribute("aria-label", "Take off: " + words);
+    off.appendChild(icon("x"));
+    wrap.appendChild(off);
+    return wrap;
   }
   function card(heading, right) {
     var c = el("section", null, "card");
@@ -655,7 +681,65 @@ const SCRIPT = String.raw`
       list.appendChild(li);
     });
     box.appendChild(list);
+    // Things added from the page: by those who may, and taken off again by whoever added them.
+    var theirs = b.items.filter(function (i) { return i.can_remove; }).length;
+    if (b.can_add || theirs) {
+      var add = btn(b.can_add ? "Add" : "Added here", "go todoadd", function () { haptic("tap"); todoAdd(b); });
+      if (b.can_add) add.insertBefore(icon("plus"), add.firstChild);
+      add.setAttribute("aria-label", (b.can_add ? "Add to " : "Added to ") + b.heading);
+      box.appendChild(add);
+    }
     return box;
+  }
+  // A thing added to a list of things to do, and the added ones this person may take off again.
+  function todoAdd(b) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", (b.can_add ? "Add to " : "Added to ") + b.heading);
+    box.appendChild(el("h3", (b.can_add ? "Add to " : "Added to ") + b.heading));
+    function send(text, on) {
+      pages(false);
+      haptic("tap");
+      pend[b.key + "\n" + text] = "saving";
+      seq = Math.max(seq + 1, Date.now());
+      change("/todo", { block: b.key, text: text, on: on, seq: seq });
+    }
+    if (b.can_add) {
+      var what = el("input", null, "clock");
+      what.type = "text"; what.maxLength = 100;
+      what.placeholder = "What needs doing";
+      what.setAttribute("aria-label", "What needs doing");
+      what.setAttribute("enterkeyhint", "done");
+      var go = function () {
+        var text = what.value.trim().replace(/\s+/g, " ");
+        if (!text) return oops("Write what needs doing.");
+        if (b.items.some(function (i) { return i.text.toLowerCase() === text.toLowerCase(); })) return oops("That is already on the list.");
+        b.items.push({ text: text, done: false, by: null, at: null, reminders: [], added_by: me() || "You", can_remove: true });
+        send(text, true);
+      };
+      what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+      box.appendChild(what);
+      box.appendChild(btn("Add", "go", go));
+    }
+    b.items.filter(function (i) { return i.can_remove; }).forEach(function (i) {
+      var line = el("div", null, "line");
+      line.appendChild(icon("check"));
+      var t = el("div", null, "tx");
+      t.appendChild(el("span", i.text));
+      line.appendChild(t);
+      line.appendChild(offBtn(i.text, function () {
+        b.items = b.items.filter(function (x) { return x !== i; });
+        send(i.text, false);
+      }));
+      box.appendChild(line);
+    });
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+    if (b.can_add) tg(function () { what.focus(); });
   }
   function poll(p) {
     var total = p.answered + p.waiting.length + (p.waiting_me ? 1 : 0);
@@ -1104,7 +1188,7 @@ const SCRIPT = String.raw`
     return best;
   }
   // The top: the whole of it on the first view; under a tab, only the name and how long is left.
-  function hero(page, head, small) {
+  function hero(page, head, small, onSet) {
     var box = el("div", null, "hero" + (small ? " small" : ""));
     // The time of day as they just set it, until the app answers.
     var set = timeNow && head.at ? head.at.replace(/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?/, "T" + timeNow + ":00") : head.at;
@@ -1178,11 +1262,11 @@ const SCRIPT = String.raw`
     if (at) box.appendChild(countdown(at, false));
     var next = nextEvent(page.blocks || [], at ? at.getTime() : 0);
     if (next) box.appendChild(countdown(new Date(next.t), true, next.item.title));
-    if (page.can_backdrop) {
-      var bs = btn(null, "backset", function () { haptic("tap"); backSet(page); });
-      bs.setAttribute("aria-label", "Picture behind the top");
-      bs.appendChild(icon("image"));
-      bs.appendChild(el("span", "Picture"));
+    if (onSet) {
+      var bs = btn(null, "backset", onSet);
+      bs.setAttribute("aria-label", "Settings");
+      bs.appendChild(icon("gear"));
+      bs.appendChild(el("span", "Settings"));
       box.appendChild(bs);
     }
     return box;
@@ -1367,10 +1451,7 @@ const SCRIPT = String.raw`
       line.appendChild(t);
       if (remNow[r] === true) line.appendChild(el("span", "Saving…", "state"));
       else if (set.can_set) {
-        var off = btn(null, "off", function () { remNow[r] = false; mark("#remind", r, false); });
-        off.setAttribute("aria-label", "Take off: " + remWords(r));
-        off.appendChild(icon("x"));
-        line.appendChild(off);
+        line.appendChild(offBtn(remWords(r), function () { remNow[r] = false; mark("#remind", r, false); }));
       }
       box.appendChild(line);
     });
@@ -1456,14 +1537,11 @@ const SCRIPT = String.raw`
       var t = el("div", null, "tx");
       t.appendChild(el("span", words));
       line.appendChild(t);
-      var off = btn(null, "off", function () {
+      line.appendChild(offBtn(words, function () {
         i.reminders = i.reminders.filter(function (x) { return x !== at; });
         pages(false);
         mark(slot, at + "|" + i.text, false);
-      });
-      off.setAttribute("aria-label", "Take off: " + words);
-      off.appendChild(icon("x"));
-      line.appendChild(off);
+      }));
       box.appendChild(line);
     });
     var day = el("input", null, "clock"), time = el("input", null, "clock");
@@ -1612,15 +1690,20 @@ const SCRIPT = String.raw`
     if (large) { main.className = "stage"; return void main.replaceChildren(lists.draw(large)); }
     var names = tabsOf(page);
     var sel = tabs[page.id] || "";
-    if (names.indexOf(sel) < 0) sel = "";
-    var out = [hero(page, headOf(page), !!sel)];
+    // The page's settings (its reminders, the picture behind its top) are a view of their own,
+    // away from what is read and ticked, opened from the top and never kept as the view to
+    // come back to.
+    var rem = reminders(page), SET = "#settings";
+    var hasSet = !!rem || !!page.can_backdrop;
+    if (sel === SET ? !hasSet : names.indexOf(sel) < 0) sel = "";
     function pickTab(name) {
       haptic("move");
       tabs[page.id] = name;
-      try { sessionStorage.setItem("tab:" + page.id, name); } catch (e) {}
+      try { if (name !== SET) sessionStorage.setItem("tab:" + page.id, name); } catch (e) {}
       draw(shown);
       window.scrollTo(0, 0);
     }
+    var out = [hero(page, headOf(page), !!sel, hasSet && sel !== SET ? function () { pickTab(SET); } : null)];
     var strip = null;
     if (names.length) {
       // The way between the views: a dock at the foot of the screen, under the thumb.
@@ -1662,7 +1745,23 @@ const SCRIPT = String.raw`
       if (b.type === "header" || (b.tab || "") !== sel) return;
       drawBlock(b).forEach(function (x) { pane.appendChild(x); });
     });
-    if (!sel) { var rem = reminders(page); if (rem) pane.appendChild(rem); }
+    if (sel === SET) {
+      var sh = el("div", null, "sethead");
+      sh.appendChild(el("h2", "Settings"));
+      sh.appendChild(btn("Done", null, function () { pickTab(""); }));
+      pane.appendChild(sh);
+      if (rem) pane.appendChild(rem);
+      if (page.can_backdrop) {
+        var pic = card("Picture behind the top");
+        pic.className += " rem";
+        pic.appendChild(el("small", "Only for looks. The words stay on top of it."));
+        var pb = btn(page.backdrop ? "Change the picture" : "Choose a picture", "go", function () { haptic("tap"); backSet(page); });
+        pb.setAttribute("aria-label", "Picture behind the top");
+        pb.insertBefore(icon("image"), pb.firstChild);
+        pic.appendChild(pb);
+        pane.appendChild(pic);
+      }
+    }
     var foot = el("p", null, "foot");
     foot.appendChild(el("span", null, "dot" + (stale ? " off" : "")));
     foot.appendChild(document.createTextNode(stale ? "Couldn't look for changes. Showing what was last loaded." : "Up to date · looks again by itself"));

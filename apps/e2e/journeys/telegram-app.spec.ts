@@ -1009,6 +1009,12 @@ test("reminders: shown on the first view, taken off and added by those who may, 
   });
   await page.goto("/api/telegram/app");
 
+  // They are kept away from what is read and ticked: in the page's settings.
+  const settings = page.getByRole("button", { name: "Settings" });
+  await expect(page.getByText("Doors at six")).toBeVisible();
+  await expect(page.getByText("Reminders")).toHaveCount(0);
+  await settings.click();
+  await expect(page.getByText("Doors at six")).toHaveCount(0);
   // Soonest last: the one furthest from the moment is first.
   const rows = page.locator(".rem .line");
   await expect(rows).toHaveText(["The day before at 11:00 PM", "1 hour before"]);
@@ -1016,7 +1022,21 @@ test("reminders: shown on the first view, taken off and added by those who may, 
   const box = (await off.boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(44);
   expect(box.height).toBeGreaterThanOrEqual(44);
+  // Taking one off is asked once more; a tap made twice by mistake lands on "Keep".
   await off.click();
+  const yes = page.getByRole("button", { name: "Yes, take off: 1 hour before" });
+  const keep = page.getByRole("button", { name: "Keep" });
+  const kb = (await keep.boundingBox())!;
+  expect(kb.x + kb.width).toBeGreaterThan(box.x + box.width / 2);
+  expect((await yes.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await keep.click();
+  await expect(rows).toHaveText(["The day before at 11:00 PM", "1 hour before"]);
+  expect(sent).toEqual([]);
+  await off.dblclick();
+  await expect(rows).toHaveText(["The day before at 11:00 PM", "1 hour before"]);
+  expect(sent).toEqual([]);
+  await off.click();
+  await yes.click();
   await expect(rows).toHaveText(["The day before at 11:00 PM"]);
   await expect.poll(() => sent).toEqual([{ item: "m60", on: false }]);
 
@@ -1043,19 +1063,23 @@ test("reminders: shown on the first view, taken off and added by those who may, 
   // Many: every one is there, and nothing runs off the side.
   items = [...items, ...Array.from({ length: 20 }, (_, i) => `m${200 + i}`)];
   await page.reload();
+  await settings.click();
   await expect(rows).toHaveCount(23);
   await expectNoSideways(page);
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByText("Doors at six")).toBeVisible();
 
   // Someone who only reads sees them, with nothing to tap; with none, nothing is shown at all.
   canSet = false;
   items = ["m60"];
   await page.reload();
+  await settings.click();
   await expect(rows).toHaveText(["1 hour before"]);
   await expect(page.getByRole("button", { name: /Take off|Add a reminder/ })).toHaveCount(0);
   items = [];
   await page.reload();
   await expect(page.getByText("Doors at six")).toBeVisible();
-  await expect(page.getByText("Reminders")).toHaveCount(0);
+  await expect(settings).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -1307,12 +1331,20 @@ test("a picture behind the top chosen from the phone: the linker's alone to set 
   });
   await page.goto("/api/telegram/app");
   const back = page.locator(".hero img.back");
-  const open = page.getByRole("button", { name: "Picture behind the top" });
+  // It is in the page's settings, opened from the top.
+  const settings = page.getByRole("button", { name: "Settings" });
+  const done = page.getByRole("button", { name: "Done" });
+  const open = {
+    click: async () => {
+      if (await settings.count()) await settings.click();
+      await page.getByRole("button", { name: "Picture behind the top" }).click();
+    },
+  };
   const sheet = page.getByRole("dialog", { name: "Picture behind the top" });
   const file = sheet.locator('input[type="file"]');
   await expect(back).toHaveCount(0);
   // Its button is a full tap target and sits clear of the title.
-  const box = (await open.boundingBox())!;
+  const box = (await settings.boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(44);
   expect(box.height).toBeGreaterThanOrEqual(44);
   const h1 = (await page.locator(".hero h1").boundingBox())!;
@@ -1380,6 +1412,7 @@ test("a picture behind the top chosen from the phone: the linker's alone to set 
   await expect.poll(() => held).toBe(2);
   await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
   await expect(sheet).toHaveCount(0);
+  await done.click();
   const bread = page.getByRole("button", { name: /Test bread/ });
   await bread.click();
   await expect(bread).toHaveAttribute("aria-pressed", "true");
@@ -1403,7 +1436,129 @@ test("a picture behind the top chosen from the phone: the linker's alone to set 
   can = false;
   await page.reload();
   await expect(back).toHaveCount(1);
-  await expect(open).toHaveCount(0);
+  await expect(settings).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("things to do: a thing added from the page, not twice, taken off by who added it, and no Add for a reader", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  const long = "Test a-very-long-word-with-no-spaces-at-all-that-must-still-wrap-inside-its-row-and-sheet";
+  const written = ["Test bread"];
+  let added: { text: string; mine: boolean }[] = [{ text: "Test chairs", mine: false }];
+  const done = new Set<string>();
+  let can = true;
+  let fail = false;
+  const sent: { text: string; on: boolean }[] = [];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      blocks: [
+        {
+          type: "checklist",
+          key: "todo",
+          heading: "To do",
+          can_remind: false,
+          can_add: can,
+          items: [
+            ...written.map((text) => ({ text })),
+            ...added.map((a) => ({
+              text: a.text,
+              added_by: a.mine ? "Test Ada" : "Test Bela",
+              can_remove: a.mine && can,
+            })),
+          ].map((i) => ({
+            ...i,
+            done: done.has(i.text),
+            by: done.has(i.text) ? "Test Ada" : null,
+            at: done.has(i.text) ? at(0) : null,
+            reminders: [],
+          })),
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  await page.route("**/api/telegram/app/mark", (route) => {
+    const b = route.request().postDataJSON() as { item: string; on: boolean };
+    if (b.on) done.add(b.item);
+    else done.delete(b.item);
+    return route.fulfill({ json: body() });
+  });
+  await page.route("**/api/telegram/app/todo", (route) => {
+    const b = route.request().postDataJSON() as { block: string; text: string; on: boolean };
+    if (fail) return route.abort();
+    sent.push({ text: b.text, on: b.on });
+    if (b.on) added.push({ text: b.text, mine: true });
+    else added = added.filter((a) => a.text !== b.text);
+    return route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+  const open = page.getByRole("button", { name: "Add to To do" });
+  const sheet = page.getByRole("dialog", { name: "Add to To do" });
+  const what = sheet.getByRole("textbox", { name: "What needs doing" });
+  const row = (text: string | RegExp) => page.locator("main li").filter({ hasText: text });
+  await expect(row("Test chairs")).toHaveCount(1);
+  expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  // Nothing written, and something already on the list in other letters: said, nothing sent.
+  await open.click();
+  await expect(sheet.getByRole("button", { name: /Take off/ })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Write what needs doing.")).toBeVisible();
+  await what.fill("test BREAD");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("That is already on the list.")).toBeVisible();
+  expect(sent).toEqual([]);
+
+  // Added with Enter: on the list at once, after what was there, and ticked like any other.
+  await what.fill("  Test   lamps ");
+  await what.press("Enter");
+  await expect(sheet).toHaveCount(0);
+  await expect(row("Test lamps")).toHaveCount(1);
+  expect(sent).toEqual([{ text: "Test lamps", on: true }]);
+  await expect(page.locator("main li").last()).toContainText("Test lamps");
+  await page.getByRole("button", { name: /Test lamps/ }).click();
+  await expect(page.getByRole("button", { name: /Test lamps/ })).toHaveAttribute("aria-pressed", "true");
+
+  // A very long word: it wraps in its row and in the sheet, nothing runs off the side.
+  await open.click();
+  await what.fill(long.slice(0, 100));
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(row(/a-very-long-word/)).toHaveCount(1);
+  await expectNoSideways(page);
+  await open.click();
+  await expectNoSideways(page);
+  // Only what they added themselves is theirs to take off.
+  await expect(sheet.getByRole("button", { name: /Take off/ })).toHaveCount(2);
+  await expect(sheet.getByRole("button", { name: "Take off: Test chairs" })).toHaveCount(0);
+
+  // The connection drops while one is taken off: said, with a way to try again; tried again
+  // once it is back, the change is sent once more and the thing is off.
+  fail = true;
+  await sheet.getByRole("button", { name: "Take off: Test lamps" }).click();
+  await sheet.getByRole("button", { name: "Yes, take off: Test lamps" }).click();
+  await expect(page.getByText("That didn't save. Check your connection.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  fail = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(row(/a-very-long-word/)).toHaveCount(1);
+  await expect(row("Test lamps")).toHaveCount(0);
+  expect(sent.filter((x) => !x.on)).toEqual([{ text: "Test lamps", on: false }]);
+  await expect(row("Test chairs")).toHaveCount(1);
+
+  // Someone who only reads: the things, and no way to add or take off.
+  can = false;
+  await page.reload();
+  await expect(row("Test chairs")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /Add to To do|Added to To do/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -1511,6 +1666,7 @@ test("things to do: a reminder for the chat set on each, as many as they like, t
   await more.click();
   await expect(sheet.locator(".line")).toHaveCount(2);
   await sheet.getByRole("button", { name: /^Take off: .*Jan 11/ }).click();
+  await sheet.getByRole("button", { name: /^Yes, take off: .*Jan 11/ }).click();
   await expect(rows.nth(0).locator(".by")).toHaveText(/^[^·]*Jan 12[^·]*$/);
   expect(sent.at(-1)!.on).toBe(false);
   // The long one keeps its bell on the page, and nothing runs off the side.

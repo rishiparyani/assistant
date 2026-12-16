@@ -1871,3 +1871,21 @@ The owner (through another session, with a picture he had only as a file on his 
 - Only for looks, so the chat is not told. Setting and taking away are kept in the record (kind `backdrop`), never the picture.
 - From outside Telegram too (the owner, asked whether he or his assistant should set them: "You set them for me"): `telegram_page_backdrop` sets or takes away the same picture for whoever has the group linked. A picture is too large to pass as words, so with no picture given the tool answers with an address that takes its bytes: signed by the group's object for that person and page, good for ten minutes, and the object checks again that the group is still theirs when it is used. Nothing here can redraw a picture, so one over 600 KB is refused with what to do. Taking it away asks for no second step: it is a look, not something people made, and is put back by setting it again.
 - And by the bot in the chat (the owner: "I want the telegram bot also to be able to set when mentioned"): its tool `set_backdrop` puts the picture that came with the ask, or the one in the message the ask replies to, behind the top of a page in that part of the chat, or takes it away; the linker alone, checked by the group's object, which tells the model what happened so it can say so to anyone else. A message now keeps Telegram's id for a picture it carried (the largest size of a photo within 600 KB, or a small enough picture sent as a file), never the picture; the bytes are fetched from Telegram only when the linker asks.
+
+## 2026-12-16: Things to do added from the page
+
+The owner (through another session): "Let's have a way to add todos also".
+
+- A list of things to do on a Telegram page can let people add to it from the page: `add: true` on the checklist block. It is off unless whoever writes the page turns it on. It adds to "Chat makes, screens use": the people in the chat have no assistant of their own to ask, and one line of words is the whole of it.
+- Anyone in the group may add, except guests (who only read). A thing is taken off again by whoever added it or by the group's linker; the list's own things are changed only by writing the page.
+- Added things are kept by the group's object beside the page (`page_added`), never inside the page's blocks, so writing the page afresh keeps them. They come after the list's own things and work the same: ticked, reminded about, in the day-before note. They go when the list leaves the page, the page is taken down or the group unlinked.
+- The same words twice (in any letter case) are one thing. At most 100 letters each, 200 added to a list.
+- The chat is told, in one line, as for other changes on the page. The record keeps that something was added or taken off and by whom, never the words.
+- Each thing keeps its own order of changes, so two different things sent close together both land whichever arrives first, and a taking off that arrives before its own adding stops that adding.
+
+## 2026-12-16: A page's settings, and asking before taking off
+
+The owner (through another session, after taking a reminder off by mistake): "There should be a prompt before deleting the reminder and it should be in the settings section".
+
+- A Telegram page has a Settings view, opened from the top of the first view: the page's reminders, and for the group's linker the picture behind the top. They are no longer among what is read and ticked. It is not kept as the view to come back to.
+- Taking a thing off in the Mini App (a page reminder, a reminder of a thing to do, a thing someone added) is asked once more, in place: "Take off" and "Keep", with "Keep" where the first tap was, so a tap made twice takes nothing off.
