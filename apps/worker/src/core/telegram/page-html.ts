@@ -498,8 +498,8 @@ const SCRIPT = String.raw`
     return wrap;
   }
   // A place, to tap: the map opens at the link given for it, or else searching for its words.
-  function placeBtn(place, url, cls) {
-    var to = typeof url === "string" && /^https:\/\//.test(url) ? url : "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(place);
+  function placeBtn(place, url, cls, find) {
+    var to = typeof url === "string" && /^https:\/\//.test(url) ? url : "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(find || place);
     var b = btn(null, cls, function () { haptic("tap"); open(to); });
     b.setAttribute("aria-label", "Open in maps: " + place);
     b.appendChild(icon("pin"));
@@ -1077,7 +1077,7 @@ const SCRIPT = String.raw`
       t.appendChild(el("b", i.title));
       var bits = [at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), lasts(i.minutes)].filter(Boolean);
       t.appendChild(el("small", bits.join(" · ")));
-      if (i.place) t.appendChild(placeBtn(i.place, i.place_url, "where"));
+      if (i.place) t.appendChild(placeBtn(i.place, i.place_url, "where", i.place_find));
       var marks = el("div", null, "marks");
       var left = next ? until(at) : null;
       if (left) marks.appendChild(el("span", left.text, "pill calm"));
@@ -1588,7 +1588,7 @@ const SCRIPT = String.raw`
         if (head.can_time) { f1.appendChild(icon("chev")); f1.setAttribute("aria-label", "Set the time: " + dayTime(at)); }
         facts.appendChild(f1);
       }
-      if (head.place) facts.appendChild(placeBtn(head.place, head.place_url, "fact where set"));
+      if (head.place) facts.appendChild(placeBtn(head.place, head.place_url, "fact where set", head.place_find));
       box.appendChild(facts);
     }
     if (at) box.appendChild(countdown(at, false));
@@ -1763,6 +1763,72 @@ const SCRIPT = String.raw`
   function remLead(r, start) {
     var m = /^m(\d+)$/.exec(r), d = /^d(\d+)@(\d{2}):(\d{2})$/.exec(r);
     return m ? Number(m[1]) : d ? Number(d[1]) * 1440 + start - Number(d[2]) * 60 - Number(d[3]) : 0;
+  }
+  // The places the group knows by a name of its own: written by that name on a page, a place
+  // opens the map where it really is.
+  function places(page) {
+    var set = page.places;
+    if (!set || (!set.items.length && !set.can_set)) return null;
+    var box = card("Places", set.items.length ? String(set.items.length) : "");
+    box.className += " rem";
+    if (!set.items.length) box.appendChild(row("None yet", "A place added here opens the map at the right spot when a page names it."));
+    set.items.forEach(function (p) {
+      var line = el("div", null, "line");
+      line.appendChild(icon("pin"));
+      var t = el("div", null, "tx");
+      t.appendChild(el("span", p.names.join(", ")));
+      var under = [p.name, p.address].filter(Boolean).join(", ") || (p.url ? "A link to a map" : "");
+      if (under) t.appendChild(el("small", under));
+      line.appendChild(t);
+      if (pend["#place\n" + p.id] === "saving") line.appendChild(el("span", "Saving…", "state"));
+      else if (set.can_set) line.appendChild(offBtn(p.names[0], function () {
+        set.items = set.items.filter(function (x) { return x !== p; });
+        change("/place", { id: p.id });
+      }));
+      box.appendChild(line);
+    });
+    if (set.can_set) {
+      var add = btn("Add a place", "go", function () { haptic("tap"); placeAdd(page); });
+      add.insertBefore(icon("plus"), add.firstChild);
+      box.appendChild(add);
+    }
+    return box;
+  }
+  function placeAdd(page) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Add a place");
+    box.appendChild(el("h3", "Add a place"));
+    function field(words, max) {
+      var i = el("input", null, "clock");
+      i.type = "text"; i.maxLength = max; i.placeholder = words;
+      i.setAttribute("aria-label", words);
+      box.appendChild(i);
+      return i;
+    }
+    var nick = field("What you call it", 60), real = field("What it is really called", 100), addr = field("Address", 200), link = field("Link to it on a map (if you have one)", 500);
+    link.inputMode = "url"; link.autocapitalize = "off";
+    box.appendChild(btn("Add", "go", function () {
+      var tidy = function (i) { return i.value.trim().replace(/\s+/g, " "); };
+      var n = tidy(nick), r = tidy(real), a = tidy(addr), u = link.value.trim();
+      if (!n) return oops("Write what you call it.");
+      if (!r && !a && !u) return oops("Write what it is really called, its address or a link to it.");
+      if (u && !/^https:\/\/\S+$/.test(u)) return oops("The link must start with https://");
+      var taken = page.places.items.filter(function (p) { return p.names.some(function (x) { return x.toLowerCase() === n.toLowerCase(); }); })[0];
+      if (taken) return oops("There is already a place by that name.");
+      var p = { id: newId(), names: [n], name: r, address: a, url: u };
+      page.places.items.push(p);
+      pages(false);
+      haptic("tap");
+      pend["#place\n" + p.id] = "saving";
+      change("/place", { id: p.id, set: { names: [n], name: r, address: a, url: u } });
+    }));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   function reminders(page) {
     var set = page.reminders;
@@ -2026,7 +2092,8 @@ const SCRIPT = String.raw`
     // away from what is read and ticked, opened from the top and never kept as the view to
     // come back to.
     var rem = reminders(page), SET = "#settings";
-    var hasSet = !!rem || !!page.can_backdrop;
+    var known = places(page);
+    var hasSet = !!rem || !!page.can_backdrop || !!known;
     if (sel === SET ? !hasSet : names.indexOf(sel) < 0) sel = "";
     function pickTab(name) {
       haptic("move");
@@ -2083,6 +2150,7 @@ const SCRIPT = String.raw`
       sh.appendChild(btn("Done", null, function () { pickTab(""); }));
       pane.appendChild(sh);
       if (rem) pane.appendChild(rem);
+      if (known) pane.appendChild(known);
       if (page.can_backdrop) {
         var pic = card("Picture behind the top");
         pic.className += " rem";
@@ -2156,7 +2224,7 @@ const SCRIPT = String.raw`
   // behind it are owed together, in that order.
   // (So do changes to a list of things to do: a thing moved twice must be moved in that order.)
   var line = [], sending = false;
-  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event"; }
+  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event" || path === "/place"; }
   function change(path, body) {
     // A change belongs to the page it was made on, wherever the person is by the time it is sent again.
     if (cur) body.page = cur;

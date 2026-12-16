@@ -2134,3 +2134,134 @@ test("things to do: a reminder for the chat set on each, as many as they like, t
   await expect(page.getByRole("button", { name: /Remind/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("places the group knows: a name of the group's opens the map where it really is; one added and taken off in Settings, none for a reader", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  type Place = { id: string; names: string[]; name: string; address: string; url: string };
+  let places: Place[] = [
+    { id: "P1", names: ["Asha's"], name: "Test Studio", address: "1 Test Road, Test Town", url: "" },
+    {
+      id: "P2",
+      names: ["Test a-very-long-name-with-no-spaces-at-all-that-must-still-wrap"],
+      name: "",
+      address: "",
+      url: "https://maps.test/long",
+    },
+  ];
+  let can = true;
+  let fail = 1;
+  const sent: { id: string; set?: Record<string, unknown> }[] = [];
+  const find = (words: string) => {
+    const p = places.find((x) => x.names.some((n) => n.toLowerCase() === words.toLowerCase()));
+    if (!p) return {};
+    const full = [p.name, p.address].filter(Boolean).join(", ");
+    return { ...(p.url ? { place_url: p.url } : {}), ...(full ? { place_find: full } : {}) };
+  };
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      places: { items: places, can_set: can },
+      blocks: [
+        { type: "header", at: at(100 * HOUR), place: "Asha's", ...find("Asha's") },
+        {
+          type: "events",
+          key: "Coming up",
+          heading: "Coming up",
+          can_add: false,
+          items: [{ title: "Test practice", at: at(26 * HOUR), place: "The yard", ...find("The yard") }],
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  await page.route("**/api/telegram/app/place", (route) => {
+    const b = route.request().postDataJSON() as { id: string; set?: Omit<Place, "id"> };
+    // The first try is lost on the way: it is sent again by itself, the same change.
+    if (fail-- > 0) return route.abort();
+    sent.push({ id: b.id, ...(b.set ? { set: b.set } : {}) });
+    if (b.set) {
+      if (!places.some((p) => p.id === b.id)) places.push({ id: b.id, ...b.set });
+    } else places = places.filter((p) => p.id !== b.id);
+    return route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+  const links = () => page.evaluate(() => (window as unknown as { __tg: { links: string[] } }).__tg.links);
+
+  // Written by the group's name for it: the map is asked for what it is really called. A
+  // place the group has no name for: its own words.
+  await page.getByRole("button", { name: "Open in maps: Asha's" }).click();
+  await page.getByRole("button", { name: "Open in maps: The yard" }).click();
+  expect(await links()).toEqual([
+    "https://www.google.com/maps/search/?api=1&query=Test%20Studio%2C%201%20Test%20Road%2C%20Test%20Town",
+    "https://www.google.com/maps/search/?api=1&query=The%20yard",
+  ]);
+
+  // In Settings: the places, each with what it stands for; nothing off the side.
+  await page.getByRole("button", { name: "Settings" }).click();
+  const card = page.locator(".card", { hasText: "Places" });
+  await expect(card.locator(".line")).toHaveCount(2);
+  await expect(card).toContainText("Test Studio, 1 Test Road, Test Town");
+  await expect(card).toContainText("A link to a map");
+  await expectNoSideways(page);
+
+  // One added: what it is called is needed, a name taken is said, a link must be https.
+  await card.getByRole("button", { name: "Add a place" }).click();
+  const sheet = page.getByRole("dialog", { name: "Add a place" });
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Write what you call it.")).toBeVisible();
+  await sheet.getByLabel("What you call it").fill("asha's");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Write what it is really called, its address or a link to it.")).toBeVisible();
+  await sheet.getByLabel("What it is really called").fill("Other");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("There is already a place by that name.")).toBeVisible();
+  await sheet.getByLabel("What you call it").fill("  The   yard ");
+  await sheet.getByLabel("What it is really called").fill("Test Yard");
+  await sheet.getByLabel("Link to it on a map (if you have one)").fill("maps.test/yard");
+  await sheet.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("The link must start with https://")).toBeVisible();
+  await sheet.getByLabel("Link to it on a map (if you have one)").fill("https://maps.test/yard");
+  // Tapped twice: added once.
+  await sheet.getByRole("button", { name: "Add", exact: true }).dblclick();
+  await expect(card.locator(".line")).toHaveCount(3);
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]!.set).toEqual({
+    names: ["The yard"],
+    name: "Test Yard",
+    address: "",
+    url: "https://maps.test/yard",
+  });
+  await page.clock.fastForward(5_000);
+  expect(sent).toHaveLength(1);
+  // The page now opens the map at its link.
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Open in maps: The yard" }).click();
+  expect((await links()).at(-1)).toBe("https://maps.test/yard");
+
+  // Taken off after asking: kept, then gone.
+  await page.getByRole("button", { name: "Settings" }).click();
+  await card.getByRole("button", { name: "Take off: The yard" }).click();
+  await card.getByRole("button", { name: "Keep" }).click();
+  await expect(card.locator(".line")).toHaveCount(3);
+  await card.getByRole("button", { name: "Take off: The yard" }).click();
+  await card.getByRole("button", { name: "Yes, take off: The yard" }).click();
+  await expect(card.locator(".line")).toHaveCount(2);
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toEqual({ id: sent[0]!.id });
+
+  // Someone who only reads: the places, and nothing to add or take off.
+  can = false;
+  await page.reload();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(card.locator(".line")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /Add a place|Take off/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

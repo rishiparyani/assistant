@@ -592,12 +592,14 @@ export interface PageLive {
   added?: (block: string) => AddedRow[];
   /** The people a thing to do may be given to: asked for only where someone may give one. */
   people?: () => { id: string; name: string }[];
+  /** The places the group knows by a name of its own. */
+  places?: () => PlaceRow[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
 export type BlockView =
   /** `can_set`: the person looking may change the label to another of its `labels`; `can_time`: its time of day. */
-  | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean })
+  | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean; place_find?: string })
   | Exclude<
       PageBlock,
       | { type: "choices" }
@@ -697,6 +699,8 @@ export type BlockView =
        * looking may take it off (whoever added it, or the linker).
        */
       items: (Omit<EventItem, "poll" | "who" | "by"> & {
+        /** What to search a map for, where the group knows the place by a name of its own. */
+        place_find?: string;
         answer?: { text: string; n: number; answered: number };
         added_by?: string;
         can_remove?: boolean;
@@ -713,10 +717,12 @@ export function blocksView(
 ): BlockView[] {
   const on = marks.filter((m) => m.on);
   const tab = (b: PageBlock) => ("tab" in b && b.tab ? { tab: b.tab } : {});
+  const places = live.places?.() ?? [];
   return blocks.map((b): BlockView => {
     if (b.type === "header")
       return {
         ...b,
+        ...placeTo(places, b.place, b.place_url),
         ...(b.labels?.length ? { can_set: rights.canEdit } : {}),
         ...(timeOpen(b) ? { can_time: rights.canEdit } : {}),
       };
@@ -757,6 +763,7 @@ export function blocksView(
             const first = p?.options[0];
             return {
               ...rest,
+              ...placeTo(places, rest.place, rest.place_url),
               ...(first
                 ? { answer: { text: first.text, n: first.people.length, answered: p!.answered } }
                 : {}),
@@ -897,6 +904,39 @@ export function blocksView(
   });
 }
 
+/**
+ * A place the group knows by a name of its own (decision "Places the group knows"): the names
+ * people write it by, what it is really called, and where it is (words, or a link to a map).
+ */
+export type PlaceRow = { id: string; names: string[]; name: string; address: string; url: string };
+export const PLACES_MAX = 200;
+export const PLACE_NAMES_MAX = 6;
+/**
+ * The place the group knows by exactly these words, ignoring case and spare spaces, never a
+ * near match: the one that goes by that name, or else the one that is called so, when only
+ * one is (two places may be called the same; neither is guessed).
+ */
+export function placeOf(places: PlaceRow[], words: string | undefined): PlaceRow | null {
+  const w = (words ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (!w) return null;
+  const by = places.find((p) => p.names.some((n) => n.toLowerCase() === w));
+  if (by) return by;
+  const called = places.filter((p) => p.name.toLowerCase() === w);
+  return called.length === 1 ? called[0]! : null;
+}
+/** Where a tap on a place written in those words goes: its own link, or what to search a map for. */
+export function placeTo(
+  places: PlaceRow[],
+  words: string | undefined,
+  url: string | undefined,
+): { place_url?: string; place_find?: string } {
+  if (url) return {};
+  const p = placeOf(places, words);
+  if (!p) return {};
+  const find = [p.name, p.address].filter(Boolean).join(", ");
+  return { ...(p.url ? { place_url: p.url } : {}), ...(find ? { place_find: find } : {}) };
+}
+
 /** What a sheet of a view's plain lines is asked for under: this, then the view's tab ("" for the first view). */
 export const LINES_SHEET = "#lines:";
 
@@ -906,8 +946,15 @@ export function plainSections(
   marks: MarkRow[] = [],
   /** Every row there is, with its notes and links (a page opened in full). */
   full = false,
+  /** The places the group knows: a place written by a name of the group's is said in full. */
+  places: PlaceRow[] = [],
 ): PageBody["sections"] {
   const out = [...body.sections];
+  const where = (words: string | undefined) => {
+    const p = placeOf(places, words);
+    const full = p ? [p.name, p.address].filter(Boolean).join(", ") : "";
+    return words && full && full.toLowerCase() !== words.toLowerCase() ? `${words} (${full})` : words;
+  };
   for (const b of blocksView(body.blocks ?? [], marks, null)) {
     // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
@@ -919,7 +966,7 @@ export function plainSections(
     if (b.type === "events") {
       out.push({
         heading: b.heading,
-        items: b.items.map((i) => [i.title, i.at, i.place].filter(Boolean).join(" · ")),
+        items: b.items.map((i) => [i.title, i.at, where(i.place)].filter(Boolean).join(" · ")),
       });
       continue;
     }
@@ -945,7 +992,7 @@ export function plainSections(
         b.labels?.length ? `Its label can be changed to: ${b.labels.join(", ")}` : null,
         b.at ? `When: ${b.at}${b.tbc ? " (the time of day is a guess, to be confirmed)" : ""}` : null,
         timeOpen(b) ? "Its time of day can be changed" : null,
-        b.place ? `Where: ${b.place}` : null,
+        b.place ? `Where: ${where(b.place)}` : null,
       ].filter((x): x is string => !!x);
       if (items.length) out.push({ items });
     } else if (b.type === "choices")
