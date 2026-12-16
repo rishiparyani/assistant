@@ -4,7 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeFiles, fakeMembers, fakeSent, fileToken, initDataHash } from "../src/core/telegram/client.ts";
+import {
+  fakeFiles,
+  fakeFilesHold,
+  fakeMembers,
+  fakeSent,
+  fileToken,
+  initDataHash,
+} from "../src/core/telegram/client.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
 
 /** Whoever sent the link code in the kit: the group's linker. */
@@ -351,6 +358,38 @@ describe("Telegram groups: a picture behind the top of a page, from a phone", ()
     expect(await ask(null, {}, { reply_to_message: { message_id: 2000, from: ANU } })).toContain("Done");
     expect((await file()).headers.get("content-type")).toBe("image/png");
     expect(await seen()).not.toBe(v);
+
+    // That message's picture swapped for another by an edit: the one it now carries is used.
+    await hook({
+      edited_message: {
+        ...(said(chat, 2000, "", { from: ANU }).message as object),
+        text: undefined,
+        edit_date: 1_800_009_000,
+        photo: photo("test-poster-large"),
+      },
+    });
+    expect(await ask(null, {}, { reply_to_message: { message_id: 2000, from: ANU } })).toContain("Done");
+    expect((await file()).headers.get("content-type")).toBe("image/jpeg");
+
+    // While Telegram is slow to hand a picture over, the linker takes the picture off on the
+    // page: that is the newer change, and the bot's late one is not put over it.
+    let free = () => {};
+    fakeFilesHold.taken = false;
+    fakeFilesHold.wait = new Promise<void>((r) => (free = r));
+    const slow = ask(null, {}, { photo: photo("test-poster-other") });
+    await vi.waitFor(() => expect(fakeFilesHold.taken).toBe(true));
+    const off = await call(`${APP}/backdrop`, {
+      body: {
+        init_data: await initData(LINKER.id, param, LINKER.first_name),
+        data: null,
+        seq: Date.now() + 1,
+      },
+    });
+    expect(off.status).toBe(200);
+    free();
+    expect(await slow).toContain("a newer change of theirs to that picture is already in");
+    expect(await seen()).toBeUndefined();
+    expect(await ask(null, {}, { photo: photo("test-poster-other") })).toContain("Done");
 
     // Taken away: not by someone else; by the linker; and then there is nothing to take.
     expect(await ask(ANU, { clear: true })).toContain("is not that person");

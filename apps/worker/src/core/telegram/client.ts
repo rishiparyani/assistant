@@ -596,6 +596,8 @@ async function askMember(env: TelegramClientEnv, chatId: string, userId: string)
 
 /** TESTS ONLY: files people "sent", by Telegram's id for each. */
 export const fakeFiles = new Map<string, Uint8Array>();
+/** TESTS ONLY: the next file waits on this before it is handed over (`taken` says one is waiting). */
+export const fakeFilesHold: { wait: Promise<void> | null; taken: boolean } = { wait: null, taken: false };
 
 /**
  * A file someone sent in a chat, by Telegram's id for it: its bytes, "heavy" when it weighs
@@ -608,6 +610,12 @@ export async function fetchFile(
 ): Promise<Uint8Array | "heavy" | null> {
   if (isFake(env)) {
     const had = fakeFiles.get(fileId);
+    if (fakeFilesHold.wait) {
+      const wait = fakeFilesHold.wait;
+      fakeFilesHold.wait = null;
+      fakeFilesHold.taken = true;
+      await wait;
+    }
     return !had ? null : had.length > max ? "heavy" : had;
   }
   const token = tokenOf(env);

@@ -1255,7 +1255,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at, topic, picture)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (tg_id) do update set
-           text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at
+           text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at,
+           picture = excluded.picture
          where excluded.edited_at is not null
            and (messages.edited_at is null or excluded.edited_at > messages.edited_at)`,
         ulid(),
@@ -5013,6 +5014,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
               .toArray()[0]?.picture ?? null));
       if (!picture)
         return `Not done: there is no picture to use. It must come with the message that asks, or be in the message that one replies to, and weigh at most ${BACKDROP_MAX / 1000} KB (a photo sent the usual way does; a large one sent as a file does not). Nothing changed.`;
+      // Its place among their changes is when it was asked, not when Telegram handed the
+      // picture over: something they chose on the page meanwhile is newer and stays.
+      const seq = Date.now();
       const got = await fetchFile(this.env, picture, BACKDROP_MAX);
       if (!still() || !this.pageRow(pageId))
         return "Not done: answering here was turned off, or the page was taken down. Nothing changed.";
@@ -5021,8 +5025,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const mime = got ? pictureKind(got) : null;
       if (!got || !mime)
         return "Not done: Telegram could not give that picture just now, or it is not a JPEG, PNG or WebP. Nothing changed.";
-      this.putBackdropAs(pageId, viewer, got, mime, Date.now());
-      return `Done: that picture is now behind the top of "${page.title}".`;
+      return this.putBackdropAs(pageId, viewer, got, mime, seq) === "done"
+        ? `Done: that picture is now behind the top of "${page.title}".`
+        : "Not done: a newer change of theirs to that picture is already in. Nothing changed.";
     }
     if (name === "set_own") {
       const asks = typeof a.block === "string" ? a.block.trim().toLowerCase() : "";
