@@ -50,10 +50,38 @@ export type PageBlock =
   | ({ type: "polls"; heading?: string } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
   | ({ type: "media"; id?: string; heading: string } & Tab)
+  /**
+   * What each person has to say for themselves, under their own name: every person in the group
+   * (not its guests) writes and changes their own lines from the page, with a word beside their
+   * name if they like. `people` are lines written for someone from outside the page, shown until
+   * a person of that name writes their own.
+   */
+  | OwnBlock
   /** Things with a moment of their own, in order of time; the next one is counted down to. */
   | ({ type: "events"; heading: string; items: EventItem[] } & Tab)
   /** A numbered list in a set order, which people with the right may change from the page. */
   | ListBlock;
+
+export type OwnBlock = {
+  type: "own";
+  id?: string;
+  heading: string;
+  /** The words on the button a person adds theirs with ("Add mine" when left out). */
+  add?: string;
+  /** What the word beside a person's name is, shown where they type it ("What you do"). */
+  role_hint?: string;
+  people?: { name: string; role?: string; items: string[] }[];
+  /** With it, the view's sheet (`LINES_SHEET`) may be saved, and holds this too. */
+  pdf?: boolean;
+} & Tab;
+/** What one person wrote for themselves in such a block. */
+export type OwnRow = { who: string; name: string; role: string; items: string[] };
+/** How much one person may write for themselves. */
+export const OWN_ITEMS_MAX = 40;
+export const OWN_ITEM_MAX = 200;
+export const OWN_ROLE_MAX = 40;
+/** What a person's own lines are kept under, where a phone's changes are counted by block: this, then the block's name. */
+export const OWN_SLOT = "#own:";
 
 /** A block's `tab`, as every kind takes it. */
 export const TabName = z.string().trim().min(1).max(24);
@@ -405,7 +433,11 @@ export type MarkRow = {
 
 /** The name a block's marks (or a list's changes) are kept under: its `id`, or its heading. */
 export const blockKey = (b: PageBlock): string | null =>
-  b.type === "choices" || b.type === "checklist" || b.type === "list" || b.type === "media"
+  b.type === "choices" ||
+  b.type === "checklist" ||
+  b.type === "list" ||
+  b.type === "media" ||
+  b.type === "own"
     ? (b.id ?? b.heading)
     : null;
 
@@ -492,6 +524,8 @@ export interface PageLive {
   media?: (block: string) => MediaRow[];
   /** The reminders set for the things to do of the block kept under that name. */
   todo?: (block: string) => { item: string; at: string }[];
+  /** What people wrote for themselves in the block kept under that name, first written first. */
+  own?: (block: string) => OwnRow[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -506,7 +540,20 @@ export type BlockView =
       | { type: "polls" }
       | { type: "events" }
       | { type: "media" }
+      | { type: "own" }
     >
+  | ({
+      type: "own";
+      key: string;
+      heading: string;
+      add: string;
+      role_hint?: string;
+      pdf?: boolean;
+      /** The person looking may write theirs. */
+      can_add: boolean;
+      /** `mine`: the person looking wrote it, and may change it. */
+      people: { name: string; role: string; items: string[]; mine: boolean }[];
+    } & Tab)
   | ({
       type: "media";
       key: string;
@@ -634,6 +681,33 @@ export function blocksView(
         }),
       };
     }
+    if (b.type === "own") {
+      const key = blockKey(b)!;
+      const rows = live.own?.(key) ?? [];
+      const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      return {
+        type: "own",
+        key,
+        heading: b.heading,
+        add: b.add ?? "Add mine",
+        ...(b.role_hint ? { role_hint: b.role_hint } : {}),
+        ...(b.pdf ? { pdf: true } : {}),
+        ...tab(b),
+        can_add: rights.canEdit,
+        people: [
+          // Written for someone from outside the page: until a person of that name writes their own.
+          ...(b.people ?? [])
+            .filter((p) => !rows.some((r) => same(r.name, p.name)))
+            .map((p) => ({ name: p.name, role: p.role ?? "", items: p.items, mine: false })),
+          ...rows.map((r) => ({
+            name: r.name,
+            role: r.role,
+            items: r.items,
+            mine: viewer !== null && r.who === viewer,
+          })),
+        ],
+      };
+    }
     if (b.type === "checklist") {
       const key = blockKey(b)!;
       const set = live.todo?.(key) ?? [];
@@ -680,6 +754,15 @@ export function plainSections(
       out.push({
         heading: b.heading,
         items: b.items.map((i) => [i.title, i.at, i.place].filter(Boolean).join(" · ")),
+      });
+      continue;
+    }
+    if (b.type === "own") {
+      out.push({
+        heading: b.heading,
+        items: b.people.length
+          ? b.people.map((p) => `${p.name}${p.role ? ` (${p.role})` : ""}: ${p.items.join("; ")}`)
+          : ["Nobody has written theirs yet; each person writes their own on the page"],
       });
       continue;
     }

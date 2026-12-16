@@ -1051,6 +1051,108 @@ test("reminders: shown on the first view, taken off and added by those who may, 
   expect(errors).toEqual([]);
 });
 
+test("each person's own lines: theirs added, changed and taken off from the page, others' only read", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  type Person = { name: string; role: string; items: string[]; mine: boolean };
+  let people: Person[] = [
+    { name: "Test Bela", role: "Tea stall", items: ["Two kettles", "Cups for forty"], mine: false },
+    {
+      name: "Test Chandra-with-a-very-long-name-and-no-spaces-at-all",
+      role: "",
+      items: ["Test a-very-long-word-with-no-spaces-at-all-that-must-still-wrap-inside-its-row"],
+      mine: false,
+    },
+  ];
+  let can = true;
+  const sent: { block: string; role: string; items: string[] }[] = [];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      blocks: [
+        {
+          type: "own",
+          key: "bring",
+          heading: "What I'll bring",
+          add: "Add what I'll bring",
+          role_hint: "Your stall",
+          can_add: can,
+          people,
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  let fail = 1;
+  await page.route("**/api/telegram/app/own", async (route) => {
+    const m = route.request().postDataJSON() as { block: string; role: string; items: string[] };
+    // The first try is lost on the way: it is sent again by itself, the same change.
+    if (fail-- > 0) return route.abort();
+    sent.push({ block: m.block, role: m.role, items: m.items });
+    people = people.filter((p) => !p.mine);
+    if (m.items.length) people.push({ name: "Test Asha", role: m.role, items: m.items, mine: true });
+    await route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+
+  // A part a person, under their name; nothing of anyone else's to tap; nothing off the side.
+  const parts = page.locator(".own .ownp");
+  await expect(parts).toHaveCount(2);
+  await expect(parts.nth(0)).toContainText("Test Bela");
+  await expect(parts.nth(0)).toContainText("Tea stall");
+  await expect(parts.nth(0).locator("li")).toHaveText(["Two kettles", "Cups for forty"]);
+  await expect(page.getByRole("button", { name: /Edit/ })).toHaveCount(0);
+  await expectNoSideways(page);
+
+  // Theirs: the block's own words on the button, a word beside the name, one thing on each line.
+  await page.getByRole("button", { name: "Add what I'll bring" }).click();
+  const sheet = page.getByRole("dialog", { name: "What I'll bring" });
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Write at least one line.")).toBeVisible();
+  await sheet.getByLabel("Your stall").fill("Cake stall");
+  await sheet.getByLabel("Yours, one on each line").fill("Two cakes\n\n  A knife  ");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(parts).toHaveCount(3);
+  await expect(parts.nth(2).locator("li")).toHaveText(["Two cakes", "A knife"]);
+  await expect
+    .poll(() => sent)
+    .toEqual([{ block: "bring", role: "Cake stall", items: ["Two cakes", "A knife"] }]);
+  // Once theirs is there, the button to add is gone and theirs can be changed, with a target to tap.
+  await expect(page.getByRole("button", { name: "Add what I'll bring" })).toHaveCount(0);
+  const edit = page.getByRole("button", { name: "Edit mine in What I'll bring" });
+  const box = (await edit.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await edit.click();
+  await expect(sheet.getByLabel("Your stall")).toHaveValue("Cake stall");
+  await expect(sheet.getByLabel("Yours, one on each line")).toHaveValue("Two cakes\nA knife");
+  await sheet.getByLabel("Yours, one on each line").fill("Three cakes");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(parts.nth(2).locator("li")).toHaveText(["Three cakes"]);
+  // Taken off: back to the button.
+  await edit.click();
+  await sheet.getByRole("button", { name: "Take mine off" }).click();
+  await expect(parts).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Add what I'll bring" })).toBeVisible();
+  expect(sent.at(-1)).toEqual({ block: "bring", role: "Cake stall", items: [] });
+
+  // Someone who only reads: the parts, and no button. With nobody's there, it says so.
+  can = false;
+  await page.reload();
+  await expect(parts).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /Add what|Edit/ })).toHaveCount(0);
+  people = [];
+  await page.reload();
+  await expect(page.getByText("Nothing here yet.")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("things to do: a reminder for the chat set on each, as many as they like, taken off again, and none for a reader", async ({
   page,
 }) => {

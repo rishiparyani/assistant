@@ -533,6 +533,53 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone writes their own lines in a block where each person has theirs. The same proof and
+  // the same check as reading the page; the answer is the page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/own`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: {
+      init_data?: unknown;
+      page?: unknown;
+      block?: unknown;
+      role?: unknown;
+      items?: unknown;
+      seq?: unknown;
+    } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { block, role, items, seq } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      typeof block !== "string" ||
+      typeof role !== "string" ||
+      !Array.isArray(items) ||
+      items.length > 200 ||
+      !items.every((i): i is string => typeof i === "string" && i.length <= 1000) ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      block.length > 200 ||
+      role.length > 200
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).ownPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { block, role, items, seq },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // Someone marks something on the page they have open (a pick, a tick). The same proof and
   // the same check as reading it; the answer is the page as it now stands.
   .post(`${TELEGRAM_APP_PATH}/mark`, async (c) => {
@@ -884,8 +931,19 @@ export const telegramRoutes = new Hono<AppEnv>()
 function linesOf(blocks: BlockView[], asked: string): { heading?: string; items: string[] }[] | null {
   if (!asked.startsWith(LINES_SHEET)) return null;
   const tab = asked.slice(LINES_SHEET.length);
-  const there = blocks.flatMap((b) => (b.type === "lines" && (b.tab ?? "") === tab ? [b] : []));
-  return there.some((b) => b.pdf) ? there.map((b) => ({ heading: b.heading, items: b.items })) : null;
+  const there = blocks.flatMap((b) =>
+    (b.type === "lines" || b.type === "own") && (b.tab ?? "") === tab ? [b] : [],
+  );
+  if (!there.some((b) => b.pdf)) return null;
+  // What each person wrote for themselves: a part a person, under the block's heading.
+  return there.flatMap((b) =>
+    b.type === "lines"
+      ? [{ heading: b.heading, items: b.items }]
+      : b.people.map((p) => ({
+          heading: `${b.heading}: ${p.name}${p.role ? ` (${p.role})` : ""}`,
+          items: p.items,
+        })),
+  );
 }
 
 /** The name a key to a page's photos and videos is made under, and how long it works. */

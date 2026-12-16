@@ -76,6 +76,21 @@ button.fact.set .ic { margin-top: 0; }
 .rem .line .ic { color: var(--muted); }
 .rem .off { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
 .rem .go { margin-top: 12px; }
+.own .ownp { padding: 14px 0 12px; border-top: 1px solid var(--line); }
+.own h2 + .ownp { border-top: 0; padding-top: 2px; }
+.own .ownh { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.own .ownp .av { flex: 0 0 34px; width: 34px; height: 34px; font-size: 12px; }
+.own .ownp .tx { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.own .ownp .tx b { display: block; font-weight: 600; }
+.own .ownp .tx small { display: block; color: var(--muted); font-size: 13px; }
+.own .ownp .chip { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
+.own .ownp .state { flex: 0 0 auto; font-size: 13px; color: var(--muted); }
+.own .ownp ul { margin: 6px 0 0 44px; }
+.own .ownp li { position: relative; padding: 5px 0 5px 16px; overflow-wrap: anywhere; }
+.own .ownp li::before { content: ""; position: absolute; left: 0; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.own .go { margin-top: 12px; }
+.ownsheet input.clock { font: 500 17px var(--body); min-height: 50px; }
+.ownsheet textarea.clock { display: block; width: 100%; margin: 10px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 500 17px/1.4 var(--body); resize: vertical; }
 .sheet.rem .of { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
 .sheet.rem small { display: block; margin: 10px 0 0; color: var(--muted); font-size: 13px; }
 li.todo { display: flex; align-items: center; border-top: 1px solid var(--line); }
@@ -491,6 +506,87 @@ const SCRIPT = String.raw`
     }
     s.items.forEach(function (item) { box.appendChild(row(item)); });
     return box;
+  }
+  // What each person has to say for themselves: a part a person, under their name. Their own
+  // is theirs to write, change and take away; nobody else's is.
+  function own(b) {
+    var n = b.people.length;
+    var box = card(b.heading, n ? n + (n === 1 ? " person" : " people") : "");
+    box.className += " own";
+    if (b.pdf && n) {
+      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + (b.tab || "")); });
+      save.insertBefore(icon("down"), save.firstChild);
+      (box.querySelector("h2") || box).appendChild(save);
+    }
+    var mine = null;
+    b.people.forEach(function (p) {
+      if (p.mine) mine = p;
+      var part = el("div", null, "ownp" + (p.mine ? " me" : ""));
+      var top = el("div", null, "ownh");
+      top.appendChild(el("span", initials(p.name), "av " + tint(p.name)));
+      var who = el("div", null, "tx");
+      who.appendChild(el("b", p.name));
+      if (p.role) who.appendChild(el("small", p.role));
+      top.appendChild(who);
+      if (p.mine && b.can_add) {
+        var edit = btn("Edit", "chip", function () { haptic("tap"); ownEdit(b, p); });
+        edit.setAttribute("aria-label", "Edit mine in " + b.heading);
+        top.appendChild(edit);
+      } else if (p.mine && pend["#own:" + b.key]) top.appendChild(el("span", pend["#own:" + b.key] === "saved" ? "Saved" : "Saving…", "state"));
+      part.appendChild(top);
+      var list = el("ul");
+      p.items.forEach(function (i) { list.appendChild(el("li", i)); });
+      part.appendChild(list);
+      box.appendChild(part);
+    });
+    if (!n) box.appendChild(el("p", b.can_add ? "Nobody has added theirs yet." : "Nothing here yet.", "by"));
+    if (b.can_add && !mine) {
+      var add = btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null); });
+      add.insertBefore(icon("plus"), add.firstChild);
+      box.appendChild(add);
+    }
+    return box;
+  }
+  function ownEdit(b, mine) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", b.heading);
+    box.appendChild(el("h3", b.heading));
+    // Written for them before they came: theirs to start from.
+    var from = mine || b.people.filter(function (p) { return p.name.trim().toLowerCase() === me().trim().toLowerCase(); })[0] || null;
+    var role = el("input", null, "clock"), words = el("textarea", null, "clock");
+    role.type = "text"; role.maxLength = 40; role.value = from ? from.role : "";
+    role.placeholder = b.role_hint || "A word beside your name";
+    role.setAttribute("aria-label", b.role_hint || "A word beside your name");
+    words.rows = 6; words.value = from ? from.items.join("\n") : "";
+    words.placeholder = "One on each line";
+    words.setAttribute("aria-label", "Yours, one on each line");
+    box.appendChild(role);
+    box.appendChild(words);
+    function send(items) {
+      var r = role.value.trim().replace(/\s+/g, " ");
+      pages(false);
+      b.people = b.people.filter(function (p) { return !p.mine; });
+      if (items.length) b.people.push({ name: me() || "You", role: r, items: items, mine: true });
+      haptic("tap");
+      pend["#own:" + b.key] = "saving";
+      seq = Math.max(seq + 1, Date.now());
+      change("/own", { block: b.key, role: r, items: items, seq: seq });
+    }
+    box.appendChild(btn("Save", "go", function () {
+      var items = words.value.split("\n").map(function (l) { return l.trim().replace(/\s+/g, " "); }).filter(Boolean);
+      if (!items.length) return oops("Write at least one line.");
+      if (items.length > 40) return oops("That's more than 40 lines.");
+      if (items.some(function (l) { return l.length > 200; })) return oops("One of the lines is too long.");
+      send(items);
+    }));
+    if (mine) box.appendChild(btn("Take mine off", "cta ghost", function () { send([]); }));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   var pend = {}, labelNow = null, timeNow = null, remNow = {};
   function pick(cls, on, what, under, n, state, tap) {
@@ -973,6 +1069,7 @@ const SCRIPT = String.raw`
     if (b.type === "list") return [lists.draw(b)];
     if (b.type === "choices") return [choices(b)];
     if (b.type === "checklist") return [checklist(b)];
+    if (b.type === "own") return [own(b)];
     if (b.type === "polls") return polls(b);
     if (b.type === "events") return [events(b)];
     if (b.type === "media") return [media(b)];
@@ -1401,7 +1498,7 @@ const SCRIPT = String.raw`
       var drawn = { home: 1 }, spare = ["doc", "note", "flag", "star", "tag", "text", "link", "vote", "cal", "list", "check", "people", "image"];
       [""].concat(names).forEach(function (name) {
         var mine = blocks.filter(function (b) { return name ? b.tab === name : false; });
-        var kind = !name ? "home" : { polls: "people", checklist: "check", choices: "vote", list: "list", events: "cal", media: "image", lines: "doc", button: "link" }[mine[0] && mine[0].type] || "doc";
+        var kind = !name ? "home" : { polls: "people", checklist: "check", choices: "vote", list: "list", events: "cal", media: "image", lines: "doc", button: "link", own: "note" }[mine[0] && mine[0].type] || "doc";
         if (name && drawn[kind]) kind = spare.filter(function (k) { return !drawn[k]; })[0] || kind;
         drawn[kind] = 1;
         var t = btn(null, "tab", function () { pickTab(name); });

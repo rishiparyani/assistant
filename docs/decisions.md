@@ -1841,3 +1841,13 @@ The owner (through another session): "We should also add a reminder feature in t
 - They are kept with what waits to be said (`page_tells`, kind `todo`), not in the page's words: a page written afresh through a tool keeps the reminders of what is still on it, and lets go of those of what is not.
 - A moment already gone is refused. The same instant twice is one reminder.
 - Generic: any checklist on any page. No words of any trade in it.
+
+## 2026-12-16: Each person's own lines
+
+The owner (through another session), of a page's list of what each person needs, kept as rows of a numbered list: "there are 2 rows that have Rishi. So can we represent it better? Can we modify the UI?" and then "Build a rider view".
+
+- A new block, `own`: what each person has to say for themselves, a part a person under their own name, with a word beside the name if they like. Generic: what each will bring, what each needs, anything. The words on its button (`add`) and the hint for the word beside the name (`role_hint`) come from the page, so the app holds no words of any trade.
+- Everyone in the group but its guests writes, changes and takes away their own part from the page, and only ever their own: one row a person a block (`page_own` in the group's object), checked there.
+- `people` on the block are lines written for someone from outside the page (a tool); each shows until a person of that name writes their own, and is what they start from. Names are matched whole, ignoring case, only to choose which of the two to show.
+- What people wrote is kept apart from the page's words: a page written afresh keeps it, as long as the block is still there.
+- With `pdf: true` it has the view's PDF button and is on that sheet, a part a person.
