@@ -4436,18 +4436,32 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "checklist" && blockKey(b) === ask.block);
       if (!block || block.type !== "checklist") return "closed";
+      // Each thing has its own order of changes, so two different things sent close together
+      // both land whichever arrives first.
       const slot = `${ADD_SLOT}${ask.block}`;
       const seen = this.sql
         .exec<{
           seq: number | null;
         }>(
-          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
           pageId,
           slot,
+          text.toLowerCase(),
           viewer.tgId,
         )
         .one().seq;
       if (seen !== null && seen >= ask.seq) return "late";
+      // Kept even when nothing changes: a taking off that arrives before its adding must
+      // still stop that adding when it comes.
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?3, ?4, ?5)
+         on conflict (page_id, block, item, who) do update set seq = ?5`,
+        pageId,
+        slot,
+        text.toLowerCase(),
+        viewer.tgId,
+        ask.seq,
+      );
       const rows = this.addedRows(pageId).filter((r) => r.block === ask.block);
       const same = (x: string) => x.toLowerCase() === text.toLowerCase();
       const had = rows.find((r) => same(r.text));
@@ -4460,14 +4474,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (!had) return "same";
         if (had.who !== viewer.tgId && !this.listRights(pageId, viewer.tgId).owner) return "closed";
       }
-      this.sql.exec(
-        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
-         on conflict (page_id, block, item, who) do update set seq = ?4`,
-        pageId,
-        slot,
-        viewer.tgId,
-        ask.seq,
-      );
       if (ask.on)
         this.sql.exec(
           `insert into page_added (page_id, block, text, who, name, at) values (?, ?, ?, ?, ?, ?)`,

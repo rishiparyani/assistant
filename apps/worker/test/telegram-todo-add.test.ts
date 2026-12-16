@@ -84,6 +84,19 @@ describe("Telegram groups: things to do added from the page", () => {
     expect((await todo(CARA, "buy bread")).status).toBe(200);
     expect((await todo(ANU, "Bring cups", true, "todo", 101)).status).toBe(200);
     expect((await list(ANU)).items).toHaveLength(3);
+    // Two different things sent close together, the later one arriving first: both land.
+    expect((await todo(CARA, "Hang lamps", true, "todo", seq + 2)).status).toBe(200);
+    expect((await todo(CARA, "Carry tables", true, "todo", seq + 1)).status).toBe(200);
+    seq += 2;
+    expect((await list(ANU)).items.map((i) => i.text).slice(3)).toEqual(["Hang lamps", "Carry tables"]);
+    // A taking off that arrives before its own adding stops that adding.
+    expect((await todo(CARA, "Late thing", false, "todo", seq + 2)).status).toBe(200);
+    expect((await todo(CARA, "Late thing", true, "todo", seq + 1)).status).toBe(200);
+    seq += 2;
+    expect((await list(ANU)).items).toHaveLength(5);
+    expect((await todo(CARA, "Hang lamps", false)).status).toBe(200);
+    expect((await todo(CARA, "Carry tables", false)).status).toBe(200);
+    expect((await list(ANU)).items).toHaveLength(3);
 
     // Ticked like any other, by anyone in the group; a reminder of it can be set.
     expect((await post("/mark", BIJU, { block: "todo", item: "Bring cups", on: true, seq: 7 })).status).toBe(
@@ -179,6 +192,10 @@ describe("Telegram groups: things to do added from the page", () => {
       ["Test Anu", "add", "Bring cups"],
       ["Test", "remove", "Sweep the yard"],
       ["Test Anu", "remove", "Bring cups"],
+      ["Test Cara", "remove", "Carry tables"],
+      ["Test Cara", "remove", "Hang lamps"],
+      ["Test Cara", "add", "Carry tables"],
+      ["Test Cara", "add", "Hang lamps"],
       ["Test Cara", "add", "Sweep the yard"],
       ["Test Anu", "add", "Bring cups"],
     ]);
