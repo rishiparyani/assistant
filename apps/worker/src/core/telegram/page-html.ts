@@ -68,6 +68,10 @@ ul { list-style: none; margin: 0; padding: 0; }
 button.pill { min-height: 44px; padding: 3px 9px 3px 14px; border-radius: 22px; gap: 4px; }
 button.pill .ic { width: 16px; height: 16px; }
 .line.pick b { flex: 1 1 auto; font-weight: 600; }
+button.fact.set { align-self: flex-start; align-items: center; min-height: 44px; margin: -6px -10px; padding: 6px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.12); color: inherit; text-align: left; flex-wrap: wrap; }
+button.fact.set .ic { margin-top: 0; }
+.tbc { padding: 2px 8px; border-radius: 9px; background: var(--lit); color: var(--onlit); font-size: 11px; font-weight: 700; letter-spacing: 0.02em; }
+input.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 600 20px var(--body); }
 .crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
@@ -426,7 +430,7 @@ const SCRIPT = String.raw`
     s.items.forEach(function (item) { box.appendChild(row(item)); });
     return box;
   }
-  var pend = {}, labelNow = null;
+  var pend = {}, labelNow = null, timeNow = null;
   function pick(cls, on, what, under, n, state, tap) {
     var li = el("li");
     var b = btn(null, "pick " + cls, tap);
@@ -649,7 +653,9 @@ const SCRIPT = String.raw`
   // The top: the whole of it on the first view; under a tab, only the name and how long is left.
   function hero(page, head, small) {
     var box = el("div", null, "hero" + (small ? " small" : ""));
-    var at = head.at ? new Date(head.at) : null;
+    // The time of day as they just set it, until the app answers.
+    var set = timeNow && head.at ? head.at.replace(/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?/, "T" + timeNow + ":00") : head.at;
+    var at = set ? new Date(set) : null;
     if (at && isNaN(at)) at = null;
     var many = (page.others || []).length;
     var top = el("div", null, "topbar");
@@ -665,11 +671,11 @@ const SCRIPT = String.raw`
       top.appendChild(eta);
     } else if (head.can_set && head.labels && head.labels.length) {
       // The label as they just set it, until the app answers.
-      var set = labelNow || head.label || "Set";
-      var pill = btn(null, "pill", function () { haptic("tap"); labels(head, set); });
-      pill.appendChild(el("span", set));
+      var lab = labelNow || head.label || "Set";
+      var pill = btn(null, "pill", function () { haptic("tap"); labels(head, lab); });
+      pill.appendChild(el("span", lab));
       pill.appendChild(icon("chev"));
-      pill.setAttribute("aria-label", "Change: " + set);
+      pill.setAttribute("aria-label", "Change: " + lab);
       top.appendChild(pill);
     } else if (head.label) top.appendChild(el("span", head.label, "pill"));
     box.appendChild(top);
@@ -686,7 +692,14 @@ const SCRIPT = String.raw`
     if (head.subtitle) box.appendChild(el("div", head.subtitle, "sub"));
     if (at || head.place) {
       var facts = el("div", null, "facts");
-      if (at) { var f1 = el("div", null, "fact"); f1.appendChild(icon("cal")); f1.appendChild(el("span", dayTime(at))); facts.appendChild(f1); }
+      if (at) {
+        var f1 = head.can_time ? btn(null, "fact set", function () { haptic("tap"); times(set); }) : el("div", null, "fact");
+        f1.appendChild(icon("cal"));
+        f1.appendChild(el("span", dayTime(at)));
+        if (head.tbc && !timeNow) f1.appendChild(el("span", "To be confirmed", "tbc"));
+        if (head.can_time) { f1.appendChild(icon("chev")); f1.setAttribute("aria-label", "Set the time: " + dayTime(at)); }
+        facts.appendChild(f1);
+      }
       if (head.place) { var f2 = el("div", null, "fact where"); f2.appendChild(icon("pin")); f2.appendChild(el("span", head.place)); facts.appendChild(f2); }
       box.appendChild(facts);
     }
@@ -710,6 +723,31 @@ const SCRIPT = String.raw`
       if (l === now) r.appendChild(el("span", "Now", "here"));
       box.appendChild(r);
     });
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
+  // The time of day at the top, to set another: on the page's own clock, the same day.
+  function times(at) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Set the time");
+    box.appendChild(el("h3", "Set the time"));
+    var inp = el("input", null, "clock");
+    inp.type = "time";
+    inp.setAttribute("aria-label", "Time");
+    inp.value = (/T(\d{2}:\d{2})/.exec(at) || [])[1] || "";
+    box.appendChild(inp);
+    box.appendChild(btn("Save", "go", function () {
+      var v = inp.value.slice(0, 5);
+      if (!/^\d{2}:\d{2}$/.test(v)) return;
+      pages(false);
+      timeNow = v;
+      mark("#time", v, true);
+    }));
     sheet.appendChild(box);
     document.body.appendChild(sheet);
     back();
@@ -754,7 +792,7 @@ const SCRIPT = String.raw`
     cur = id === first ? null : id;
     late = null;
     pend = {};
-    labelNow = null;
+    labelNow = null; timeNow = null;
     lists.reset();
     window.scrollTo(0, 0);
     load(false);
@@ -988,7 +1026,7 @@ const SCRIPT = String.raw`
     // No longer theirs to change, or gone: shown as it now is.
     if (bad) {
       pend = {};
-      labelNow = null;
+      labelNow = null; timeNow = null;
       listState = "";
       haptic("error");
       oops(bad === "gone" ? "That didn't save." : bad);
@@ -1002,13 +1040,13 @@ const SCRIPT = String.raw`
   var fade = null;
   function saved() {
     Object.keys(pend).forEach(function (k) { pend[k] = "saved"; });
-    labelNow = null;
+    labelNow = null; timeNow = null;
     if (listState) listState = "saved";
     clearTimeout(fade);
     fade = setTimeout(function () {
       if (waiting) return;
       pend = {};
-      labelNow = null;
+      labelNow = null; timeNow = null;
       listState = "";
       if (shown && !lists.busy()) draw(shown);
     }, 1800);

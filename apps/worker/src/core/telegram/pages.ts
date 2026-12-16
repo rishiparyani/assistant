@@ -35,6 +35,10 @@ export type PageBlock =
       label?: string;
       /** The labels it may take: with them, people in the group (not its guests) change the label from the page. */
       labels?: string[];
+      /** The time of day is a guess: shown as "to be confirmed" until someone in the group sets it. */
+      tbc?: boolean;
+      /** People in the group (not its guests) may change the time of day, from the page or by asking the bot. */
+      time_open?: boolean;
     }
   /** A button that opens a link (a map, a document). */
   | ({ type: "button"; text: string; url: string } & Tab)
@@ -224,6 +228,31 @@ export interface PageBody {
 
 /** The name a change of the header's label is kept under, where marks are kept by block. */
 export const LABEL_SLOT = "#label";
+/** The same for a change of the header's time of day. */
+export const TIME_SLOT = "#time";
+
+/** A moment as written on a page, with its day, time of day and offset apart; null for any other shape. */
+const MOMENT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Whether the people of the group may change a header's time of day. */
+export const timeOpen = (b: PageBlock): boolean =>
+  b.type === "header" && !!(b.tbc || b.time_open) && MOMENT.test(b.at ?? "");
+
+/** The same day and offset at another time of day ("18:30"); null when either is not in the shape kept. */
+export function atTime(at: string, time: string): string | null {
+  const m = MOMENT.exec(at);
+  const t = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  return m && t ? `${m[1]}T${time}:00${m[3]}` : null;
+}
+
+/** A time of day as people read it ("6:30 PM"). */
+export function clock(time: string): string {
+  const [h, m] = time.split(":").map(Number) as [number, number];
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+/** The time of day a moment is written with ("18:30"), or null. */
+export const timeOf = (at: string): string | null => MOMENT.exec(at)?.[2] ?? null;
 
 export const BLOCKS_MAX = 30;
 
@@ -309,8 +338,8 @@ export interface PageLive {
 const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
 export type BlockView =
-  /** `can_set`: the person looking may change the label to another of its `labels`. */
-  | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean })
+  /** `can_set`: the person looking may change the label to another of its `labels`; `can_time`: its time of day. */
+  | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean })
   | Exclude<
       PageBlock,
       { type: "choices" } | { type: "checklist" } | { type: "list" } | { type: "polls" } | { type: "events" }
@@ -348,7 +377,12 @@ export function blocksView(
   const on = marks.filter((m) => m.on);
   const tab = (b: PageBlock) => ("tab" in b && b.tab ? { tab: b.tab } : {});
   return blocks.map((b): BlockView => {
-    if (b.type === "header") return b.labels?.length ? { ...b, can_set: rights.canEdit } : b;
+    if (b.type === "header")
+      return {
+        ...b,
+        ...(b.labels?.length ? { can_set: rights.canEdit } : {}),
+        ...(timeOpen(b) ? { can_time: rights.canEdit } : {}),
+      };
     if (b.type === "polls")
       return { type: "polls", ...(b.heading ? { heading: b.heading } : {}), ...tab(b), polls: live.polls };
     if (b.type === "events")
@@ -439,7 +473,8 @@ export function plainSections(
         b.subtitle,
         b.label,
         b.labels?.length ? `Its label can be changed to: ${b.labels.join(", ")}` : null,
-        b.at ? `When: ${b.at}` : null,
+        b.at ? `When: ${b.at}${b.tbc ? " (the time of day is a guess, to be confirmed)" : ""}` : null,
+        timeOpen(b) ? "Its time of day can be changed" : null,
         b.place ? `Where: ${b.place}` : null,
       ].filter((x): x is string => !!x);
       if (items.length) out.push({ items });

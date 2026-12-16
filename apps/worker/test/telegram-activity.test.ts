@@ -551,4 +551,127 @@ describe("Telegram groups: what people did", () => {
     expect((await ask(ANU, set("Confirmed"))).join(" ")).toContain("already says Confirmed");
     expect(kept.activity.filter((a) => a.kind === "label")).toHaveLength(1);
   });
+  it("a time that is a guess says so until someone in the group sets it, on the page or by asking the bot", async () => {
+    const me = await signUp("Test Tele Time");
+    const { chat, group } = await link(me);
+    await call(`/api/telegram/groups/${group.id}/replies`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { on: true },
+      idempotencyKey: "tele-time-on",
+    });
+    await hook(said(chat, 900, "I'm here", { from: ANU }));
+    await hook(said(chat, 901, "Me too", { from: BIJU }));
+    const make = async (key: string, header: Record<string, unknown>) => {
+      const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: { title: "Residents' meeting", notify: true, blocks: [{ type: "header", ...header }] },
+        idempotencyKey: key,
+      });
+      expect(made.status).toBe(201);
+      const { page } = await json<{ page: { id: string; link: string } }>(made);
+      return { id: page.id, param: new URL(page.link).searchParams.get("startapp")! };
+    };
+    const guess = await make("tele-time-guess", { at: "2031-03-08T18:00:00+05:30", tbc: true });
+    const fixed = await make("tele-time-fixed", { at: "2031-03-08T18:00:00+05:30" });
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: "tele-time-guests",
+    });
+    const mark = async (
+      p: { param: string },
+      who: { id: number; first_name: string },
+      item: string,
+      seq: number,
+    ) =>
+      call(`${APP}/mark`, {
+        body: {
+          init_data: await initData(who.id, p.param, who.first_name),
+          block: "#time",
+          item,
+          on: true,
+          seq,
+        },
+      });
+    type Top = { at?: string; tbc?: boolean; time_open?: boolean; can_time?: boolean };
+    const top = async (p: { param: string }, who: { id: number; first_name: string }) =>
+      (
+        await json<{ page: { blocks: Top[] } }>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, p.param, who.first_name) } }),
+        )
+      ).page.blocks[0]!;
+
+    // A guess is the group's to set, never a guest's; a time nobody opened is nobody's to change.
+    expect(await top(guess, ANU)).toMatchObject({ tbc: true, can_time: true });
+    expect(await top(guess, BIJU)).toMatchObject({ tbc: true, can_time: false });
+    expect((await top(fixed, ANU)).can_time).toBeUndefined();
+    expect((await mark(guess, BIJU, "19:30", 1)).status).toBe(404);
+    expect((await mark(fixed, ANU, "19:30", 1)).status).toBe(404);
+    // Not a time of day.
+    expect((await mark(guess, ANU, "25:00", 1)).status).toBe(404);
+    expect((await mark(guess, ANU, "7 pm", 2)).status).toBe(404);
+    expect(await top(guess, ANU)).toMatchObject({ at: "2031-03-08T18:00:00+05:30", tbc: true });
+
+    // Set: the same day and clock, no longer a guess, still theirs to change, and the group is told.
+    expect((await mark(guess, ANU, "19:30", 3)).status).toBe(200);
+    const now = await top(guess, BIJU);
+    expect(now).toMatchObject({ at: "2031-03-08T19:30:00+05:30", time_open: true });
+    expect(now.tbc).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(fakeSent.map((m) => m.text)).toContain(
+        `Test Anu set the time of "Residents' meeting" to 7:30 PM`,
+      ),
+    );
+    // The same tap delivered again, and an older one arriving late, change nothing.
+    await mark(guess, ANU, "19:30", 3);
+    await mark(guess, ANU, "08:00", 2);
+    expect((await top(guess, ANU)).at).toBe("2031-03-08T19:30:00+05:30");
+
+    // Asked of the bot: as the person who asked, under the same rule.
+    let n = 1000;
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    const ask = async (who: { id: number; first_name: string }, id: string, time: string) => {
+      const before = fakeSent.length;
+      await hook(
+        said(chat, ++n, `@fake_test_bot Test look up set_time {"page":"${id}","time":"${time}"}`, {
+          from: who,
+          entities: mention,
+        }),
+      );
+      expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+      await vi.waitFor(() => expect(fakeSent.length).toBeGreaterThan(before));
+      return fakeSent
+        .slice(before)
+        .map((m) => m.text)
+        .join(" ");
+    };
+    expect(await ask(BIJU, guess.id, "20:00")).toContain("only reads this group's pages");
+    expect(await ask(ANU, fixed.id, "20:00")).toContain("can't be changed from here");
+    expect(await ask(ANU, guess.id, "8 pm")).toContain("must be like 18:30");
+    expect((await top(guess, ANU)).at).toBe("2031-03-08T19:30:00+05:30");
+    expect(await ask(ANU, guess.id, "20:00")).toContain(`is now at 8:00 PM, the same day`);
+    expect((await top(guess, ANU)).at).toBe("2031-03-08T20:00:00+05:30");
+    expect(await ask(ANU, guess.id, "20:00")).toContain("already at 8:00 PM");
+    const kept = await json<Told>(
+      await call(`/api/telegram/groups/${group.id}/activity?page_id=${guess.id}`, { cookie: me.cookie }),
+    );
+    expect(kept.activity.filter((a) => a.kind === "time").map((a) => a.what)).toEqual([
+      { from: "19:30", to: "20:00" },
+      { from: "18:00", to: "19:30" },
+    ]);
+
+    // Changed through the account, the page keeps what it was sent; a guess confirmed as it stands is told too.
+    const again = await make("tele-time-again", { at: "2031-03-09T10:00:00+05:30", tbc: true });
+    expect((await mark(again, ANU, "10:00", 1)).status).toBe(200);
+    expect((await top(again, ANU)).tbc).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(fakeSent.map((m) => m.text)).toContain(
+        `Test Anu confirmed the time of "Residents' meeting": 10:00 AM`,
+      ),
+    );
+  });
 });

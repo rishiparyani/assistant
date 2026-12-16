@@ -31,12 +31,17 @@ function inZone(y: number, m: number, d: number, h: number, min: number, timezon
 }
 
 /**
- * The moment a run's answers name: its first date step, at the time of its first time step
- * (the start of the day without one). Read from the answers in the words the app itself
- * wrote for a day or a time tapped ("Sun 20 Dec", "Fri 2 Jan 2027", "7:30 PM"); an answer
- * someone typed in other words names no moment (null), and nothing is guessed from it.
+ * The moment a run's answers name: its first date step, at the time of its first time step.
+ * Without one, at the time a choice stands for (a choice step's `times`), which is then only
+ * `rough`; without that either, the start of the day. Read from the answers in the words the
+ * app itself wrote for a day or a time tapped ("Sun 20 Dec", "Fri 2 Jan 2027", "7:30 PM"); an
+ * answer someone typed in other words names no moment (null), and nothing is guessed from it.
  */
-export function whenOf(spec: FormSpec, answers: (string | null)[], now: Date): string | null {
+export function momentOf(
+  spec: FormSpec,
+  answers: (string | null)[],
+  now: Date,
+): { at: string; rough: boolean } | null {
   const of = (kind: string) => {
     const i = spec.steps.findIndex((s, k) => s.kind === kind && answers[k]);
     return i < 0 ? null : answers[i]!;
@@ -60,9 +65,23 @@ export function whenOf(spec: FormSpec, answers: (string | null)[], now: Date): s
   const time = /^(\d{1,2}):(\d{2}) (AM|PM)$/.exec(said ?? "");
   // A time given in other words is not the start of the day.
   if (said && !time) return null;
-  const h = time ? (Number(time[1]) % 12) + (time[3] === "PM" ? 12 : 0) : 0;
-  return inZone(y, m, d, h, time ? Number(time[2]) : 0, spec.timezone);
+  if (time) {
+    const h = (Number(time[1]) % 12) + (time[3] === "PM" ? 12 : 0);
+    return { at: inZone(y, m, d, h, Number(time[2]), spec.timezone), rough: false };
+  }
+  // The time a choice stands for: the first choice step that has one for its answer.
+  for (const [k, s] of spec.steps.entries()) {
+    const answer = answers[k]?.trim().toLowerCase();
+    if (s.kind !== "choice" || !s.times || !answer) continue;
+    const hit = Object.entries(s.times).find(([c]) => c.trim().toLowerCase() === answer);
+    const clock = /^(\d{2}):(\d{2})$/.exec(hit?.[1] ?? "");
+    if (clock) return { at: inZone(y, m, d, Number(clock[1]), Number(clock[2]), spec.timezone), rough: true };
+  }
+  return { at: inZone(y, m, d, 0, 0, spec.timezone), rough: false };
 }
+
+export const whenOf = (spec: FormSpec, answers: (string | null)[], now: Date): string | null =>
+  momentOf(spec, answers, now)?.at ?? null;
 
 /** Every line of a block filled in; a line left empty goes, and so does a thing that needs one. */
 function filled(value: unknown, put: (s: string) => string, key = ""): unknown {
@@ -90,9 +109,17 @@ export function formPage(
 ): { title: string; blocks: PageBlock[]; pin: boolean; notify: boolean } | null {
   const page = run.spec.create.page;
   if (!page) return null;
-  const when = whenOf(run.spec, run.answers, now);
+  const moment = momentOf(run.spec, run.answers, now);
+  const when = moment?.at ?? null;
   const put = (s: string) => fill(s.replaceAll("{when}", when ?? ""), run.spec, run.answers);
-  const blocks = (filled(page.blocks, put) as PageBlock[]).filter((b) => {
+  // A header whose moment is only what a choice stands for says so, until someone sets the time.
+  const guessed = (b: PageBlock) => b.type === "header" && !!moment?.rough && !!b.at?.includes("{when}");
+  const blocks = (
+    filled(
+      page.blocks.map((b) => (guessed(b) ? { ...b, tbc: true } : b)),
+      put,
+    ) as PageBlock[]
+  ).filter((b) => {
     // Lists of lines, ticks or choices that came to nothing are left out; a list of rows may start empty.
     if (b.type === "lines" || b.type === "checklist")
       return b.items?.length > 0 && (b.type === "lines" || !!b.heading);
