@@ -1813,3 +1813,10 @@ The owner (through another session, "All five", the third): one tap saves a tab'
 - A `lines` block with `pdf: true` gets a PDF button; the sheet holds every `lines` block of that view (the same `tab`), under the page's title, so a text made of several headed parts is one file. Nothing else of the page is in it.
 - Made by the app by hand like a list's sheet (no new dependency), through the same short-lived link for someone in the group. Every word is kept: long lines break, long texts run to more pages.
 - The faces have only Western European letters; other signs are written plainly or left out. A text in another script needs a real type face in the app, which is its own decision.
+
+## 2026-12-16: A bar of tabs with every name
+
+The owner (through another session), on an iPhone with six tabs: the picked tab's name was cut ("Overvi…") and the last tabs all showed the same plain lines.
+
+- Every tab shows its drawing with its name under it, not only the picked one; no name is cut. When they do not all fit, the bar is moved sideways and the picked tab is brought into view.
+- A tab's drawing goes by the kind of thing its view starts with, never by its name (a name is the person's own words). Two views that would share a drawing get different ones.
