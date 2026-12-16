@@ -662,3 +662,68 @@ test("everything to tap on a list takes 44 px, in the full view and the compact 
   }
   await expectNoSideways(page);
 });
+
+test("a view's plain lines are saved as a sheet from its PDF button, and a failed try says so", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.route("https://telegram.org/**", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.saved = []; window.Telegram = { WebApp: { initData: "test", ready() {}, expand() {}, openLink() {}, downloadFile(f) { window.saved.push(f); } } };`,
+    }),
+  );
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          title: "Test weekend",
+          group: "Test group",
+          updated_at: "2026-01-05T10:00:00.000Z",
+          blocks: [
+            { type: "lines", heading: "Plan", items: ["Doors at six"] },
+            {
+              type: "lines",
+              heading: "What the hall should have ready",
+              tab: "Needs",
+              pdf: true,
+              items: ["Tables: two"],
+            },
+            { type: "lines", heading: "Helpers", tab: "Needs", items: ["Test Ada"] },
+          ],
+        },
+      },
+    }),
+  );
+  const asked: unknown[] = [];
+  let fail = true;
+  await page.route("**/api/telegram/app/pdf", async (route) => {
+    asked.push((route.request().postDataJSON() as { block: unknown }).block);
+    if (fail) return route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "x" } } });
+    await route.fulfill({ json: { url: "https://example.com/sheet", name: "Test weekend.pdf" } });
+  });
+
+  await page.goto("/api/telegram/app");
+  // The first view has no such button: nothing there asks for one.
+  await expect(page.getByText("Doors at six")).toBeVisible();
+  await expect(page.getByRole("button", { name: "PDF" })).toHaveCount(0);
+  await page.getByRole("tab", { name: /Needs/ }).click();
+  const save = page.getByRole("button", { name: "PDF" });
+  // One button for the view, on the block that asks for it; big enough to tap, beside a long heading.
+  await expect(save).toHaveCount(1);
+  const box = (await save.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+  await save.click();
+  await expect(page.getByText("Couldn't make the PDF. Try again.")).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { saved: unknown[] }).saved.length)).toBe(0);
+  fail = false;
+  await save.click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { saved: unknown[] }).saved))
+    .toEqual([{ url: "https://example.com/sheet", file_name: "Test weekend.pdf" }]);
+  expect(asked).toEqual(["#lines:Needs", "#lines:Needs"]);
+  expect(errors).toEqual([]);
+});

@@ -1238,6 +1238,69 @@ describe("Telegram groups: pages", () => {
     expect((await at(two.id)).status).toBe(404);
   });
 
+  it("makes a view's plain lines into a sheet when one of them says so, every word of them", async () => {
+    const me = await signUp("Test Tele Page Lines Sheet");
+    const { chat, group } = await link(me);
+    const long = `Test power: ${"two sockets near the table and a long lead ".repeat(6)}end`;
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-lines-sheet-1", {
+        title: "Test fair",
+        sections: undefined,
+        blocks: [
+          { type: "header", place: "Test Hall" },
+          { type: "lines", heading: "Plan", items: ["Not for the sheet"] },
+          { type: "lines", heading: "Stall", tab: "Needs", pdf: true, items: ["Tables: 2 (café ♭)", long] },
+          {
+            type: "lines",
+            heading: "Helpers",
+            tab: "Needs",
+            items: Array.from({ length: 58 }, (_, i) => `Test helper ${i + 1}`),
+          },
+          { type: "lines", heading: "Elsewhere", tab: "Other", items: ["Another view"] },
+        ],
+      }),
+    );
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const init = () => initData(ANU.id, paramOf(page.link), { name: "Test Anu" });
+    const ask = async (block: unknown) => call(`${APP}/pdf`, { body: { init_data: await init(), block } });
+    // Only a view where a block says so: not the first view, not another tab, not a made-up one.
+    expect((await ask("#lines:")).status).toBe(404);
+    expect((await ask("#lines:Other")).status).toBe(404);
+    expect((await ask("#lines:Nowhere")).status).toBe(404);
+    const made = await ask("#lines:Needs");
+    expect(made.status).toBe(200);
+    const { url, name } = await json<{ url: string; name: string }>(made);
+    expect(name).toBe("Test fair.pdf");
+    const file = await call(new URL(url).pathname);
+    expect(file.status).toBe(200);
+    expect(file.headers.get("content-type")).toBe("application/pdf");
+    const text = String.fromCharCode(...new Uint8Array(await file.arrayBuffer()));
+    expect(text.startsWith("%PDF-1.4")).toBe(true);
+    expect(text).toContain("(Test fair)");
+    expect(text).toContain("(STALL)");
+    expect(text).toContain("(HELPERS)");
+    // A name before a colon is set apart; signs the faces lack are written plainly.
+    expect(text).toContain("(Tables:)");
+    expect(text).toContain("(2 \\(caf\xe9 b\\))");
+    // Every word is there: a long line is broken, never cut, and the sheet runs to a second page.
+    expect(text).not.toContain("...");
+    expect(text.match(/long lead/g)?.length ?? 0).toBeGreaterThanOrEqual(1);
+    expect(text).toContain("end)");
+    expect(text).toContain("(Test helper 58)");
+    expect(text).toContain("/Count 2");
+    expect(text).not.toContain("Not for the sheet");
+    expect(text).not.toContain("Another view");
+    // No line runs past the sheet's right edge (by the faces' own widths, roughly 5.3 a letter at this size).
+    for (const m of text.matchAll(/\/F1 11\.00 Tf [\d.]+ g ([\d.]+) [\d.]+ Td \((.*)\) Tj/g))
+      expect(Number(m[1]) + m[2]!.length * 4.2).toBeLessThan(560);
+    const xref = Number(/startxref\n(\d+)\n%%EOF/.exec(text)![1]);
+    expect(text.slice(xref, xref + 4)).toBe("xref");
+    const offsets = [...text.slice(xref).matchAll(/^(\d{10}) 00000 n /gm)].map((m) => Number(m[1]));
+    offsets.forEach((o, i) => expect(text.slice(o, o + `${i + 1} 0 obj`.length)).toBe(`${i + 1} 0 obj`));
+    fakeMembers.delete(`${chat.id}:${ANU.id}`);
+    forgetMembers();
+  });
+
   it("makes a list into a sheet to print, through a link that works for a few minutes and only for someone in the group", async () => {
     const me = await signUp("Test Tele Page Sheet");
     const { chat, group } = await link(me);

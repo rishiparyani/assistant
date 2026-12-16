@@ -22,8 +22,8 @@ import {
 import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "./service.ts";
 import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
-import { listPdf } from "./page-pdf.ts";
-import { ListEditSchema } from "./pages.ts";
+import { linesPdf, listPdf } from "./page-pdf.ts";
+import { LINES_SHEET, ListEditSchema, type BlockView } from "./pages.ts";
 import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
 import { isAdmin } from "../admin/service.ts";
 import {
@@ -831,7 +831,11 @@ export const telegramRoutes = new Hono<AppEnv>()
     } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
-    if (!page?.blocks.some((b) => b.type === "list" && b.key === block)) return none();
+    if (
+      !page ||
+      !(linesOf(page.blocks, block) ?? page.blocks.some((b) => b.type === "list" && b.key === block))
+    )
+      return none();
     const token = await fileToken(c.env, { key: where.key, page: where.pageId, block, who: who.userId });
     if (!token) return none();
     const name = `${
@@ -855,13 +859,16 @@ export const telegramRoutes = new Hono<AppEnv>()
     } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
+    const lines = page ? linesOf(page.blocks, what.block) : null;
     const list = page?.blocks.find((b) => b.type === "list" && b.key === what.block);
-    if (!page || !list || list.type !== "list") return none();
+    if (!page || !(lines ?? (list && list.type === "list"))) return none();
     const head = page.blocks.find((b) => b.type === "header");
     const under = [page.group, head?.type === "header" ? head.place : null]
       .filter(Boolean)
       .join("  \u00b7  ");
-    const pdf = listPdf(page.title, under, list);
+    const pdf = lines
+      ? linesPdf(page.title, under, lines)
+      : listPdf(page.title, under, list as Extract<typeof list, { type: "list" }>);
     return c.body(pdf.buffer as ArrayBuffer, 200, {
       "content-type": "application/pdf",
       "content-disposition": 'attachment; filename="list.pdf"',
@@ -869,6 +876,17 @@ export const telegramRoutes = new Hono<AppEnv>()
       "x-content-type-options": "nosniff",
     });
   });
+
+/**
+ * The plain lines of one of a page's views, when asked for as a sheet (`LINES_SHEET` and the
+ * view's tab) and one of them says it may be saved: every block of lines there, in order.
+ */
+function linesOf(blocks: BlockView[], asked: string): { heading?: string; items: string[] }[] | null {
+  if (!asked.startsWith(LINES_SHEET)) return null;
+  const tab = asked.slice(LINES_SHEET.length);
+  const there = blocks.flatMap((b) => (b.type === "lines" && (b.tab ?? "") === tab ? [b] : []));
+  return there.some((b) => b.pdf) ? there.map((b) => ({ heading: b.heading, items: b.items })) : null;
+}
 
 /** The name a key to a page's photos and videos is made under, and how long it works. */
 const MEDIA_KEY = "#media";

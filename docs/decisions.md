@@ -1805,3 +1805,11 @@ The owner (through another session, "All five", the first of them): the evening 
 - What: the title, the time (with "to be confirmed" when it is a guess), the place, that day's dated things, and "Still to answer" with the people known in the group who have not answered the topic's newest question (buttons or a poll), mentioned so Telegram notifies them. Only what the page already shows; never money.
 - `remind_skip` names labels at which nothing is said (for instance one meaning it is off), read when the evening comes.
 - It does not depend on `notify`: a page can be quiet about changes and still say this.
+
+## 2026-12-16: A view's lines as a sheet
+
+The owner (through another session, "All five", the third): one tap saves a tab's text as a PDF to send on.
+
+- A `lines` block with `pdf: true` gets a PDF button; the sheet holds every `lines` block of that view (the same `tab`), under the page's title, so a text made of several headed parts is one file. Nothing else of the page is in it.
+- Made by the app by hand like a list's sheet (no new dependency), through the same short-lived link for someone in the group. Every word is kept: long lines break, long texts run to more pages.
+- The faces have only Western European letters; other signs are written plainly or left out. A text in another script needs a real type face in the app, which is its own decision.
