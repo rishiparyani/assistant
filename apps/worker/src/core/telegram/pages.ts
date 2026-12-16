@@ -762,7 +762,12 @@ export function plainSections(
         heading: b.heading,
         items: b.people.length
           ? b.people.map((p) => `${p.name}${p.role ? ` (${p.role})` : ""}: ${p.items.join("; ")}`)
-          : ["Nobody has written theirs yet; each person writes their own on the page"],
+          : ["Nobody has written theirs yet"],
+      });
+      out.push({
+        items: [
+          `In "${b.heading}" each person has their own lines, and theirs can be set for them when they ask`,
+        ],
       });
       continue;
     }

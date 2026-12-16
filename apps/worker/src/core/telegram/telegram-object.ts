@@ -4140,16 +4140,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const home = this.home();
     if (home) return home.stub.ownPage(pageId, viewer, own);
     if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    const went = this.setOwn(pageId, viewer, own);
+    if (went === "refused" || went === "bad" || went === "closed") return null;
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /** The change itself, for the page and for the bot asked in the chat; the caller has checked they are in the group. */
+  private setOwn(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    own: { block: string; role: string; items: string[]; seq: number },
+  ): "done" | "same" | "late" | "closed" | "refused" | "bad" {
     const role = own.role.trim().replace(/\s+/g, " ");
     const items = own.items.map((i) => i.trim().replace(/\s+/g, " ")).filter(Boolean);
+    if (!this.mayEdit(viewer.tgId)) return "refused";
     if (
-      !this.mayEdit(viewer.tgId) ||
       role.length > OWN_ROLE_MAX ||
       items.length > OWN_ITEMS_MAX ||
       items.some((i) => i.length > OWN_ITEM_MAX)
     )
-      return null;
-    const went = this.ctx.storage.transactionSync(() => {
+      return "bad";
+    return this.ctx.storage.transactionSync(() => {
       const page = this.pageRow(pageId)!;
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "own" && blockKey(b) === own.block);
@@ -4216,9 +4228,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       return "done";
     });
-    if (went === "closed") return null;
-    this.tellSoon();
-    return this.pageSeen(pageId, viewer.tgId);
   }
 
   /** The reminders set for the things to do of one block of a page (decision "Reminders of things to do"). */
@@ -4698,7 +4707,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     asked: { tgIds: number[]; topic: number | null },
     still: () => boolean,
   ): Promise<string | null> {
-    if (name !== "set_label" && name !== "set_time") return null;
+    if (name !== "set_label" && name !== "set_time" && name !== "set_own") return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
@@ -4727,6 +4736,48 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
+    if (name === "set_own") {
+      const asks = typeof a.block === "string" ? a.block.trim().toLowerCase() : "";
+      const blocks = ((JSON.parse(page.body) as PageBody).blocks ?? []).flatMap((b) =>
+        b.type === "own" ? [b] : [],
+      );
+      const block =
+        blocks.find((b) => blockKey(b)!.toLowerCase() === asks || b.heading.toLowerCase() === asks) ??
+        (blocks.length === 1 && !asks ? blocks[0] : undefined);
+      if (!block)
+        return blocks.length
+          ? `Not done: "${page.title}" has no such part. Its parts where each person has their own lines: ${blocks.map((b) => b.heading).join(", ")}.`
+          : `Not done: "${page.title}" has no part where each person has their own lines.`;
+      const key = blockKey(block)!;
+      if (!Array.isArray(a.items) || !a.items.every((i): i is string => typeof i === "string"))
+        return "Not done: give `items`, a list of their lines as they should now be. Nothing changed.";
+      const was = this.ownRows(pageId, key).find((r) => r.who === who.from_id);
+      // Written for them before: what they start from, as on the page.
+      const seed = (block.people ?? []).find(
+        (p) => p.name.trim().toLowerCase() === who.from_name.trim().toLowerCase(),
+      );
+      const role = typeof a.role === "string" ? a.role : (was?.role ?? seed?.role ?? "");
+      const set = this.setOwn(
+        pageId,
+        { tgId: who.from_id, name: who.from_name },
+        { block: key, role, items: a.items, seq: Date.now() },
+      );
+      const now = a.items.map((i) => i.trim()).filter(Boolean);
+      if (set === "done") {
+        this.tellSoon();
+        return now.length
+          ? `Done: ${who.from_name}'s lines in ${block.heading} are now: ${now.join("; ")}.`
+          : `Done: ${who.from_name}'s lines are off ${block.heading}.`;
+      }
+      if (set === "same")
+        return `Nothing to change: ${who.from_name}'s lines in ${block.heading} are already so.`;
+      if (set === "refused")
+        return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+      if (set === "bad")
+        return `Not done: at most ${OWN_ITEMS_MAX} lines of ${OWN_ITEM_MAX} letters each, and ${OWN_ROLE_MAX} for the word beside the name. Nothing changed.`;
+      if (set === "late") return "Not done: a newer change of theirs is already in. Nothing changed.";
+      return "Not done: that part is no longer on the page.";
+    }
     if (name === "set_time") {
       const time = typeof a.time === "string" ? a.time.trim().slice(0, 5) : "";
       const set = this.setTime(pageId, { tgId: who.from_id, name: who.from_name }, time, Date.now());
