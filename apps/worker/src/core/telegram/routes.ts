@@ -26,8 +26,10 @@ import { linesPdf, listPdf } from "./page-pdf.ts";
 import { LINES_SHEET, ListEditSchema, type BlockView } from "./pages.ts";
 import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
 import { isAdmin } from "../admin/service.ts";
+import { toAppError } from "../objects/errors.ts";
 import {
   BACKDROP_MAX,
+  BACKDROP_PUT,
   TELEGRAM_APP_PATH,
   readPageParam,
   telegramGroupOf,
@@ -649,6 +651,46 @@ export const telegramRoutes = new Hono<AppEnv>()
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     });
+  })
+  // The picture's bytes sent from outside Telegram, to an address the group's object signed for
+  // one person and one page for a few minutes (telegram_page_backdrop). The signature is read
+  // before any object is asked; the object checks again that the group is still theirs.
+  .on(["PUT", "POST"], `${TELEGRAM_APP_PATH}/backdrop/put/:token`, async (c) => {
+    const no = (status: 400 | 404 | 413, message: string) =>
+      c.json({ error: { code: status === 404 ? "not_found" : "validation_failed", message } }, status);
+    const what = await readFileToken(c.env, c.req.param("token"));
+    if (!what || !what.block.startsWith(`${BACKDROP_PUT}:`))
+      return no(404, "This address no longer works. Ask for a new one.");
+    const heavy = `That picture is too heavy. At most ${BACKDROP_MAX / 1000} KB: make it smaller first.`;
+    if (Number(c.req.header("content-length") ?? "0") > BACKDROP_MAX) return no(413, heavy);
+    const bytes = await c.req.arrayBuffer();
+    if (!bytes.byteLength) return no(400, "Send the picture's bytes as the body.");
+    if (bytes.byteLength > BACKDROP_MAX) return no(413, heavy);
+    try {
+      const out = await telegramGroupOf(c.env, what.key).setBackdrop(
+        { userId: what.who, source: "mcp" },
+        what.page,
+        bytes,
+        // The address is its own key: the same bytes sent again get the first answer and change
+        // nothing (not even over something newer); other bytes are refused.
+        `backdrop-put:${c.req.param("token").split(".")[1]}`,
+      );
+      return c.json({ kept: true, ...out }, 200, { "cache-control": "no-store" });
+    } catch (err) {
+      const known = toAppError(err);
+      if (!known) throw err;
+      if ((known.details as { reason?: string } | undefined)?.reason === "idempotency_key_reused")
+        return c.json(
+          {
+            error: {
+              code: "conflict",
+              message: "This address has already taken a picture. Ask for a new one.",
+            },
+          },
+          409,
+        );
+      return c.json(known.toJSON(), known.status);
+    }
   })
   // Someone marks something on the page they have open (a pick, a tick). The same proof and
   // the same check as reading it; the answer is the page as it now stands.
