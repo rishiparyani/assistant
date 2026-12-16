@@ -142,6 +142,22 @@ export const REPLY_TOOLS: ToolSpec[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "set_backdrop",
+      description:
+        "Put a picture behind the top of a page of this part of the chat (only for looks: it is shown soft and dark behind the title), or take it away. The picture is the one the person sent with their message to you, or the one in the message they replied to; you cannot see it and need not: the app finds it. Only the person who linked the group to the app may; the app checks and answers with what happened, so say that, kindly, to anyone else.",
+      parameters: {
+        type: "object",
+        properties: {
+          page: { type: "string", description: "The page's id, from the notes." },
+          clear: { type: "boolean", description: "True to take the picture away instead of setting one." },
+        },
+        required: ["page"],
+      },
+    },
+  },
 ];
 
 /** What a lookup found, as it is handed to the model: data, like the notes. */

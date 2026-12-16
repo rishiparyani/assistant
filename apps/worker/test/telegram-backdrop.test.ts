@@ -1,10 +1,10 @@
 // A picture chosen from a phone to go behind the top of a page (decision "A picture behind the
 // top, from a phone"). Fake data only: made-up people, and bytes that only start like a picture.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeMembers, fileToken, initDataHash } from "../src/core/telegram/client.ts";
+import { fakeFiles, fakeMembers, fakeSent, fileToken, initDataHash } from "../src/core/telegram/client.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
 
 /** Whoever sent the link code in the kit: the group's linker. */
@@ -253,5 +253,115 @@ describe("Telegram groups: a picture behind the top of a page, from a phone", ()
     await runInDurableObject(stubOf(chat), async (_o, state) => {
       expect(state.storage.sql.exec(`select count(*) as n from page_backdrop`).one().n).toBe(0);
     });
+  });
+  it("is set by the bot from a picture sent with the ask or replied to, for the linker alone", async () => {
+    const me = await signUp("Test Tele Backdrop Bot");
+    const { chat, group } = await link(me, newChat("Test Backdrop Bot Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    const turned = await call(`/api/telegram/groups/${group.id}/replies`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { on: true },
+      idempotencyKey: "tele-backdrop-bot-0",
+    });
+    expect(turned.status).toBe(200);
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { title: "Street party", notify: false, blocks: [{ type: "header", subtitle: "Bring a chair" }] },
+      idempotencyKey: "tele-backdrop-bot-1",
+    });
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    for (const p of [ANU, LINKER]) fakeMembers.add(`${chat.id}:${p.id}`);
+    const seen = async () =>
+      (
+        await json<{ page: { backdrop?: string } }>(
+          await call(`${APP}/page`, { body: { init_data: await initData(ANU.id, param, ANU.first_name) } }),
+        )
+      ).page.backdrop;
+    const file = async () =>
+      call(`${APP}/backdrop/file`, { body: { init_data: await initData(ANU.id, param, ANU.first_name) } });
+    fakeFiles.set("test-poster-large", new Uint8Array(JPEG));
+    fakeFiles.set("test-poster-other", new Uint8Array(PNG));
+    fakeFiles.set("test-notes", new Uint8Array([1, 2, 3, 4, 5, 6]));
+    const photo = (id: string) => [
+      { file_id: `${id}-thumb`, width: 90, height: 60, file_size: 900 },
+      { file_id: id, width: 1280, height: 853, file_size: 90_000 },
+      { file_id: `${id}-huge`, width: 2560, height: 1706, file_size: 900_000 },
+    ];
+    let n = 1000;
+    const mention = [{ type: "mention", offset: 0, length: 14 }];
+    type Who = { id: number; first_name: string };
+    const ask = async (
+      who: Who | null,
+      args: Record<string, unknown>,
+      extra: Record<string, unknown> = {},
+    ) => {
+      const before = fakeSent.length;
+      const words = `@fake_test_bot Test look up set_backdrop ${JSON.stringify({ page: page.id, ...args })}`;
+      const withPhoto = "photo" in extra || "document" in extra;
+      const base = said(chat, ++n, words, who ? { from: who } : {}).message as Record<string, unknown>;
+      if (withPhoto) delete base.text;
+      await hook({
+        message: {
+          ...base,
+          ...(withPhoto ? { caption: words, caption_entities: mention } : { entities: mention }),
+          ...extra,
+        },
+      });
+      expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+      await vi.waitFor(() => expect(fakeSent.length).toBeGreaterThan(before));
+      return fakeSent
+        .slice(before)
+        .map((m) => m.text)
+        .join(" ");
+    };
+
+    // Someone else, even with a picture: told who may, nothing set.
+    expect(await ask(ANU, {}, { photo: photo("test-poster-large") })).toContain("is not that person");
+    expect(await seen()).toBeUndefined();
+    // The linker with no picture anywhere; with something that isn't one; with one Telegram can't give.
+    expect(await ask(null, {})).toContain("there is no picture to use");
+    expect(
+      await ask(null, {}, { document: { file_id: "test-notes", mime_type: "image/png", file_size: 6 } }),
+    ).toContain("could not give that picture");
+    expect(await ask(null, {}, { photo: photo("test-gone") })).toContain("could not give that picture");
+    // A picture sent as a file that is too heavy is not one to use.
+    expect(
+      await ask(null, {}, { document: { file_id: "test-big", mime_type: "image/jpeg", file_size: 900_000 } }),
+    ).toContain("there is no picture to use");
+    expect(await seen()).toBeUndefined();
+
+    // The linker with a photo: the largest size that fits goes behind the top.
+    expect(await ask(null, {}, { photo: photo("test-poster-large") })).toContain(
+      'Done: that picture is now behind the top of "Street party".',
+    );
+    const v = await seen();
+    expect(v).toBeTruthy();
+    expect([...new Uint8Array(await (await file()).arrayBuffer())]).toEqual(JPEG);
+
+    // A picture someone else posted, replied to by the linker with the ask.
+    await hook({
+      message: {
+        ...(said(chat, 2000, "", { from: ANU }).message as object),
+        text: undefined,
+        photo: photo("test-poster-other"),
+      },
+    });
+    expect(await ask(null, {}, { reply_to_message: { message_id: 2000, from: ANU } })).toContain("Done");
+    expect((await file()).headers.get("content-type")).toBe("image/png");
+    expect(await seen()).not.toBe(v);
+
+    // Taken away: not by someone else; by the linker; and then there is nothing to take.
+    expect(await ask(ANU, { clear: true })).toContain("is not that person");
+    expect(await seen()).toBeTruthy();
+    expect(await ask(null, { clear: true })).toContain("has no picture behind its top now");
+    expect(await seen()).toBeUndefined();
+    expect(await ask(null, { clear: true })).toContain("Nothing to change");
+
+    // A page that isn't in this part of the chat.
+    expect(
+      await ask(null, { page: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }, { photo: photo("test-poster-large") }),
+    ).toContain("no such page");
   });
 });

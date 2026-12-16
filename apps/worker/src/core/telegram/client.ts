@@ -594,6 +594,40 @@ async function askMember(env: TelegramClientEnv, chatId: string, userId: string)
   }
 }
 
+/** TESTS ONLY: files people "sent", by Telegram's id for each. */
+export const fakeFiles = new Map<string, Uint8Array>();
+
+/**
+ * A file someone sent in a chat, by Telegram's id for it: its bytes, "heavy" when it weighs
+ * more than `max`, null when it can't be had (too old for Telegram to give, or no answer).
+ */
+export async function fetchFile(
+  env: TelegramClientEnv,
+  fileId: string,
+  max: number,
+): Promise<Uint8Array | "heavy" | null> {
+  if (isFake(env)) {
+    const had = fakeFiles.get(fileId);
+    return !had ? null : had.length > max ? "heavy" : had;
+  }
+  const token = tokenOf(env);
+  if (!token) return null;
+  try {
+    const f = await post<{ file_path?: string; file_size?: number }>(env, "getFile", { file_id: fileId });
+    if (!f.file_path) return null;
+    if ((f.file_size ?? 0) > max) return "heavy";
+    const res = await fetch(`https://api.telegram.org/file/bot${token}/${f.file_path}`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return null;
+    if (Number(res.headers.get("content-length") ?? "0") > max) return "heavy";
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return bytes.length > max ? "heavy" : bytes;
+  } catch {
+    return null;
+  }
+}
+
 const hex = (buf: ArrayBuffer) =>
   [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 async function hmac(key: ArrayBuffer | Uint8Array, text: string): Promise<ArrayBuffer> {
