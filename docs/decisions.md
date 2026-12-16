@@ -1820,3 +1820,14 @@ The owner (through another session), on an iPhone with six tabs: the picked tab'
 
 - Every tab shows its drawing with its name under it, not only the picked one; no name is cut. When they do not all fit, the bar is moved sideways and the picked tab is brought into view.
 - A tab's drawing goes by the kind of thing its view starts with, never by its name (a name is the person's own words). Two views that would share a drawing get different ones.
+
+## 2026-12-16: Reminders the group sets
+
+The owner (through another session): "one day before the gig or rehearsal, 11 PM at night, and 1 hour before the event, whatever it is. So there should be 2 reminders, and the reminders should be customizable in the mini app. And if we want, we can remove a reminder also, we can add more reminders also. So there shouldn't be a limit on the reminders." This replaces "The evening before" of the same day (one line at six, only when a page asked).
+
+- Every page with a moment has reminders: for the header's `at` and for each item of an `events` block. Left alone they are two: the night before at eleven, and an hour before. A page can be made with others (`reminders`), or none (`remind: false`).
+- A reminder is so long before (`m<minutes>`) or at a time of day so many days before (`d<days>@HH:MM`), on the moment's own clock. As many as wanted: no limit.
+- Anyone in the group but its guests adds one or takes one off from the page (the Reminders card on its first view). A page written afresh through a tool keeps what the group set unless it says otherwise.
+- What is said: "Tomorrow: …" or "In 1 hour: …", the time (with "to be confirmed" when it is a guess), the place, and the people known in the group who have not answered what is asked about it, mentioned so Telegram tells them. Only what the page shows; never money. Nothing for a moment already begun, nothing while the header's label is one in `remind_skip`, each said once.
+- A dated thing on the page's own day is named in the page's night-before line instead of getting one of its own; an hour before, each has its own.
+- Generic: a page's moments, not a kind of event. No words of any trade in it.

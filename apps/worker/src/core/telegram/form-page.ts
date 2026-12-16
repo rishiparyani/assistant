@@ -111,7 +111,8 @@ export function formPage(
   blocks: PageBlock[];
   pin: boolean;
   notify: boolean;
-  remind: boolean;
+  remind?: boolean;
+  reminders?: string[];
   remind_skip: string[];
 } | null {
   const page = run.spec.create.page;
@@ -147,7 +148,8 @@ export function formPage(
     blocks: kept,
     pin: page.pin,
     notify: page.notify === true,
-    remind: page.remind === true,
+    ...(page.remind === false ? { remind: false } : {}),
+    ...(page.reminders ? { reminders: page.reminders } : {}),
     remind_skip: page.remind_skip ?? [],
   };
 }

@@ -73,7 +73,17 @@ button.pill .ic { width: 16px; height: 16px; }
 button.fact.set { align-self: flex-start; align-items: center; min-height: 44px; margin: -6px -10px; padding: 6px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.12); color: inherit; text-align: left; flex-wrap: wrap; }
 button.fact.set .ic { margin-top: 0; }
 .tbc { padding: 2px 8px; border-radius: 9px; background: var(--lit); color: var(--onlit); font-size: 11px; font-weight: 700; letter-spacing: 0.02em; }
-input.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 600 20px var(--body); }
+.rem .line .ic { color: var(--muted); }
+.rem .off { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.rem .go { margin-top: 12px; }
+.rem .state { flex: 0 0 auto; font-size: 13px; color: var(--muted); }
+.seg { display: flex; gap: 6px; margin: 14px 0 0; padding: 4px; border-radius: 18px; background: var(--soft); }
+.seg button { flex: 1 1 0; min-height: 44px; padding: 0 8px; border-radius: 14px; font-weight: 600; font-size: 14px; }
+.seg button[aria-pressed="true"] { background: var(--card); box-shadow: var(--shadow); }
+.pair { display: flex; gap: 10px; }
+.pair > * { flex: 1 1 0; min-width: 0; }
+select.clock { appearance: none; -webkit-appearance: none; font-size: 17px; }
+input.clock, select.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 600 20px var(--body); }
 .crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
@@ -292,6 +302,7 @@ const SCRIPT = String.raw`
     x: "M6 6l12 12M18 6L6 18",
     play: "M8 5.5v13l11-6.5z",
     bin: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+    bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0",
   };
   var SVG = "http://www.w3.org/2000/svg";
   function icon(name) {
@@ -473,7 +484,7 @@ const SCRIPT = String.raw`
     s.items.forEach(function (item) { box.appendChild(row(item)); });
     return box;
   }
-  var pend = {}, labelNow = null, timeNow = null;
+  var pend = {}, labelNow = null, timeNow = null, remNow = {};
   function pick(cls, on, what, under, n, state, tap) {
     var li = el("li");
     var b = btn(null, "pick " + cls, tap);
@@ -1068,6 +1079,113 @@ const SCRIPT = String.raw`
     document.body.appendChild(sheet);
     back();
   }
+  // A page's reminders: what the chat is told of its moments, and when. Those who may add
+  // one and take one off, as many as they like.
+  function remWords(r) {
+    var m = /^m(\d+)$/.exec(r), d = /^d(\d+)@(\d{2}):(\d{2})$/.exec(r);
+    if (m) {
+      var n = Number(m[1]), h = Math.floor(n / 60), rest = n % 60;
+      var span = n < 60 ? n + " min" : !rest ? (h % 24 === 0 ? h / 24 + (h === 24 ? " day" : " days") : h + (h === 1 ? " hour" : " hours")) : h + " h " + rest + " min";
+      return span + " before";
+    }
+    if (!d) return r;
+    var hh = Number(d[2]), day = d[1] === "0" ? "On the day" : d[1] === "1" ? "The day before" : Number(d[1]) + " days before";
+    return day + " at " + (hh % 12 || 12) + ":" + d[3] + (hh < 12 ? " AM" : " PM");
+  }
+  // How long before the page's moment one comes, to put them in order (for a page with
+  // no time of its own, as if it were in the evening).
+  function remLead(r, start) {
+    var m = /^m(\d+)$/.exec(r), d = /^d(\d+)@(\d{2}):(\d{2})$/.exec(r);
+    return m ? Number(m[1]) : d ? Number(d[1]) * 1440 + start - Number(d[2]) * 60 - Number(d[3]) : 0;
+  }
+  function reminders(page) {
+    var set = page.reminders;
+    if (!set) return null;
+    var items = set.items.filter(function (r) { return remNow[r] !== false; });
+    Object.keys(remNow).forEach(function (r) { if (remNow[r] === true && items.indexOf(r) < 0) items.push(r); });
+    var hm = /T(\d{2}):(\d{2})/.exec(headOf(page).at || ""), start = hm ? Number(hm[1]) * 60 + Number(hm[2]) : 1200;
+    items.sort(function (a, b) { return remLead(b, start) - remLead(a, start) || (a < b ? -1 : 1); });
+    if (!items.length && !set.can_set) return null;
+    var box = card("Reminders", items.length ? String(items.length) : "");
+    box.className += " rem";
+    if (!items.length) box.appendChild(row("None", "The chat is not reminded of this."));
+    items.forEach(function (r) {
+      var line = el("div", null, "line");
+      line.appendChild(icon("bell"));
+      var t = el("div", null, "tx");
+      t.appendChild(el("span", remWords(r)));
+      line.appendChild(t);
+      if (remNow[r] === true) line.appendChild(el("span", "Saving…", "state"));
+      else if (set.can_set) {
+        var off = btn(null, "off", function () { remNow[r] = false; mark("#remind", r, false); });
+        off.setAttribute("aria-label", "Take off: " + remWords(r));
+        off.appendChild(icon("x"));
+        line.appendChild(off);
+      }
+      box.appendChild(line);
+    });
+    if (items.length) box.appendChild(el("small", "Said in the chat, for the day and for each dated thing."));
+    if (set.can_set) {
+      var add = btn("Add a reminder", "go", function () { haptic("tap"); remAdd(items); });
+      add.insertBefore(icon("plus"), add.firstChild);
+      box.appendChild(add);
+    }
+    return box;
+  }
+  function remAdd(have) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Add a reminder");
+    box.appendChild(el("h3", "Add a reminder"));
+    var mode = "m", seg = el("div", null, "seg"), body = el("div");
+    var num = el("input", null, "clock"), unit = el("select", null, "clock");
+    num.type = "number"; num.inputMode = "numeric"; num.min = "1"; num.value = "2";
+    num.setAttribute("aria-label", "How long before");
+    [["60", "hours before"], ["1", "minutes before"]].forEach(function (u) { var o = el("option", u[1]); o.value = u[0]; unit.appendChild(o); });
+    unit.setAttribute("aria-label", "Hours or minutes");
+    var days = el("select", null, "clock"), time = el("input", null, "clock");
+    ["On the day", "The day before", "2 days before", "3 days before", "A week before"].forEach(function (w, i) { var o = el("option", w); o.value = String(i === 4 ? 7 : i); days.appendChild(o); });
+    days.value = "1";
+    days.setAttribute("aria-label", "Which day");
+    time.type = "time"; time.value = "20:00";
+    time.setAttribute("aria-label", "Time");
+    function fill() {
+      var pair = el("div", null, "pair");
+      if (mode === "m") { pair.appendChild(num); pair.appendChild(unit); } else { pair.appendChild(days); pair.appendChild(time); }
+      body.replaceChildren(pair);
+      [].forEach.call(seg.childNodes, function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-m") === mode ? "true" : "false"); });
+    }
+    [["m", "Before the start"], ["d", "At a time of day"]].forEach(function (m) {
+      var b = btn(m[1], null, function () { mode = m[0]; fill(); });
+      b.setAttribute("data-m", m[0]);
+      seg.appendChild(b);
+    });
+    box.appendChild(seg);
+    box.appendChild(body);
+    fill();
+    box.appendChild(btn("Add", "go", function () {
+      var r;
+      if (mode === "m") {
+        var n = Math.round(Number(num.value) * Number(unit.value));
+        if (!(n >= 1 && n <= 99999)) return oops("Give a number of " + (unit.value === "60" ? "hours" : "minutes") + ".");
+        r = "m" + n;
+      } else {
+        var v = time.value.slice(0, 5);
+        if (!/^\d{2}:\d{2}$/.test(v)) return oops("Give a time.");
+        r = "d" + days.value + "@" + v;
+      }
+      pages(false);
+      if (have.indexOf(r) >= 0) return oops("That reminder is already there.");
+      remNow[r] = true;
+      mark("#remind", r, true);
+    }));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
   // The group's other pages, to move to one.
   function pages(on) {
     if (sheet) { sheet.remove(); sheet = null; }
@@ -1108,7 +1226,7 @@ const SCRIPT = String.raw`
     cur = id === first ? null : id;
     late = null;
     pend = {};
-    labelNow = null; timeNow = null;
+    labelNow = null; timeNow = null; remNow = {};
     lists.reset();
     window.scrollTo(0, 0);
     load(false);
@@ -1235,6 +1353,7 @@ const SCRIPT = String.raw`
       if (b.type === "header" || (b.tab || "") !== sel) return;
       drawBlock(b).forEach(function (x) { pane.appendChild(x); });
     });
+    if (!sel) { var rem = reminders(page); if (rem) pane.appendChild(rem); }
     var foot = el("p", null, "foot");
     foot.appendChild(el("span", null, "dot" + (stale ? " off" : "")));
     foot.appendChild(document.createTextNode(stale ? "Couldn't look for changes. Showing what was last loaded." : "Up to date · looks again by itself"));
@@ -1350,7 +1469,7 @@ const SCRIPT = String.raw`
     // No longer theirs to change, or gone: shown as it now is.
     if (bad) {
       pend = {};
-      labelNow = null; timeNow = null;
+      labelNow = null; timeNow = null; remNow = {};
       listState = "";
       haptic("error");
       oops(bad === "gone" ? "That didn't save." : bad);
@@ -1364,13 +1483,13 @@ const SCRIPT = String.raw`
   var fade = null;
   function saved() {
     Object.keys(pend).forEach(function (k) { pend[k] = "saved"; });
-    labelNow = null; timeNow = null;
+    labelNow = null; timeNow = null; remNow = {};
     if (listState) listState = "saved";
     clearTimeout(fade);
     fade = setTimeout(function () {
       if (waiting) return;
       pend = {};
-      labelNow = null; timeNow = null;
+      labelNow = null; timeNow = null; remNow = {};
       listState = "";
       if (shown && !lists.busy()) draw(shown);
     }, 1800);
