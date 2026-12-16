@@ -743,6 +743,40 @@ export async function telegramNotes(ctx: UserCtx, i: { group_id: string }) {
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+export async function telegramPlaces(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).places(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function setTelegramPlace(
+  ctx: OpUserCtx,
+  i: { group_id: string; names: string[]; name?: string; address?: string; url?: string },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).setPlace(
+    { userId: ctx.user.id, source: ctx.source },
+    {
+      names: i.names,
+      ...(i.name ? { name: i.name } : {}),
+      ...(i.address ? { address: i.address } : {}),
+      ...(i.url ? { url: i.url } : {}),
+    },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function removeTelegramPlace(ctx: OpUserCtx, i: { group_id: string; place_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).removePlace(
+    { userId: ctx.user.id, source: ctx.source },
+    { placeId: i.place_id },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 export async function addTelegramNote(ctx: OpUserCtx, i: { group_id: string; text: string }) {
   const link = await myLink(ctx, i.group_id);
   const out = await telegramGroupOf(ctx.objects, link.chat_id).addNote(

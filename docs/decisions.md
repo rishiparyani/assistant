@@ -1931,3 +1931,14 @@ The owner (through another session): "I want to add the location of the rehearsa
 - Every place on a Telegram page is a button: the top's place and the place of each dated thing, also of things people add from the page. A tap opens Google Maps searching for the place's words (a link the page builds; the app looks nothing up and calls no service).
 - `place_url` (https) on the header and on a dated thing is a link of the place's own (the exact spot), set by whoever writes the page; when given, the tap goes there instead of the search.
 - The link opens outside the Mini App (`openLink`), so nothing of the page or the person goes with it but the place's words.
+
+## 2026-12-16: Places the group knows
+
+The owner (through another session), of a place the group calls by a short name a map would not find: "that wouldn't know, right?" The answer he took: a list of places per group.
+
+- A Telegram group keeps places it knows by a name of its own (`places` in the group's object): the names people write one by (one to six), what it is really called, its address, a link to it on a map. At least one of the last three.
+- On a page, a place written by exactly one of those names (or by what it is called), ignoring case and spare spaces, opens the map at the place's link, or else searching for what it is called and its address. Never a near match: words that only start alike search the map as written. A `place_url` on the page itself goes first.
+- A name belongs to one place. From a tool (`telegram_place_set`), names that already belong to one place write that place afresh; names of two places are not guessed between (candidates come back). From a page, a name taken is refused.
+- Whoever linked the group reads, sets and removes places with tools (`telegram_places`, `telegram_place_set`, `telegram_place_remove`, which asks first). Everyone in the group but its guests adds a place and takes one off in a page's Settings; the phone gives a new place its id, so a send repeated adds nothing and one taken off is not brought back. Taking off is a soft delete.
+- The bot's notes of a page say what a short name stands for ("Where: X (what it is called, address)").
+- Everyone in the group sees these, so they are places only, never anything private about a person. The audit log holds only how many there are.

@@ -120,6 +120,9 @@ import {
   OWN_NAME_MAX,
   ownKey,
   type OwnTo,
+  type PlaceRow,
+  PLACES_MAX,
+  PLACE_NAMES_MAX,
   type OwnRow,
   remindDue,
   remindersOf,
@@ -616,6 +619,21 @@ const MIGRATIONS: Migrations = [
     primary key (page_id, block)
   ) without rowid;
   `,
+  // The places the group knows by a name of its own (decision "Places the group knows"):
+  // the names people write one by (a JSON list), what it is really called, and where it is.
+  `
+  create table places (
+    id text primary key,
+    names text not null,
+    name text not null,
+    address text not null,
+    url text not null,
+    by text not null,
+    at text not null,
+    deleted_at text
+  ) without rowid;
+  create index places_live on places (deleted_at);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -845,6 +863,8 @@ export interface PageSeen {
   backdrop?: string;
   /** This person may choose that picture, or take it away: the group's linker alone. */
   can_backdrop?: boolean;
+  /** The places the group knows by a name of its own; `can_set`: this person may add one and take one off. */
+  places?: { items: PlaceRow[]; can_set: boolean };
   updated_at: string;
   /** For the person looking: the newest number any of their changes here carried. */
   seq?: number;
@@ -869,6 +889,7 @@ export type ActivityKind =
   | "own"
   | "backdrop"
   | "event"
+  | "place"
   | "todo";
 /** The most a picture behind the top of a page may weigh (the phone makes it small first). */
 export const BACKDROP_MAX = 600_000;
@@ -1445,6 +1466,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
+        this.sql.exec(`delete from places`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
@@ -3653,8 +3675,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
         own: (block) => this.ownRows(pageId, block),
         added: (block) => added.filter((r) => r.block === block),
         people: () => this.people(),
+        places: () => this.placeRows(),
       }),
       ...this.backdropSeen(pageId, viewer),
+      ...(viewer === null ? {} : { places: { items: this.placeRows(), can_set: this.mayEdit(viewer) } }),
       updated_at: page.updated_at,
       ...(viewer === null
         ? {}
@@ -5209,6 +5233,179 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       return "done";
     });
+  }
+
+  // ---- Places the group knows by a name of its own (decision "Places the group knows"). ----
+
+  private placeRows(): PlaceRow[] {
+    return this.sql
+      .exec<{
+        id: string;
+        names: string;
+        name: string;
+        address: string;
+        url: string;
+      }>(`select id, names, name, address, url from places where deleted_at is null order by id`)
+      .toArray()
+      .map((r) => ({ ...r, names: JSON.parse(r.names) as string[] }));
+  }
+
+  /** A place as it would be kept: tidied, or null when it says too little or too much. */
+  private placeTidy(p: { names: string[]; name?: string; address?: string; url?: string }) {
+    const tidy = (x: string | undefined) => (x ?? "").trim().replace(/\s+/g, " ");
+    // The same name in other letters is one name: the first way it was written.
+    const names = p.names
+      .map(tidy)
+      .filter((n, k, all) => n && all.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === k);
+    const name = tidy(p.name);
+    const address = tidy(p.address);
+    const url = (p.url ?? "").trim();
+    if (!names.length || names.length > PLACE_NAMES_MAX || names.some((n) => n.length > 60)) return null;
+    if (name.length > 100 || address.length > 200 || url.length > 500) return null;
+    if (url && !/^https:\/\/[^\s]+$/.test(url)) return null;
+    // A name alone says nothing a map could not be asked already.
+    if (!name && !address && !url) return null;
+    return { names, name, address, url };
+  }
+
+  /** The places that already go by one of these names (or are called so), but for one. */
+  private placeClash(names: string[], but: string | null): PlaceRow[] {
+    const lower = new Set(names.map((n) => n.toLowerCase()));
+    return this.placeRows().filter(
+      (r) => r.id !== but && [...r.names, r.name].some((n) => n && lower.has(n.toLowerCase())),
+    );
+  }
+
+  async places(userId: string): Promise<{ places: PlaceRow[] }> {
+    this.need(userId);
+    return { places: this.placeRows() };
+  }
+
+  /**
+   * Whoever linked the group sets a place: a new one, or the one that already goes by one of
+   * these names, written afresh. Names that belong to two places are not guessed between.
+   */
+  async setPlace(
+    actor: Actor,
+    input: { names: string[]; name?: string; address?: string; url?: string },
+    key: string | null,
+  ): Promise<{ place: PlaceRow; places: PlaceRow[] }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ place_set: input }), () => {
+      this.need(userId);
+      const p = this.placeTidy(input);
+      if (!p)
+        throw new ObjectError(
+          "validation_failed",
+          "A place needs a name people write it by, and what it is called, an address or an https link to a map",
+        );
+      const clash = this.placeClash(p.names, null);
+      if (clash.length > 1)
+        throw new ObjectError("ambiguous", "Those names belong to more than one place", {
+          candidates: clash.map((c) => ({ id: c.id, names: c.names, name: c.name })),
+        });
+      const had = clash[0];
+      if (!had && this.placeRows().length >= PLACES_MAX)
+        throw new ObjectError("conflict", `A group keeps at most ${PLACES_MAX} places`);
+      const id = had?.id ?? ulid();
+      this.sql.exec(
+        `insert into places (id, names, name, address, url, by, at) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         on conflict (id) do update set names = ?2, name = ?3, address = ?4, url = ?5`,
+        id,
+        JSON.stringify(p.names),
+        p.name,
+        p.address,
+        p.url,
+        userId,
+        nowIso(),
+      );
+      audit(this.sql, actor, {
+        action: "telegram.place_set",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never a place's words: only how many there are.
+        after: { places: this.placeRows().length },
+      });
+      return { place: { id, ...p }, places: this.placeRows() };
+    });
+  }
+
+  async removePlace(actor: Actor, input: { placeId: string }, key: string | null) {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ place_remove: input }), () => {
+      this.need(userId);
+      if (
+        this.sql.exec(
+          `update places set deleted_at = ? where id = ? and deleted_at is null`,
+          nowIso(),
+          input.placeId,
+        ).rowsWritten === 0
+      )
+        throw new ObjectError("not_found", "No such place in this group");
+      audit(this.sql, actor, {
+        action: "telegram.place_remove",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        after: { places: this.placeRows().length },
+      });
+      return { places: this.placeRows() };
+    });
+  }
+
+  /**
+   * Someone in the group adds a place from a page, or (with no `set`) takes one off; never a
+   * guest. The same check as reading the page. The phone gives the place its id: sent again
+   * it changes nothing, and one taken off is not brought back by an older send. A name that
+   * another place goes by is not taken. Null is every kind of "no".
+   */
+  async placePage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: { id: string; set?: { names: string[]; name?: string; address?: string; url?: string } },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.placePage(pageId, viewer, ask);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.mayEdit(viewer.tgId) || !/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    const p = ask.set ? this.placeTidy(ask.set) : null;
+    if (ask.set && !p) return null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const row = this.sql
+        .exec<{ deleted_at: string | null }>(`select deleted_at from places where id = ?`, ask.id)
+        .toArray()[0];
+      const by = { id: viewer.tgId, name: viewer.name };
+      if (p) {
+        if (row) return "same";
+        if (this.placeClash(p.names, null).length || this.placeRows().length >= PLACES_MAX) return "taken";
+        this.sql.exec(
+          `insert into places (id, names, name, address, url, by, at) values (?, ?, ?, ?, ?, ?, ?)`,
+          ask.id,
+          JSON.stringify(p.names),
+          p.name,
+          p.address,
+          p.url,
+          viewer.tgId,
+          nowIso(),
+        );
+      } else {
+        if (!row || row.deleted_at !== null) return "same";
+        this.sql.exec(`update places set deleted_at = ? where id = ?`, nowIso(), ask.id);
+      }
+      this.note(by, "place", { pageId }, { change: p ? "add" : "remove" });
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        {
+          action: p ? "telegram.place_add" : "telegram.place_off",
+          entityType: "telegram_page",
+          entityId: pageId,
+          after: {},
+        },
+      );
+      return "done";
+    });
+    if (went === "taken") return null;
+    return this.pageSeen(pageId, viewer.tgId);
   }
 
   /** The reminders set for the things to do of one block of a page (decision "Reminders of things to do"). */
@@ -7103,7 +7300,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       pages: pages.map((r) => ({
         id: r.id,
         title: r.title,
-        sections: plainSections(this.bodied(r.id, JSON.parse(r.body) as PageBody), this.pageMarks(r.id)),
+        sections: plainSections(
+          this.bodied(r.id, JSON.parse(r.body) as PageBody),
+          this.pageMarks(r.id),
+          false,
+          this.placeRows(),
+        ),
       })),
       entries: entries.map((r) => {
         const spec = JSON.parse(r.spec) as FormSpec;
@@ -7187,6 +7389,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           this.bodied(id, JSON.parse(page.body) as PageBody),
           this.pageMarks(id),
           true,
+          this.placeRows(),
         ).flatMap((s) => [...(s.heading ? [`  ${s.heading}`] : []), ...s.items.map((i) => `  - ${i}`)]),
       ].join("\n");
     }
@@ -8397,6 +8600,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
+        this.sql.exec(`delete from places`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);

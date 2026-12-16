@@ -32,6 +32,9 @@ import {
   setTelegramPersona,
   telegramNotes,
   addTelegramNote,
+  telegramPlaces,
+  setTelegramPlace,
+  removeTelegramPlace,
   removeTelegramNotes,
   setTelegramReplies,
   telegramReplies,
@@ -674,6 +677,42 @@ export const telegramOperations = [
     http: { method: "DELETE", path: "/telegram/groups/:group_id/notes/:note_id" },
     input: GroupRef.extend({ note_id: Id }),
     handler: (ctx, i) => removeTelegramNotes(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_places",
+    tool: "telegram_places",
+    description:
+      "The places a linked Telegram group knows by a name of its own: for each, the names people write it by, what it is really called, its address and its link to a map. On the group's pages a place written by one of those names opens the map at that place.",
+    kind: "read",
+    http: { method: "GET", path: "/telegram/groups/:group_id/places" },
+    input: GroupRef,
+    handler: (ctx, i) => telegramPlaces(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_place_set",
+    tool: "telegram_place_set",
+    description:
+      "Add a place a linked Telegram group knows by a name of its own, or write afresh the one that already goes by one of these names: `names` are what people write it by (one to six, for example [\"Asha's\"]), `name` what it is really called, `address` where it is, `url` an https link to it on a map; give at least one of the last three. On the group's pages, a place written by exactly one of those names (or by what it is called) then opens the map at `url`, or else searching for `name` and `address`, instead of searching for the short name; the bot is told what the short name stands for. Everyone in the group can see these, so only places, never anything private about a person. Names that already belong to two different places are not guessed between: you get the candidates.",
+    kind: "write",
+    http: { method: "PUT", path: "/telegram/groups/:group_id/places" },
+    input: GroupRef.extend({
+      names: z.array(z.string().trim().min(1).max(60)).min(1).max(6),
+      name: z.string().trim().max(100).optional(),
+      address: z.string().trim().max(200).optional(),
+      url: Https.optional(),
+    }),
+    handler: (ctx, i) => setTelegramPlace(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_place_remove",
+    tool: "telegram_place_remove",
+    description:
+      "Take one of the places a linked Telegram group knows off its list (its id from telegram_places). Pages that name it then search the map for the words written.",
+    kind: "write",
+    confirm: true,
+    http: { method: "DELETE", path: "/telegram/groups/:group_id/places/:place_id" },
+    input: GroupRef.extend({ place_id: Id }),
+    handler: (ctx, i) => removeTelegramPlace(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_notes_clear",

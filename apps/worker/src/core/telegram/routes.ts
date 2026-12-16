@@ -759,6 +759,59 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone adds a place the group knows by a name of its own, or takes one off. The same proof
+  // and check as reading the page; the answer is the page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/place`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+    const id = body?.id;
+    const p = body?.set as Record<string, unknown> | null | undefined;
+    if (
+      !who ||
+      !where ||
+      !short(id, 40) ||
+      (p != null &&
+        (typeof p !== "object" ||
+          !Array.isArray(p.names) ||
+          p.names.length > 20 ||
+          !p.names.every((n) => short(n, 300)) ||
+          (p.name !== undefined && !short(p.name, 600)) ||
+          (p.address !== undefined && !short(p.address, 1000)) ||
+          (p.url !== undefined && !short(p.url, 2000))))
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).placePage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        {
+          id,
+          ...(p != null
+            ? {
+                set: {
+                  names: p.names as string[],
+                  ...(p.name !== undefined ? { name: p.name as string } : {}),
+                  ...(p.address !== undefined ? { address: p.address as string } : {}),
+                  ...(p.url !== undefined ? { url: p.url as string } : {}),
+                },
+              }
+            : {}),
+        },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // The group's linker chooses a picture from their phone to go behind the top of the page, or
   // (with no `data`) takes it away. The same proof and check as reading the page; the group's
   // object decides whether they are the linker. The answer is the page as it now stands.
