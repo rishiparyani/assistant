@@ -32,6 +32,8 @@ export type PageBlock =
       at?: string;
       place?: string;
       image_url?: string;
+      /** A picture drawn behind the top of the page, under a shade: only for looks. */
+      backdrop_url?: string;
       label?: string;
       /** The labels it may take: with them, people in the group (not its guests) change the label from the page. */
       labels?: string[];
