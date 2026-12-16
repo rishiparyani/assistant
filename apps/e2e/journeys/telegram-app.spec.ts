@@ -853,3 +853,114 @@ test("a photo whose sending goes silent is not waited on for ever: it is picked 
   await expect(page.locator(".shot")).toHaveCount(2);
   await expect(page.locator(".up")).toHaveCount(0);
 });
+
+test("the bar of tabs: every name whole, every tab its own drawing, and moved sideways when there are too many to fit", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  const blocks = (names: string[]) => [
+    { type: "lines", heading: "Plan", items: ["Doors at six"] },
+    { type: "polls", heading: "Who is coming", tab: names[0], polls: [] },
+    { type: "checklist", key: "todo", heading: "To do", tab: names[1], items: ticks(new Set()) },
+    { type: "list", key: "order", heading: "Order", tab: names[2], rows: [{ id: "a", title: "Test soup" }] },
+    { type: "lines", heading: "Needs", tab: names[3], items: ["Tables: two"] },
+    { type: "media", key: "shots", heading: "Photos", tab: names[4], can_add: false, items: [] },
+  ];
+  let names = ["Who's in", "To do", "Setlist", "Rider", "Photos"];
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test weekend",
+          group: "Test group",
+          updated_at: at(0),
+          blocks: blocks(names),
+        },
+      },
+    }),
+  );
+  await page.goto("/api/telegram/app");
+  const tabs = page.getByRole("tab");
+  await expect(tabs).toHaveCount(6);
+  const look = () =>
+    tabs.evaluateAll((all) =>
+      all.map((t) => {
+        const words = t.querySelector("span")!;
+        const box = t.getBoundingClientRect();
+        return {
+          name: words.textContent,
+          cut: words.scrollWidth > words.clientWidth + 1 || words.getBoundingClientRect().width < 4,
+          drawing: t.querySelector("path")!.getAttribute("d"),
+          w: box.width,
+          h: box.height,
+          left: box.left,
+          right: box.right,
+        };
+      }),
+    );
+  // Six at phone width: all in view at once, each name whole, each big enough to tap, no two drawings the same.
+  for (const pick of ["Overview", "Rider", "Photos"]) {
+    await page.getByRole("tab", { name: pick }).click();
+    await expect(page.getByRole("tab", { name: pick })).toHaveAttribute("aria-selected", "true");
+    const seen = await look();
+    expect(seen.map((t) => t.name)).toEqual(["Overview", ...names]);
+    for (const t of seen) {
+      expect(t.cut, t.name!).toBe(false);
+      expect(t.w).toBeGreaterThanOrEqual(44);
+      expect(t.h).toBeGreaterThanOrEqual(44);
+      expect(t.left).toBeGreaterThanOrEqual(0);
+      expect(t.right).toBeLessThanOrEqual(390);
+    }
+    expect(new Set(seen.map((t) => t.drawing)).size).toBe(6);
+  }
+  await expectNoSideways(page);
+
+  // While something is being typed the bar is put away, and comes back after.
+  await page.evaluate(() => document.querySelector("main")!.classList.add("typing"));
+  await expect(page.getByRole("tablist")).toBeHidden();
+  await page.evaluate(() => document.querySelector("main")!.classList.remove("typing"));
+  await expect(page.getByRole("tablist")).toBeVisible();
+
+  // Long names, and two views that start with the same kind of thing: still whole, still each its own
+  // drawing; the bar is moved sideways, and the one picked is brought into view.
+  names = [
+    "Everyone who is coming",
+    "Things to do before",
+    "The order of the day",
+    "What the hall needs",
+    "More that it needs",
+  ];
+  await page.unroute("**/api/telegram/app/page");
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test weekend",
+          group: "Test group",
+          updated_at: at(1),
+          blocks: blocks(names).map((b) =>
+            b.type === "media" ? { type: "lines", heading: "More", tab: names[4], items: ["Chairs"] } : b,
+          ),
+        },
+      },
+    }),
+  );
+  await page.reload();
+  await expect(tabs).toHaveCount(6);
+  const last = page.getByRole("tab", { name: "More that it needs" });
+  await last.scrollIntoViewIfNeeded();
+  await last.click();
+  await expect(page.getByText("Chairs")).toBeVisible();
+  const seen = await look();
+  for (const t of seen) expect(t.cut, t.name!).toBe(false);
+  expect(new Set(seen.map((t) => t.drawing)).size).toBe(6);
+  const mine = seen.find((t) => t.name === "More that it needs")!;
+  expect(mine.left).toBeGreaterThanOrEqual(0);
+  expect(mine.right).toBeLessThanOrEqual(390);
+  await expectNoSideways(page);
+  expect(errors).toEqual([]);
+});

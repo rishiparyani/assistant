@@ -104,13 +104,15 @@ input.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; p
 .hero.small h1 { font-size: 24px; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* The dock: the way between the views, under the thumb. The open one says its name. */
-.tabs { position: fixed; left: 50%; bottom: calc(14px + var(--bottom)); z-index: 6; transform: translateX(-50%); display: flex; gap: 2px; max-width: calc(100vw - 24px); padding: 6px; border-radius: 30px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); }
-.tab { position: relative; flex: 0 1 auto; min-width: 48px; height: 48px; padding: 0 14px; border-radius: 24px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; font-size: 14px; white-space: nowrap; opacity: 0.72; }
-.tab > span { display: none; overflow: hidden; text-overflow: ellipsis; }
-.tab[aria-selected="true"] { flex: 1 1 auto; min-width: 0; opacity: 1; background: var(--lit); color: var(--onlit); }
-.tab[aria-selected="true"] > span { display: block; }
-.tab b { position: absolute; top: 4px; right: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--coral); color: #fff; font: 600 11px/18px var(--body); text-align: center; font-variant-numeric: tabular-nums; }
-.tab[aria-selected="true"] b { position: static; background: rgba(46, 31, 0, 0.16); color: var(--onlit); }
+/* The bar to move between a page's views: every one with its drawing and its name under it,
+   whole. With more than fit, the bar is moved sideways; no name is ever cut. */
+.tabs { position: fixed; left: 50%; bottom: calc(14px + var(--bottom)); z-index: 6; transform: translateX(-50%); display: flex; gap: 2px; max-width: calc(100vw - 24px); padding: 6px; border-radius: 30px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { position: relative; flex: 0 0 auto; min-width: 50px; height: 52px; padding: 0 5px; border-radius: 24px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-weight: 600; font-size: 11px; line-height: 1.1; letter-spacing: 0.01em; white-space: nowrap; opacity: 0.72; }
+.tab .ic { width: 20px; height: 20px; }
+.tab[aria-selected="true"] { opacity: 1; background: var(--lit); color: var(--onlit); }
+.tab b { position: absolute; top: 2px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--coral); color: #fff; font: 600 10.5px/17px var(--body); text-align: center; font-variant-numeric: tabular-nums; }
+/* While something is being typed the bar is put away: it would sit on the field above the keys. */
 .typing .tabs { display: none; }
 .pane { padding: 16px 14px 0; }
 
@@ -268,6 +270,14 @@ const SCRIPT = String.raw`
     list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
     cal: "M7 3v3M17 3v3M4 9h16M6 5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z",
     text: "M5 7h14M5 12h14M5 17h9",
+    image: "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM4 16l4.5-4.5 4 4 2.5-2.5L20 18M9 9.5h.01",
+    doc: "M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v4h4M9 12h6M9 16h6",
+    vote: "M5 6h4v4H5zM5 14h4v4H5zM13 8h6M13 16h6M6 16l1 1 2-2",
+    link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+    note: "M5 4h14a1 1 0 0 1 1 1v9l-6 6H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM20 14h-5a1 1 0 0 0-1 1v5",
+    flag: "M6 21V4M6 5h11l-2 4 2 4H6",
+    star: "M12 4l2.5 5.2 5.5.8-4 4 1 5.6-5-2.7-5 2.7 1-5.6-4-4 5.5-.8z",
+    tag: "M4 5a1 1 0 0 1 1-1h6l9 9-7 7-9-9zM8.5 8.5h.01",
     pin: "M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21zM12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5",
     expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     rows: "M4 6h16M4 10h16M4 14h16M4 18h16",
@@ -1189,9 +1199,14 @@ const SCRIPT = String.raw`
       // The way between the views: a dock at the foot of the screen, under the thumb.
       strip = el("div", null, "tabs");
       strip.setAttribute("role", "tablist");
+      // Each view has a drawing of its own: the one for what it starts with, or, when another
+      // view has that one already, the next that none has.
+      var drawn = { home: 1 }, spare = ["doc", "note", "flag", "star", "tag", "text", "link", "vote", "cal", "list", "check", "people", "image"];
       [""].concat(names).forEach(function (name) {
         var mine = blocks.filter(function (b) { return name ? b.tab === name : false; });
-        var kind = !name ? "home" : { polls: "people", checklist: "check", choices: "check", list: "list", events: "cal" }[mine[0] && mine[0].type] || "text";
+        var kind = !name ? "home" : { polls: "people", checklist: "check", choices: "vote", list: "list", events: "cal", media: "image", lines: "doc", button: "link" }[mine[0] && mine[0].type] || "doc";
+        if (name && drawn[kind]) kind = spare.filter(function (k) { return !drawn[k]; })[0] || kind;
+        drawn[kind] = 1;
         var t = btn(null, "tab", function () { pickTab(name); });
         t.setAttribute("role", "tab");
         t.setAttribute("aria-label", name || "Overview");
@@ -1228,7 +1243,7 @@ const SCRIPT = String.raw`
     if (strip) out.push(strip);
     main.replaceChildren.apply(main, out);
     var on = main.querySelector('.tab[aria-selected="true"]');
-    if (on && on.scrollIntoView) tg(function () { on.scrollIntoView({ block: "nearest", inline: "nearest" }); });
+    if (on && on.scrollIntoView) tg(function () { on.scrollIntoView({ block: "nearest", inline: "center" }); });
   }
 
   // ---- Talking to the app.
