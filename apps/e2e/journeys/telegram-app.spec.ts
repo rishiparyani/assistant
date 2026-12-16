@@ -759,8 +759,16 @@ test("photos and videos: added from the page through a dropped line, looked at l
 
   // When it can't be taken, the line says why and offers another try, or to leave it.
   start = "off";
-  await pick.setInputFiles({ name: "Test gate.png", mimeType: "image/png", buffer: Buffer.from("12") });
+  // (A long name with no spaces, as phones give: on one line, cut short, never a letter a row.)
+  await pick.setInputFiles({
+    name: "aaf045b7-d543-4423-8d0c-5f6e7a8b9c0d-test-0123456789.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("12"),
+  });
   await expect(line).toContainText("Photos and videos aren't set up for this group yet.");
+  expect((await line.locator(".tx span").first().boundingBox())!.height).toBeLessThan(30);
+  expect((await line.locator(".tx span").first().boundingBox())!.width).toBeGreaterThan(200);
+  await expectNoSideways(page);
   expect(
     (await line.getByRole("button", { name: "Try again" }).boundingBox())!.height,
   ).toBeGreaterThanOrEqual(44);

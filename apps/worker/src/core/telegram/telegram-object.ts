@@ -994,12 +994,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       migrate(this.sql, MIGRATIONS);
       // Once: pages put up before reminders were the usual thing get theirs to wait.
+      // (An object with no page writes nothing here: one never used must hold nothing.)
       if (getMeta(this.sql, "reminders_set") === null) {
-        for (const p of this.sql
+        const pages = this.sql
           .exec<{ id: string }>(`select id from pages where deleted_at is null`)
-          .toArray())
-          this.remindSet(p.id);
-        setMeta(this.sql, "reminders_set", "1");
+          .toArray();
+        for (const p of pages) this.remindSet(p.id);
+        if (pages.length) setMeta(this.sql, "reminders_set", "1");
       }
     });
   }

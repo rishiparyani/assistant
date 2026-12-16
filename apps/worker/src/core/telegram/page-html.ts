@@ -244,8 +244,10 @@ li:first-child > .pick { border-top: 0; }
 .ups { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 .up { display: flex; flex-direction: column; gap: 6px; }
 .up .tx { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
-.up .tx span { min-width: 0; overflow-wrap: anywhere; }
-.up .tx em { flex: 0 0 auto; font-style: normal; color: var(--muted); }
+.up .tx span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.up .tx em { flex: 0 1 auto; font-style: normal; color: var(--muted); text-align: right; }
+.up.bad > .tx:first-child { flex-direction: column; gap: 2px; }
+.up.bad > .tx:first-child em { text-align: left; }
 .up.bad .tx em { color: var(--bad, #c0392b); }
 .up button { align-self: flex-start; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-weight: 600; }
 .veil.view { align-items: stretch; background: #0d0a13; }
