@@ -132,7 +132,7 @@ describe("Telegram groups: a picture behind the top of a page, from a phone", ()
   it("is set and taken away from outside Telegram by whoever has the group linked, through an address that takes the bytes", async () => {
     const me = await signUp("Test Tele Backdrop Far");
     const other = await signUp("Test Tele Backdrop Other", "backdrop.other@example.com");
-    const { chat, group } = await link(me, newChat("Test Backdrop Far Lane"));
+    const { chat, group } = await link(me, { ...newChat("Test Backdrop Far Lane"), type: "group" });
     await hook(said(chat, 990, "I'm here", { from: ANU }));
     const made = await call(`/api/telegram/groups/${group.id}/pages`, {
       cookie: me.cookie,
@@ -203,7 +203,11 @@ describe("Telegram groups: a picture behind the top of a page, from a phone", ()
     const v = (await json<{ kept: boolean; backdrop: string }>(kept)).backdrop;
     expect(await seen()).toBe(v);
     expect([...new Uint8Array(await (await file()).arrayBuffer())]).toEqual(JPEG);
-    expect((await send(put, PNG, "POST")).status).toBe(200);
+    // The address takes one picture: other bytes are refused there, and a new address takes them.
+    expect((await send(put, PNG, "POST")).status).toBe(409);
+    expect(await seen()).toBe(v);
+    const put2 = new URL((await json<{ upload_url: string }>(await op({}))).upload_url).pathname;
+    expect((await send(put2, PNG, "POST")).status).toBe(200);
     expect((await file()).headers.get("content-type")).toBe("image/png");
 
     // A very small one as words; the same call again with its key changes nothing more.
@@ -223,14 +227,29 @@ describe("Telegram groups: a picture behind the top of a page, from a phone", ()
     expect((await op({ clear: true })).status).toBe(200);
     expect(await seen()).toBeUndefined();
     expect((await file()).status).toBe(404);
+    // An upload whose answer was lost, sent again after that: its first answer, and nothing put back.
+    const late = await send(put, JPEG);
+    expect(late.status).toBe(200);
+    expect((await json<{ backdrop: string }>(late)).backdrop).toBe(v);
+    expect(await seen()).toBeUndefined();
+
+    // Telegram gives the group another id: a new address still reaches where the page is kept.
+    const next = { ...chat, id: chat.id - 13_000_000, type: "supergroup" };
+    await hook({ message: { message_id: 9, date: 1_800_000_009, chat, migrate_to_chat_id: next.id } });
+    fakeMembers.add(`${next.id}:${ANU.id}`);
+    const put3 = new URL((await json<{ upload_url: string }>(await op({}))).upload_url).pathname;
+    const moved = await send(put3, PNG);
+    expect(moved.status).toBe(200);
+    expect(await seen()).toBe((await json<{ backdrop: string }>(moved)).backdrop);
 
     // The page taken down, or the group no longer theirs: the address takes nothing.
+    const put4 = new URL((await json<{ upload_url: string }>(await op({}))).upload_url).pathname;
     await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
       method: "DELETE",
       cookie: me.cookie,
       idempotencyKey: "tele-backdrop-far-3",
     });
-    expect((await send(put, JPEG)).status).toBe(404);
+    expect((await send(put4, JPEG)).status).toBe(404);
     await runInDurableObject(stubOf(chat), async (_o, state) => {
       expect(state.storage.sql.exec(`select count(*) as n from page_backdrop`).one().n).toBe(0);
     });

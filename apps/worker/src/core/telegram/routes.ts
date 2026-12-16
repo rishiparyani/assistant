@@ -659,7 +659,7 @@ export const telegramRoutes = new Hono<AppEnv>()
     const no = (status: 400 | 404 | 413, message: string) =>
       c.json({ error: { code: status === 404 ? "not_found" : "validation_failed", message } }, status);
     const what = await readFileToken(c.env, c.req.param("token"));
-    if (!what || what.block !== BACKDROP_PUT)
+    if (!what || !what.block.startsWith(`${BACKDROP_PUT}:`))
       return no(404, "This address no longer works. Ask for a new one.");
     const heavy = `That picture is too heavy. At most ${BACKDROP_MAX / 1000} KB: make it smaller first.`;
     if (Number(c.req.header("content-length") ?? "0") > BACKDROP_MAX) return no(413, heavy);
@@ -671,12 +671,24 @@ export const telegramRoutes = new Hono<AppEnv>()
         { userId: what.who, source: "mcp" },
         what.page,
         bytes,
-        null,
+        // The address is its own key: the same bytes sent again get the first answer and change
+        // nothing (not even over something newer); other bytes are refused.
+        `backdrop-put:${c.req.param("token").split(".")[1]}`,
       );
       return c.json({ kept: true, ...out }, 200, { "cache-control": "no-store" });
     } catch (err) {
       const known = toAppError(err);
       if (!known) throw err;
+      if ((known.details as { reason?: string } | undefined)?.reason === "idempotency_key_reused")
+        return c.json(
+          {
+            error: {
+              code: "conflict",
+              message: "This address has already taken a picture. Ask for a new one.",
+            },
+          },
+          409,
+        );
       return c.json(known.toJSON(), known.status);
     }
   })

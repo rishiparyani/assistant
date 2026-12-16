@@ -4285,14 +4285,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
-  /** An address that takes the picture's bytes for a short while, for the one who asked (see setBackdrop). */
-  async backdropTicket(userId: string, pageId: string): Promise<{ upload_url: string; minutes: number }> {
+  /**
+   * An address that takes the picture's bytes once, for a short while, for the one who asked
+   * (see setBackdrop). `key` is the name this object is reached by, as the caller reached it:
+   * a group Telegram has since given another id is still kept here.
+   */
+  async backdropTicket(
+    userId: string,
+    pageId: string,
+    key: string,
+  ): Promise<{ upload_url: string; minutes: number }> {
     this.need(userId);
-    const chatId = getMeta(this.sql, "chat_id");
-    if (!this.pageRow(pageId) || !chatId) throw new ObjectError("not_found", "No such page in this group");
+    if (!this.pageRow(pageId)) throw new ObjectError("not_found", "No such page in this group");
     const token = await fileToken(
       this.env,
-      { key: chatId, page: pageId, block: BACKDROP_PUT, who: userId },
+      // Each address is its own: two asked for in the same moment must not be one.
+      { key, page: pageId, block: `${BACKDROP_PUT}:${ulid()}`, who: userId },
       Date.now(),
       BACKDROP_PUT_S,
     );

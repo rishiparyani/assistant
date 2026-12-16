@@ -564,11 +564,11 @@ export async function setTelegramPageBackdrop(
   const group = { id: link.id, title: link.title };
   const object = telegramGroupOf(ctx.objects, link.chat_id);
   if (!i.clear && !i.image_base64) {
-    const ticket = await object.backdropTicket(ctx.user.id, i.page_id);
+    const ticket = await object.backdropTicket(ctx.user.id, i.page_id, link.chat_id);
     return {
       group,
       ...ticket,
-      how: `Nothing changed yet. Send the picture's bytes, as they are, to upload_url within ${ticket.minutes} minutes with PUT (for example: curl -T picture.jpg "<upload_url>"). A JPEG, PNG or WebP of at most 600 KB: make it smaller first (1280 pixels on its longer side as a JPEG is plenty, it is shown blurred). The answer says whether it was kept.`,
+      how: `Nothing changed yet. Send the picture's bytes, as they are, to upload_url within ${ticket.minutes} minutes with PUT (for example: curl -T picture.jpg "<upload_url>"). A JPEG, PNG or WebP of at most 600 KB: make it smaller first (1280 pixels on its longer side as a JPEG is plenty, it is shown blurred). The answer says whether it was kept. The address takes one picture: sent again it only repeats its answer, so ask for a new address for another picture.`,
     };
   }
   let bytes: ArrayBuffer | null = null;
