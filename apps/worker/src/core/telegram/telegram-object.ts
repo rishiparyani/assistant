@@ -3853,13 +3853,23 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * Called wherever a page's words or its time change; the alarm is set by whoever calls.
    */
   private remindSet(pageId: string) {
-    this.sql.exec(`delete from page_tells where page_id = ? and kind = 'remind'`, pageId);
     const page = this.pageRow(pageId);
     const body = page ? (JSON.parse(page.body) as PageBody) : null;
     const head = (body?.blocks ?? []).find((b) => b.type === "header");
     const due = body?.remind && head?.type === "header" && head.at ? eveningBefore(head.at) : null;
-    if (!due) return;
-    const at = new Date(due).toISOString();
+    const at = due ? new Date(due).toISOString() : null;
+    // One already waiting for the same evening stays as it is: it may be past its time and
+    // being tried again, and is still owed.
+    this.sql.exec(
+      `delete from page_tells where page_id = ? and kind = 'remind' and text is not ?`,
+      pageId,
+      at,
+    );
+    if (!at) return;
+    if (
+      this.sql.exec(`select 1 from page_tells where page_id = ? and kind = 'remind'`, pageId).toArray().length
+    )
+      return;
     // Too late for that evening, or already said for it: nothing.
     if (at <= nowIso() || getMeta(this.sql, `reminded:${pageId}`) === at) return;
     this.sql.exec(

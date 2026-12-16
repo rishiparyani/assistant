@@ -21,8 +21,9 @@ const waitingFor = (chat: Chat) =>
   );
 /** The evening comes: what is waiting is now due. */
 const evening = async (chat: Chat) => {
-  await runInDurableObject(stubOf(chat), (_o, state) => {
+  await runInDurableObject(stubOf(chat), async (_o, state) => {
     state.storage.sql.exec(`update page_tells set due_at = '2000-01-01T00:00:00.000Z' where kind = 'remind'`);
+    await state.storage.setAlarm(Date.now() + 1000);
   });
   await runDurableObjectAlarm(stubOf(chat));
 };
@@ -137,5 +138,52 @@ describe("Telegram groups: the evening before", () => {
     void quiet;
     void late;
     void off;
+  });
+  it("is still owed when the page is saved after its evening came and before it could be said", async () => {
+    const me = await signUp("Test Tele Remind Owed");
+    const { chat, group } = await link(me, newChat("Test Remind Owed Lane"));
+    // A moment a few hours off, on a clock where its evening before has already come.
+    const soon = new Date(Date.now() + 3 * 3_600_000);
+    const at = `${soon.toISOString().slice(0, 16)}:00+00:00`;
+    const owed = new Date(eveningBefore(at)!).toISOString();
+    expect(owed < new Date().toISOString()).toBe(true);
+    const body = { title: "Street party", blocks: [{ type: "header", at }], remind: true };
+    const posted = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body,
+      idempotencyKey: "tele-owed-1",
+    });
+    const id = (await json<{ page: { id: string } }>(posted)).page.id;
+    // Put up after its evening: nothing waits. As if it had been waiting since before, and a try failed:
+    expect(await waitingFor(chat)).toEqual([]);
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(
+        `insert into page_tells (id, page_id, kind, who, name, text, due_at, at) values ('owed', ?, 'remind', '', '', ?, ?, ?)`,
+        id,
+        owed,
+        new Date(Date.now() + 600_000).toISOString(),
+        owed,
+      );
+    });
+    const saved = await call(`/api/telegram/groups/${group.id}/pages/${id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { ...body, title: "Street party, the big one" },
+      idempotencyKey: "tele-owed-2",
+    });
+    expect(saved.status).toBe(200);
+    expect(await waitingFor(chat)).toEqual([owed]);
+    const before = fakeSent.length;
+    await evening(chat);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    expect(fakeSent.at(-1)!.text.split("\n")[0]).toBe("Tomorrow: Street party, the big one");
+    // Said: saving again leaves nothing waiting.
+    await call(`/api/telegram/groups/${group.id}/pages/${id}`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body,
+      idempotencyKey: "tele-owed-3",
+    });
+    expect(await waitingFor(chat)).toEqual([]);
   });
 });
