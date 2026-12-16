@@ -216,5 +216,43 @@ describe("Telegram groups: places on a page", () => {
       ).status,
     ).toBe(200);
     expect((await seen(ANU)).blocks[1]!.items![0]!.place_find).toBeUndefined();
+
+    // What a place is called is found too, but a name another place goes by wins over it,
+    // and what two places are both called is neither's.
+    const put = async (key: string, place: string) => {
+      const r = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+        method: "PUT",
+        cookie: me.cookie,
+        body: { title: "Street party", blocks: [{ type: "header", place }] },
+        idempotencyKey: key,
+      });
+      expect(r.status).toBe(200);
+      return (await seen(ANU)).blocks[0]!;
+    };
+    expect(await put("tele-places-a", "the hall")).toMatchObject({ place_url: "https://maps.test/hall" });
+    expect((await set("tele-places-a2", { names: ["Up"], name: "Test Studio Two" })).status).toBe(200);
+    expect(await put("tele-places-a3", "test studio two")).toMatchObject({ place_find: "Test Studio Two" });
+    expect(
+      (
+        await set("tele-places-b", {
+          names: ["Test Studio Two"],
+          name: "Elsewhere",
+          url: "https://maps.test/else",
+        })
+      ).status,
+    ).toBe(200);
+    expect(await put("tele-places-c", "Test Studio Two")).toMatchObject({
+      place_url: "https://maps.test/else",
+    });
+    expect(
+      (await set("tele-places-d", { names: ["North"], name: "Twin", url: "https://maps.test/n" })).status,
+    ).toBe(200);
+    expect(
+      (await set("tele-places-e", { names: ["South"], name: "Twin", url: "https://maps.test/s" })).status,
+    ).toBe(200);
+    const twin = await put("tele-places-f", "Twin");
+    expect(twin.place_url).toBeUndefined();
+    expect(twin.place_find).toBeUndefined();
+    expect(await put("tele-places-g", "south")).toMatchObject({ place_url: "https://maps.test/s" });
   });
 });

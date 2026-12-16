@@ -912,13 +912,17 @@ export type PlaceRow = { id: string; names: string[]; name: string; address: str
 export const PLACES_MAX = 200;
 export const PLACE_NAMES_MAX = 6;
 /**
- * The place the group knows by exactly these words (a name of its, or what it is called),
- * ignoring case and spare spaces: never a near match.
+ * The place the group knows by exactly these words, ignoring case and spare spaces, never a
+ * near match: the one that goes by that name, or else the one that is called so, when only
+ * one is (two places may be called the same; neither is guessed).
  */
 export function placeOf(places: PlaceRow[], words: string | undefined): PlaceRow | null {
   const w = (words ?? "").trim().replace(/\s+/g, " ").toLowerCase();
   if (!w) return null;
-  return places.find((p) => [...p.names, p.name].some((n) => n && n.toLowerCase() === w)) ?? null;
+  const by = places.find((p) => p.names.some((n) => n.toLowerCase() === w));
+  if (by) return by;
+  const called = places.filter((p) => p.name.toLowerCase() === w);
+  return called.length === 1 ? called[0]! : null;
 }
 /** Where a tap on a place written in those words goes: its own link, or what to search a map for. */
 export function placeTo(

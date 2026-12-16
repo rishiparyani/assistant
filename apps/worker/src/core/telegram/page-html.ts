@@ -1817,7 +1817,7 @@ const SCRIPT = String.raw`
       if (!n) return oops("Write what you call it.");
       if (!r && !a && !u) return oops("Write what it is really called, its address or a link to it.");
       if (u && !/^https:\/\/\S+$/.test(u)) return oops("The link must start with https://");
-      var taken = page.places.items.filter(function (p) { return p.names.concat([p.name]).some(function (x) { return x && x.toLowerCase() === n.toLowerCase(); }); })[0];
+      var taken = page.places.items.filter(function (p) { return p.names.some(function (x) { return x.toLowerCase() === n.toLowerCase(); }); })[0];
       if (taken) return oops("There is already a place by that name.");
       var p = { id: newId(), names: [n], name: r, address: a, url: u };
       page.places.items.push(p);

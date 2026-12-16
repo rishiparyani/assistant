@@ -5268,12 +5268,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return { names, name, address, url };
   }
 
-  /** The places that already go by one of these names (or are called so), but for one. */
-  private placeClash(names: string[], but: string | null): PlaceRow[] {
+  /**
+   * The places that already go by one of these names. (What a place is called is not a name
+   * of its own: two may be called the same, and a name another goes by wins over it.)
+   */
+  private placeClash(names: string[]): PlaceRow[] {
     const lower = new Set(names.map((n) => n.toLowerCase()));
-    return this.placeRows().filter(
-      (r) => r.id !== but && [...r.names, r.name].some((n) => n && lower.has(n.toLowerCase())),
-    );
+    return this.placeRows().filter((r) => r.names.some((n) => lower.has(n.toLowerCase())));
   }
 
   async places(userId: string): Promise<{ places: PlaceRow[] }> {
@@ -5299,7 +5300,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           "validation_failed",
           "A place needs a name people write it by, and what it is called, an address or an https link to a map",
         );
-      const clash = this.placeClash(p.names, null);
+      const clash = this.placeClash(p.names);
       if (clash.length > 1)
         throw new ObjectError("ambiguous", "Those names belong to more than one place", {
           candidates: clash.map((c) => ({ id: c.id, names: c.names, name: c.name })),
@@ -5376,7 +5377,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const by = { id: viewer.tgId, name: viewer.name };
       if (p) {
         if (row) return "same";
-        if (this.placeClash(p.names, null).length || this.placeRows().length >= PLACES_MAX) return "taken";
+        if (this.placeClash(p.names).length || this.placeRows().length >= PLACES_MAX) return "taken";
         this.sql.exec(
           `insert into places (id, names, name, address, url, by, at) values (?, ?, ?, ?, ?, ?, ?)`,
           ask.id,
