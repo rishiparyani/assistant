@@ -84,6 +84,12 @@ button.fact.set .ic { margin-top: 0; }
 .sethead h2 { margin: 0; font-size: 20px; }
 .sethead button { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); color: var(--fg); font-size: 14px; font-weight: 600; }
 .todoadd { margin-top: 12px; }
+li.todo.late .by { color: var(--bad); }
+.sheet .fl { display: block; margin: 16px 2px -8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.go.alt { background: var(--soft); color: var(--fg); }
+.go.alt:disabled { opacity: 0.4; }
+.go.alt.bad { background: var(--badsoft); color: var(--bad); }
+.sheet .pair .go { margin-top: 12px; }
 .rem .line .tx { overflow-wrap: anywhere; }
 .rem.ownsheet .go + .line { margin-top: 14px; }
 .own .ownp { padding: 14px 0 12px; border-top: 1px solid var(--line); }
@@ -334,6 +340,8 @@ const SCRIPT = String.raw`
     expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     rows: "M4 6h16M4 10h16M4 14h16M4 18h16",
     down: "M12 4v11M7 11l5 5 5-5M5 20h14",
+    dots: "M5 12h.01M12 12h.01M19 12h.01",
+    up: "M12 20V9M7 13l5-5 5 5M5 4h14",
     copy: "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
     pen: "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4",
     arrow: "M7 17L17 7M9 7h8v8",
@@ -661,15 +669,24 @@ const SCRIPT = String.raw`
     var list = el("ul");
     b.items.forEach(function (i) {
       var set = i.reminders || [];
-      var under = i.done ? [i.by, ago(i.at)].filter(Boolean).join(" · ") : set.map(function (at) { return dayTime(new Date(at)); }).join(" · ");
+      var meta = [i.for ? "For " + i.for : "", i.due ? "Due " + dueWords(i.due) : ""].filter(Boolean);
+      var under = i.done ? [i.by, ago(i.at)].filter(Boolean).join(" · ") : meta.concat(set.map(function (at) { return dayTime(new Date(at)); })).join(" · ");
       var li = pick("tick", i.done, i.text, under, 0, pend[b.key + "\n" + i.text], function () {
         i.done = !i.done;
         i.by = null;
         i.at = null;
         mark(b.key, i.text, i.done);
       });
-      // A thing still to do: a reminder of it for the chat, set by those who may.
-      if (!i.done && (b.can_remind || set.length)) {
+      // On a list kept for the page, one way in to everything about a thing, for those who may
+      // change it: its words, who it is for, its day, its place, its reminders, taking it off.
+      if (b.can_add) {
+        li.className = "todo" + (set.length ? " set" : "") + (!i.done && i.due && i.due < today() ? " late" : "");
+        var more = btn(null, "bell", function () { haptic("tap"); todoItem(b, i); });
+        more.setAttribute("aria-label", "Change: " + i.text);
+        more.appendChild(icon("dots"));
+        li.appendChild(more);
+      } else if (!i.done && (b.can_remind || set.length)) {
+        // A thing still to do: a reminder of it for the chat, set by those who may.
         li.className = "todo" + (set.length ? " set" : "");
         if (b.can_remind) {
           var bell = btn(null, "bell", function () { haptic("tap"); todoRem(b, i); });
@@ -690,6 +707,116 @@ const SCRIPT = String.raw`
       box.appendChild(add);
     }
     return box;
+  }
+  // A day as it is said ("Sat, 19 Dec"), and today as days are written.
+  function dueWords(d) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) : d;
+  }
+  function today() { var n = new Date(); return n.getFullYear() + "-" + two(n.getMonth() + 1) + "-" + two(n.getDate()); }
+  // One thing on a list kept for the page: its words, who it is for, the day it is due, its
+  // place on the list, the reminders of it, and taking it off.
+  function todoItem(b, i) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Thing to do");
+    box.appendChild(el("h3", "Thing to do"));
+    // The page may have been drawn afresh while the sheet is open: the thing as it now stands.
+    function now() {
+      var nb = ((shown && shown.blocks) || []).filter(function (x) { return x.type === "checklist" && x.key === b.key; })[0];
+      var ni = nb && nb !== b ? nb.items.filter(function (x) { return x.text === i.text; })[0] : null;
+      if (ni) { b = nb; i = ni; }
+    }
+    function put(path, body) {
+      haptic("tap");
+      seq = Math.max(seq + 1, Date.now());
+      body.block = b.key; body.seq = seq;
+      change(path, body);
+    }
+    var what = el("input", null, "clock");
+    what.type = "text"; what.maxLength = 100; what.value = i.text;
+    what.setAttribute("aria-label", "What needs doing");
+    what.setAttribute("enterkeyhint", "done");
+    box.appendChild(what);
+    box.appendChild(el("span", "For", "fl"));
+    var who = el("select", null, "clock");
+    who.setAttribute("aria-label", "Who it is for");
+    var people = (b.people || []).slice();
+    if (i.for_id && !people.some(function (p) { return p.id === i.for_id; })) people.push({ id: i.for_id, name: i.for });
+    [{ id: "", name: "Nobody in particular" }].concat(people).forEach(function (p) { var o = el("option", p.name); o.value = p.id; who.appendChild(o); });
+    who.value = i.for_id || "";
+    box.appendChild(who);
+    box.appendChild(el("span", "Due", "fl"));
+    var due = el("input", null, "clock");
+    due.type = "date"; due.value = i.due || "";
+    due.setAttribute("aria-label", "Due");
+    box.appendChild(due);
+    function save() {
+      now();
+      var text = what.value.trim().replace(/\s+/g, " ");
+      if (!text) return oops("Write what needs doing.");
+      if (b.items.some(function (x) { return x !== i && x.text.toLowerCase() === text.toLowerCase(); })) return oops("That is already on the list.");
+      var body = { text: i.text }, any = false;
+      if (text !== i.text) { body.to = text; any = true; }
+      if ((who.value || null) !== (i.for_id || null)) {
+        body.for = who.value || null; any = true;
+        i.for_id = who.value || undefined;
+        i.for = who.value ? who.options[who.selectedIndex].text : undefined;
+      }
+      if ((due.value || null) !== (i.due || null)) { body.due = due.value || null; i.due = due.value || undefined; any = true; }
+      pages(false);
+      if (!any) return;
+      i.text = text;
+      pend[b.key + "\n" + text] = "saving";
+      put("/todo/set", body);
+    }
+    what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); save(); } });
+    box.appendChild(btn("Save", "go", save));
+    // Its place: one up or one down at a time, the sheet staying open for the next.
+    var mv = el("div", null, "pair");
+    var up = btn("Move up", "go alt", function () { move(-1); }), down = btn("Move down", "go alt", function () { move(1); });
+    function ends() { now(); var k = b.items.indexOf(i); up.disabled = k <= 0; down.disabled = k < 0 || k >= b.items.length - 1; }
+    function move(d) {
+      now();
+      var k = b.items.indexOf(i), o = b.items[k + d];
+      if (k < 0 || !o) return;
+      b.items[k + d] = i; b.items[k] = o;
+      ends();
+      put("/todo/set", { text: i.text, move: d });
+    }
+    up.insertBefore(icon("up"), up.firstChild);
+    down.insertBefore(icon("down"), down.firstChild);
+    ends();
+    mv.appendChild(up); mv.appendChild(down);
+    if (b.items.length > 1) box.appendChild(mv);
+    if (b.can_remind && !i.done) {
+      var bell = btn((i.reminders || []).length ? "Reminders" : "Remind the chat", "go alt", function () { haptic("tap"); todoRem(b, i); });
+      bell.insertBefore(icon("bell"), bell.firstChild);
+      box.appendChild(bell);
+    }
+    if (i.can_remove) {
+      var off = btn("Take it off the list", "go alt bad", function () {
+        var pair = el("div", null, "pair");
+        var yes = btn("Take off", "go alt bad", function () {
+          now();
+          b.items = b.items.filter(function (x) { return x !== i; });
+          pages(false);
+          pend[b.key + "\n" + i.text] = "saving";
+          put("/todo", { text: i.text, on: false });
+        });
+        yes.setAttribute("aria-label", "Yes, take off: " + i.text);
+        pair.appendChild(yes);
+        pair.appendChild(btn("Keep", "go alt", function () { box.replaceChild(off, pair); }));
+        box.replaceChild(pair, off);
+      });
+      box.appendChild(off);
+    }
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   // A thing added to a list of things to do, and the added ones this person may take off again.
   function todoAdd(b) {
@@ -724,7 +851,8 @@ const SCRIPT = String.raw`
       box.appendChild(what);
       box.appendChild(btn("Add", "go", go));
     }
-    b.items.filter(function (i) { return i.can_remove; }).forEach(function (i) {
+    // (Where the list takes things, each is taken off from its own sheet.)
+    b.items.filter(function (i) { return !b.can_add && i.can_remove; }).forEach(function (i) {
       var line = el("div", null, "line");
       line.appendChild(icon("check"));
       var t = el("div", null, "tx");
@@ -1822,7 +1950,9 @@ const SCRIPT = String.raw`
   // Changes to a list go one at a time, in the order they were made: the next is sent when
   // the one before it is answered. When one's answer never comes, it and those waiting
   // behind it are owed together, in that order.
+  // (So do changes to a list of things to do: a thing moved twice must be moved in that order.)
   var line = [], sending = false;
+  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set"; }
   function change(path, body) {
     // A change belongs to the page it was made on, wherever the person is by the time it is sent again.
     if (cur) body.page = cur;
@@ -1832,7 +1962,7 @@ const SCRIPT = String.raw`
     waiting++;
     if (path === "/edit") listState = "saving";
     if (shown) draw(shown);
-    if (path === "/edit") {
+    if (queued(path)) {
       if (sending) return void line.push(job);
       sending = true;
     }
@@ -1855,7 +1985,7 @@ const SCRIPT = String.raw`
     if (lost) {
       failed = lost;
       owed.push(job);
-      if (job.path === "/edit") {
+      if (queued(job.path)) {
         waiting -= line.length;
         owed = owed.concat(line);
         line = [];
@@ -1865,7 +1995,7 @@ const SCRIPT = String.raw`
       if (r.status === 404) failed = "gone";
       else if (r.status === 429) failed = "That's enough changes for one day.";
       else if (!(r.status === 200 && r.body && r.body.page)) failed = "That didn't save. Try again.";
-      if (job.path === "/edit") {
+      if (queued(job.path)) {
         var next = line.shift();
         if (next) send(next); else sending = false;
       }

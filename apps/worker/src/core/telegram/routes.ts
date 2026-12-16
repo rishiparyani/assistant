@@ -651,6 +651,55 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone changes a thing on a list of things to do kept for the page: its words, who it is
+  // for, the day it is due, or its place. The same proof and check as reading the page.
+  .post(`${TELEGRAM_APP_PATH}/todo/set`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { block, text, seq, to, due, move } = body ?? {};
+    const whom = body?.for;
+    const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+    if (
+      !who ||
+      !where ||
+      !short(block, 200) ||
+      !short(text, 1000) ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      (to !== undefined && !short(to, 1000)) ||
+      (whom !== undefined && whom !== null && !short(whom, 40)) ||
+      (due !== undefined && due !== null && !short(due, 10)) ||
+      (move !== undefined && move !== 1 && move !== -1)
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).todoSet(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        {
+          block,
+          text,
+          seq,
+          ...(to !== undefined ? { to } : {}),
+          ...(whom !== undefined ? { for: whom } : {}),
+          ...(due !== undefined ? { due } : {}),
+          ...(move !== undefined ? { move } : {}),
+        },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // The group's linker chooses a picture from their phone to go behind the top of the page, or
   // (with no `data`) takes it away. The same proof and check as reading the page; the group's
   // object decides whether they are the linker. The answer is the page as it now stands.

@@ -48,7 +48,15 @@ export type PageBlock =
   | ({ type: "choices"; id?: string; heading: string; options: string[]; multiple?: boolean } & Tab)
   /** Things to tick off; anyone in the group ticks, and it shows who did. */
   /** `add`: people in the group (not its guests) add things to it from the page. */
-  | ({ type: "checklist"; id?: string; heading: string; items: string[]; add?: boolean } & Tab)
+  | ({
+      type: "checklist";
+      id?: string;
+      heading: string;
+      items: string[];
+      add?: boolean;
+      /** Only ever on its way in: the list kept for the page is to be these things. Never stored. */
+      items_replace?: boolean;
+    } & Tab)
   /** Telegram's own polls posted in the page's topic through here, with who voted for what, as they stand. */
   | ({ type: "polls"; heading?: string } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
@@ -487,7 +495,17 @@ export interface ListRights {
 }
 
 /** A thing someone added from the page to a list of things to do: kept apart from the page's words. */
-export type AddedRow = { block: string; text: string; who: string; name: string };
+export type AddedRow = {
+  block: string;
+  text: string;
+  /** Who added it ("" for a thing the page was written with, once the list is kept for the page). */
+  who: string;
+  name: string;
+  /** Who it is for, where someone was named; and the day it is due (YYYY-MM-DD). */
+  for_id: string | null;
+  for_name: string | null;
+  due: string | null;
+};
 /** How long such a thing may be, and how many a list takes from the page. */
 export const ADDED_ITEM_MAX = 100;
 export const ADDED_MAX = 200;
@@ -539,6 +557,8 @@ export interface PageLive {
   own?: (block: string) => OwnRow[];
   /** The things people added from the page to the list of things to do kept under that name. */
   added?: (block: string) => AddedRow[];
+  /** The people a thing to do may be given to: asked for only where someone may give one. */
+  people?: () => { id: string; name: string }[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -598,12 +618,15 @@ export type BlockView =
       heading: string;
       /** The person looking may set a reminder of a thing to do, and take one off. */
       can_remind: boolean;
-      /** The person looking may add a thing to it from the page. */
+      /** The person looking may add a thing to it from the page, and change the things on it. */
       can_add: boolean;
+      /** Who a thing may be given to, for someone who may change the list. */
+      people?: { id: string; name: string }[];
       /**
        * `reminders`: the moments the chat is reminded of it, soonest first, as they were written.
        * `added_by`: who added it from the page (absent for a thing the page was written with);
-       * `can_remove`: the person looking may take it off again (whoever added it, or the linker).
+       * `can_remove`: the person looking may take it off again (whoever added it, or the linker);
+       * `for`: who it is for (`for_me`: the person looking); `due`: the day it is due.
        */
       items: {
         text: string;
@@ -613,6 +636,10 @@ export type BlockView =
         reminders: string[];
         added_by?: string;
         can_remove?: boolean;
+        for?: string;
+        for_id?: string;
+        for_me?: boolean;
+        due?: string;
       }[];
     } & Tab)
   | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
@@ -746,6 +773,7 @@ export function blocksView(
         ...tab(b),
         can_remind: rights.canEdit,
         can_add: b.add === true && rights.canEdit,
+        ...(b.add === true && rights.canEdit && live.people ? { people: live.people() } : {}),
         items: b.items.map((text) => {
           const tick = on.find((m) => m.block === key && m.item === text && m.who === "");
           const reminders = set
@@ -761,9 +789,17 @@ export function blocksView(
             reminders,
             ...(added
               ? {
-                  added_by: added.name,
+                  ...(added.who ? { added_by: added.name } : {}),
                   can_remove:
                     viewer !== null && rights.canEdit && (added.who === viewer || rights.owner === true),
+                  ...(added.for_name
+                    ? {
+                        for: added.for_name,
+                        ...(rights.canEdit ? { for_id: added.for_id! } : {}),
+                        for_me: viewer !== null && added.for_id === viewer,
+                      }
+                    : {}),
+                  ...(added.due ? { due: added.due } : {}),
                 }
               : {}),
           };

@@ -1525,8 +1525,11 @@ test("things to do: a thing added from the page, not twice, taken off by who add
   await expect(row("Test lamps")).toHaveCount(1);
   expect(sent).toEqual([{ text: "Test lamps", on: true }]);
   await expect(page.locator("main li").last()).toContainText("Test lamps");
-  await page.getByRole("button", { name: /Test lamps/ }).click();
-  await expect(page.getByRole("button", { name: /Test lamps/ })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /^(?!Change).*Test lamps/ }).click();
+  await expect(page.getByRole("button", { name: /^(?!Change).*Test lamps/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 
   // A very long word: it wraps in its row and in the sheet, nothing runs off the side.
   await open.click();
@@ -1536,15 +1539,25 @@ test("things to do: a thing added from the page, not twice, taken off by who add
   await expectNoSideways(page);
   await open.click();
   await expectNoSideways(page);
-  // Only what they added themselves is theirs to take off.
-  await expect(sheet.getByRole("button", { name: /Take off/ })).toHaveCount(2);
-  await expect(sheet.getByRole("button", { name: "Take off: Test chairs" })).toHaveCount(0);
+  const shut = () => page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
+  await shut();
+  // Each thing has its own sheet; only what they added themselves is theirs to take off.
+  const item = page.getByRole("dialog", { name: "Thing to do" });
+  await page.getByRole("button", { name: "Change: Test chairs" }).click();
+  await expect(item.getByRole("textbox", { name: "What needs doing" })).toHaveValue("Test chairs");
+  await expect(item.getByRole("button", { name: "Take it off the list" })).toHaveCount(0);
+  await shut();
 
   // The connection drops while one is taken off: said, with a way to try again; tried again
   // once it is back, the change is sent once more and the thing is off.
   fail = true;
-  await sheet.getByRole("button", { name: "Take off: Test lamps" }).click();
-  await sheet.getByRole("button", { name: "Yes, take off: Test lamps" }).click();
+  await page.getByRole("button", { name: "Change: Test lamps" }).click();
+  // Asked once more; kept, it stays.
+  await item.getByRole("button", { name: "Take it off the list" }).click();
+  await item.getByRole("button", { name: "Keep" }).click();
+  await expect(item.getByRole("button", { name: /Yes, take off/ })).toHaveCount(0);
+  await item.getByRole("button", { name: "Take it off the list" }).click();
+  await item.getByRole("button", { name: "Yes, take off: Test lamps" }).click();
   await expect(page.getByText("That didn't save. Check your connection.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   fail = false;
@@ -1558,7 +1571,169 @@ test("things to do: a thing added from the page, not twice, taken off by who add
   can = false;
   await page.reload();
   await expect(row("Test chairs")).toHaveCount(1);
-  await expect(page.getByRole("button", { name: /Add to To do|Added to To do/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Add to To do|Added to To do|Change: / })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("things to do: a thing's words, who it is for, its day and its place changed from the page, in the order they were made", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
+  await telegram(page);
+  const people = [
+    { id: "7", name: "Test Ada" },
+    { id: "8", name: "Test Bela with a very long name that goes on and on" },
+  ];
+  type Thing = { text: string; for_id?: string; due?: string };
+  let things: Thing[] = [
+    { text: "Test bread" },
+    { text: "Test milk", due: "2030-01-08" },
+    { text: "Test cups" },
+  ];
+  const sent: Record<string, unknown>[] = [];
+  let gate: Promise<void> | null = null;
+  let open_ = () => {};
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(sent.length),
+      blocks: [
+        {
+          type: "checklist",
+          key: "todo",
+          heading: "To do",
+          can_remind: true,
+          can_add: true,
+          people,
+          items: things.map((t) => ({
+            text: t.text,
+            done: false,
+            by: null,
+            at: null,
+            reminders: [],
+            can_remove: false,
+            ...(t.for_id ? { for_id: t.for_id, for: people.find((p) => p.id === t.for_id)!.name } : {}),
+            ...(t.due ? { due: t.due } : {}),
+          })),
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  await page.route("**/api/telegram/app/todo/set", async (route) => {
+    const b = route.request().postDataJSON() as {
+      text: string;
+      to?: string;
+      for?: string | null;
+      due?: string | null;
+      move?: number;
+    };
+    sent.push({ text: b.text, to: b.to, for: b.for, due: b.due, move: b.move });
+    const k = things.findIndex((t) => t.text === b.text);
+    const t = things[k];
+    if (t) {
+      if (b.to) t.text = b.to;
+      if (b.for !== undefined) t.for_id = b.for ?? undefined;
+      if (b.due !== undefined) t.due = b.due ?? undefined;
+      const o = b.move ? things[k + b.move] : undefined;
+      if (o) {
+        things = [...things];
+        things[k + b.move!] = t;
+        things[k] = o;
+      }
+    }
+    const answer = body();
+    if (gate) {
+      const wait = gate;
+      gate = null;
+      await wait;
+    }
+    await route.fulfill({ json: answer });
+  });
+  await page.goto("/api/telegram/app");
+  const rows = page.locator("main li");
+  const item = page.getByRole("dialog", { name: "Thing to do" });
+  const what = item.getByRole("textbox", { name: "What needs doing" });
+  const save = item.getByRole("button", { name: "Save" });
+  // A day that has passed stands out; its button is a full tap target.
+  await expect(rows.nth(1)).toContainText("Due Tue, Jan 8");
+  await expect(rows.nth(1)).toHaveClass(/late/);
+  await expect(rows.nth(0)).not.toHaveClass(/late/);
+  const more = page.getByRole("button", { name: "Change: Test bread" });
+  const box = (await more.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+
+  // No words, or another thing's words in any letters: said, nothing sent.
+  await more.click();
+  await what.fill("  ");
+  await save.click();
+  await expect(page.getByText("Write what needs doing.")).toBeVisible();
+  await what.fill("test MILK");
+  await save.click();
+  await expect(page.getByText("That is already on the list.")).toBeVisible();
+  expect(sent).toEqual([]);
+  // Saved with nothing changed: nothing sent.
+  await what.fill("Test bread");
+  await save.click();
+  await expect(item).toHaveCount(0);
+  expect(sent).toEqual([]);
+
+  // Its words, who it is for and its day, in one change; shown at once under it.
+  await more.click();
+  await what.fill("Test brown   bread");
+  await item.getByLabel("Who it is for").selectOption("8");
+  await item.getByLabel("Due").fill("2030-01-12");
+  await expectNoSideways(page);
+  await save.click();
+  await expect(item).toHaveCount(0);
+  await expect(rows.nth(0)).toContainText("Test brown bread");
+  await expect(rows.nth(0)).toContainText("For Test Bela with a very long name");
+  await expect(rows.nth(0)).toContainText("Due Sat, Jan 12");
+  await expectNoSideways(page);
+  expect(sent).toEqual([{ text: "Test bread", to: "Test brown bread", for: "8", due: "2030-01-12" }]);
+  // Nobody again, and no day.
+  await page.getByRole("button", { name: "Change: Test brown bread" }).click();
+  await expect(item.getByLabel("Who it is for")).toHaveValue("8");
+  await item.getByLabel("Who it is for").selectOption("");
+  await item.getByLabel("Due").fill("");
+  await save.click();
+  await expect(rows.nth(0)).not.toContainText("For Test");
+  expect(sent[1]).toEqual({ text: "Test brown bread", for: null, due: null });
+
+  // Its place: at the top there is no further up. Moved down twice while the first answer is
+  // still on its way: the second goes only after the first is answered, and the sheet stays.
+  await page.getByRole("button", { name: "Change: Test brown bread" }).click();
+  const up = item.getByRole("button", { name: "Move up" });
+  const down = item.getByRole("button", { name: "Move down" });
+  await expect(up).toBeDisabled();
+  gate = new Promise<void>((r) => (open_ = r));
+  await down.click();
+  await down.click();
+  await expect(down).toBeDisabled();
+  await expect(rows).toContainText(["Test milk", "Test cups", "Test brown bread"]);
+  expect(sent.slice(2)).toEqual([{ text: "Test brown bread", move: 1 }]);
+  open_();
+  await expect
+    .poll(() => sent.slice(2))
+    .toEqual([
+      { text: "Test brown bread", move: 1 },
+      { text: "Test brown bread", move: 1 },
+    ]);
+  await expect(rows).toContainText(["Test milk", "Test cups", "Test brown bread"]);
+  await expect(item).toBeVisible();
+  // And up again from the same sheet, after the page was drawn afresh under it.
+  await up.click();
+  await expect(rows).toContainText(["Test milk", "Test brown bread", "Test cups"]);
+  await expect.poll(() => sent.length).toBe(5);
+  expect(things.map((t) => t.text)).toEqual(["Test milk", "Test brown bread", "Test cups"]);
+  // The reminders of it are reached from here.
+  await item.getByRole("button", { name: "Remind the chat" }).click();
+  await expect(page.getByRole("dialog", { name: "Remind the chat" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

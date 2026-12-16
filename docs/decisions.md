@@ -1889,3 +1889,13 @@ The owner (through another session, after taking a reminder off by mistake): "Th
 
 - A Telegram page has a Settings view, opened from the top of the first view: the page's reminders, and for the group's linker the picture behind the top. They are no longer among what is read and ticked. It is not kept as the view to come back to.
 - Taking a thing off in the Mini App (a page reminder, a reminder of a thing to do, a thing someone added) is asked once more, in place: "Take off" and "Keep", with "Keep" where the first tap was, so a tap made twice takes nothing off.
+
+## 2026-12-16: Things to do kept for the page
+
+The owner (through another session, about adding things to do from the page): "Not just add but everything in todo".
+
+- A list of things to do that takes things from the page (`add: true`) is kept for the page from then on: every thing on it is a row in the group's object, in its place (`page_added`, `page_kept`). It changes "Things to do added from the page", where only the added things were kept apart.
+- From the page, anyone in the group but its guests adds a thing, changes its words (its tick and its reminders go with it), says who it is for (someone who wrote or voted in the group, not a guest), gives it a day it is due, and moves it up or down. Taking a thing off stays with whoever added it and the group's linker, who alone takes off what the page was written with. It adds to "Chat makes, screens use" as the adding did.
+- Writing the page afresh leaves such a list exactly as it stands, whatever the new words say of it, so a page changed from outside never undoes what people did on it. Only `items_replace: true` on that update makes the list the things sent, things with the same words keeping their tick, who they are for and their day. A list that stops taking things (`add` gone) is the page's words' again; what people had added stays after them.
+- The chat is told of new words and of who a thing is given to, not of days or places (the owner, earlier, on too many notices). Every change is in the record, without the words in the audit log.
+- Changes to a list go from the phone one at a time, in the order they were made, so a thing moved twice ends where it was put.

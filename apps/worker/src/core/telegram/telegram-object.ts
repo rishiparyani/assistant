@@ -597,6 +597,20 @@ const MIGRATIONS: Migrations = [
     primary key (page_id, block, text)
   ) without rowid;
   `,
+  // A list of things to do that takes things from the page is kept for the page (decision
+  // "Things to do kept for the page"): every thing on it is a row here, in its place, with
+  // who it is for and the day it is due. `page_kept` says which lists have been taken over.
+  `
+  alter table page_added add column pos integer not null default 0;
+  alter table page_added add column for_id text;
+  alter table page_added add column for_name text;
+  alter table page_added add column due text;
+  create table page_kept (
+    page_id text not null,
+    block text not null,
+    primary key (page_id, block)
+  ) without rowid;
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -1424,6 +1438,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_added`);
+        this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
@@ -3325,6 +3340,46 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (was.reminders) input.body.reminders = was.reminders;
         else if (was.remind === false) input.body.remind = false;
       }
+      // A list kept for the page keeps its things whatever the new words say of them, unless
+      // they are sent to take their place (`items_replace`); one that no longer takes things
+      // from the page is the page's words' again.
+      this.bodied(input.pageId, was);
+      for (const b of input.body.blocks ?? []) {
+        if (b.type !== "checklist") continue;
+        const swap = b.items_replace === true;
+        delete b.items_replace;
+        const name = blockKey(b)!;
+        if (!this.keptLists(input.pageId).has(name)) continue;
+        if (b.add !== true) {
+          this.sql.exec(`delete from page_kept where page_id = ? and block = ?`, input.pageId, name);
+          this.sql.exec(
+            `delete from page_added where page_id = ? and block = ? and who = ''`,
+            input.pageId,
+            name,
+          );
+        } else if (swap) {
+          const had = this.addedRows(input.pageId).filter((r) => r.block === name);
+          for (const r of had)
+            if (!b.items.includes(r.text))
+              this.sql.exec(
+                `delete from page_added where page_id = ? and block = ? and text = ?`,
+                input.pageId,
+                name,
+                r.text,
+              );
+          b.items.forEach((text, i) =>
+            this.sql.exec(
+              `insert into page_added (page_id, block, text, who, name, at, pos) values (?1, ?2, ?3, '', '', ?4, ?5)
+               on conflict (page_id, block, text) do update set pos = ?5`,
+              input.pageId,
+              name,
+              text,
+              nowIso(),
+              i,
+            ),
+          );
+        }
+      }
       const now = nowIso();
       this.sql.exec(
         `update pages set title = ?, body = ?, updated_at = ? where id = ?`,
@@ -3349,6 +3404,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         .toArray())
         if (!(input.body.blocks ?? []).some((b) => b.type === "checklist" && blockKey(b) === o.block))
           this.sql.exec(`delete from page_added where page_id = ? and block = ?`, input.pageId, o.block);
+      for (const o of this.sql
+        .exec<{ block: string }>(`select block from page_kept where page_id = ?`, input.pageId)
+        .toArray())
+        if (!(input.body.blocks ?? []).some((b) => b.type === "checklist" && blockKey(b) === o.block))
+          this.sql.exec(`delete from page_kept where page_id = ? and block = ?`, input.pageId, o.block);
       const kept = new Map(
         (this.bodied(input.pageId, input.body).blocks ?? []).map((b) => [
           blockKey(b),
@@ -3454,6 +3514,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
       this.sql.exec(`delete from page_own where page_id = ?`, pageId);
       this.sql.exec(`delete from page_added where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_kept where page_id = ?`, pageId);
       this.sql.exec(`delete from page_backdrop where page_id = ?`, pageId);
       this.sql.exec(`delete from page_mark_seen where page_id = ?`, pageId);
       this.sql.exec(`delete from page_changes where page_id = ?`, pageId);
@@ -3550,6 +3611,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         todo: (block) => this.todoReminders(pageId, block),
         own: (block) => this.ownRows(pageId, block),
         added: (block) => added.filter((r) => r.block === block),
+        people: () => this.people(),
       }),
       ...this.backdropSeen(pageId, viewer),
       updated_at: page.updated_at,
@@ -4387,29 +4449,93 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return row ? { mime: row.mime, bytes: row.body, v: row.v } : null;
   }
 
-  /** The things people added from a page to its lists of things to do, first added first. */
+  /**
+   * The things kept for a page's lists of things to do: in their place where the list is kept
+   * for the page, otherwise the ones people added, first added first.
+   */
   private addedRows(pageId: string): AddedRow[] {
     return this.sql
       .exec<AddedRow>(
-        `select block, text, who, name from page_added where page_id = ? order by at, text`,
+        `select block, text, who, name, for_id, for_name, due from page_added where page_id = ?
+         order by pos, at, text`,
         pageId,
       )
       .toArray();
   }
 
+  /** The lists of things to do on a page that are kept for it: every thing a row of its own. */
+  private keptLists(pageId: string): Set<string> {
+    return new Set(
+      this.sql
+        .exec<{ block: string }>(`select block from page_kept where page_id = ?`, pageId)
+        .toArray()
+        .map((r) => r.block),
+    );
+  }
+
+  /** The people a thing to do may be given to: whoever wrote or voted in the group, guests left out. */
+  private people(): { id: string; name: string }[] {
+    return this.sql
+      .exec<{ id: string; name: string }>(
+        `select id, name from (
+           select from_id as id, from_name as name, max(tg_id) as last from messages
+             where from_id is not null and by_user_id is null group by from_id
+           union all
+           select from_id, from_name, 0 from poll_votes
+         ) where id not in (select who from guests) group by id order by max(last) desc limit 60`,
+      )
+      .toArray()
+      .map((r) => ({ id: r.id, name: r.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   /**
-   * A page's words with what people added to its lists of things to do put in, after the
-   * things each list was written with: ticked, reminded of and read like any other.
+   * A page's words with its lists of things to do as they stand. A list that takes things from
+   * the page (`add`) is kept for the page from the first time it is read: its things become
+   * rows, in their place, and from then on those rows are the list (decision "Things to do kept
+   * for the page"). Any other list has what people once added put after its own things.
    */
   private bodied(pageId: string, body: PageBody): PageBody {
+    const kept = this.keptLists(pageId);
+    for (const b of body.blocks ?? []) {
+      if (b.type !== "checklist" || b.add !== true) continue;
+      const name = blockKey(b)!;
+      if (kept.has(name)) continue;
+      const more = this.addedRows(pageId).filter((r) => r.block === name && !b.items.includes(r.text));
+      const now = nowIso();
+      b.items.forEach((text, i) =>
+        this.sql.exec(
+          `insert into page_added (page_id, block, text, who, name, at, pos) values (?1, ?2, ?3, '', '', ?4, ?5)
+           on conflict (page_id, block, text) do update set pos = ?5`,
+          pageId,
+          name,
+          text,
+          now,
+          i,
+        ),
+      );
+      more.forEach((r, i) =>
+        this.sql.exec(
+          `update page_added set pos = ? where page_id = ? and block = ? and text = ?`,
+          b.items.length + i,
+          pageId,
+          name,
+          r.text,
+        ),
+      );
+      this.sql.exec(`insert or ignore into page_kept (page_id, block) values (?, ?)`, pageId, name);
+      kept.add(name);
+    }
     const rows = this.addedRows(pageId);
     if (!rows.length) return body;
     return {
       ...body,
       blocks: (body.blocks ?? []).map((b) => {
         if (b.type !== "checklist") return b;
-        const key = blockKey(b)!;
-        const more = rows.filter((r) => r.block === key && !b.items.includes(r.text)).map((r) => r.text);
+        const name = blockKey(b)!;
+        const mine = rows.filter((r) => r.block === name);
+        if (kept.has(name)) return { ...b, items: mine.map((r) => r.text) };
+        const more = mine.filter((r) => !b.items.includes(r.text)).map((r) => r.text);
         return more.length ? { ...b, items: [...b.items, ...more] } : b;
       }),
     };
@@ -4436,6 +4562,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "checklist" && blockKey(b) === ask.block);
       if (!block || block.type !== "checklist") return "closed";
+      this.bodied(pageId, body);
+      const kept = this.keptLists(pageId).has(ask.block);
       // Each thing has its own order of changes, so two different things sent close together
       // both land whichever arrives first.
       const slot = `${ADD_SLOT}${ask.block}`;
@@ -4467,7 +4595,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const had = rows.find((r) => same(r.text));
       if (ask.on) {
         // Already there, in any letters: nothing to add.
-        if (had || block.items.some(same)) return "same";
+        if (had || (!kept && block.items.some(same))) return "same";
         if (block.add !== true) return "closed";
         if (rows.length >= ADDED_MAX) return "closed";
       } else {
@@ -4476,7 +4604,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }
       if (ask.on)
         this.sql.exec(
-          `insert into page_added (page_id, block, text, who, name, at) values (?, ?, ?, ?, ?, ?)`,
+          `insert into page_added (page_id, block, text, who, name, at, pos)
+           values (?1, ?2, ?3, ?4, ?5, ?6,
+             (select coalesce(max(pos), -1) + 1 from page_added where page_id = ?1 and block = ?2))`,
           pageId,
           ask.block,
           text,
@@ -4492,7 +4622,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ask.block,
           had!.text,
         );
-        if (!block.items.includes(had!.text)) {
+        if (kept || !block.items.includes(had!.text)) {
           this.sql.exec(
             `delete from page_marks where page_id = ? and block = ? and item = ?`,
             pageId,
@@ -4528,6 +4658,163 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql,
         { userId: null, source: "link" },
         { action: "telegram.page_todo", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+    if (went === "closed") return null;
+    if (went === "done") this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * Someone in the group changes a thing on a list of things to do that is kept for the page:
+   * its words (`to`), who it is for (`for`: a person of the group, or null for nobody), the day
+   * it is due (`due`, or null) or its place (`move`: one up or one down). Never a guest; the
+   * same check as reading the page; `seq` as for any change of theirs. Null is every kind of "no".
+   */
+  async todoSet(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: {
+      block: string;
+      text: string;
+      seq: number;
+      to?: string;
+      for?: string | null;
+      due?: string | null;
+      move?: -1 | 1;
+    },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.todoSet(pageId, viewer, ask);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.mayEdit(viewer.tgId)) return null;
+    const to = ask.to === undefined ? undefined : ask.to.trim().replace(/\s+/g, " ");
+    if (to !== undefined && (!to || to.length > ADDED_ITEM_MAX)) return null;
+    if (ask.due != null && !/^\d{4}-\d{2}-\d{2}$/.test(ask.due)) return null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const block = (body.blocks ?? []).find((b) => b.type === "checklist" && blockKey(b) === ask.block);
+      if (!block || block.type !== "checklist" || block.add !== true) return "closed";
+      this.bodied(pageId, body);
+      const slot = `${ADD_SLOT}${ask.block}`;
+      const low = ask.text.toLowerCase();
+      const seen = this.sql
+        .exec<{
+          seq: number | null;
+        }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
+          pageId,
+          slot,
+          low,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= ask.seq) return "late";
+      const stamp = (item: string) =>
+        this.sql.exec(
+          `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?3, ?4, ?5)
+           on conflict (page_id, block, item, who) do update set seq = max(seq, ?5)`,
+          pageId,
+          slot,
+          item,
+          viewer.tgId,
+          ask.seq,
+        );
+      stamp(low);
+      const rows = this.addedRows(pageId).filter((r) => r.block === ask.block);
+      const at = rows.findIndex((r) => r.text.toLowerCase() === low);
+      // Taken off meanwhile: nothing to change.
+      if (at < 0) return "same";
+      const row = rows[at]!;
+      const by = { id: viewer.tgId, name: viewer.name };
+      const where = [pageId, ask.block, row.text] as const;
+      let text = row.text;
+      let did = false;
+      if (to !== undefined && to !== row.text) {
+        // The same words as another thing on the list, in any letters: left as it was.
+        if (rows.some((r, i) => i !== at && r.text.toLowerCase() === to.toLowerCase())) return "same";
+        // Its tick and the reminders of it go with it to its new words.
+        this.sql.exec(
+          `update page_added set text = ?4 where page_id = ?1 and block = ?2 and text = ?3`,
+          ...where,
+          to,
+        );
+        this.sql.exec(
+          `update or replace page_marks set item = ?4 where page_id = ?1 and block = ?2 and item = ?3`,
+          ...where,
+          to,
+        );
+        this.sql.exec(
+          `update or replace page_mark_seen set item = ?4 where page_id = ?1 and block = ?2 and item = ?3`,
+          ...where,
+          to,
+        );
+        this.sql.exec(
+          `update page_tells set text = ?4 where page_id = ?1 and kind = 'todo' and block = ?2 and text = ?3`,
+          ...where,
+          to,
+        );
+        stamp(to.toLowerCase());
+        text = to;
+        did = true;
+        this.note(by, "todo", { pageId }, { block: ask.block, item: to, change: "edit" });
+        this.tell(pageId, body, by, `${viewer.name} changed "${row.text}" to "${to}" in ${block.heading}`);
+      }
+      const now = [pageId, ask.block, text] as const;
+      if (ask.for !== undefined && ask.for !== row.for_id) {
+        const who = ask.for === null ? null : this.people().find((p) => p.id === ask.for);
+        if (who === undefined) return "closed";
+        this.sql.exec(
+          `update page_added set for_id = ?4, for_name = ?5 where page_id = ?1 and block = ?2 and text = ?3`,
+          ...now,
+          who?.id ?? null,
+          who?.name.slice(0, 200) ?? null,
+        );
+        did = true;
+        this.note(by, "todo", { pageId }, { block: ask.block, item: text, change: "assign" });
+        if (who)
+          this.tell(
+            pageId,
+            body,
+            by,
+            who.id === viewer.tgId
+              ? `${viewer.name} took on "${text}" in ${block.heading}`
+              : `${viewer.name} gave "${text}" to ${who.name} in ${block.heading}`,
+          );
+      }
+      if (ask.due !== undefined && ask.due !== row.due) {
+        this.sql.exec(
+          `update page_added set due = ?4 where page_id = ?1 and block = ?2 and text = ?3`,
+          ...now,
+          ask.due,
+        );
+        did = true;
+        this.note(by, "todo", { pageId }, { block: ask.block, item: text, change: "due" });
+      }
+      const other = ask.move ? rows[at + ask.move] : undefined;
+      if (other) {
+        // Every thing is given its place afresh, then the two change places.
+        const order = rows.map((r) => (r === row ? text : r.text));
+        [order[at], order[at + ask.move!]] = [order[at + ask.move!]!, order[at]!];
+        order.forEach((t, i) =>
+          this.sql.exec(
+            `update page_added set pos = ? where page_id = ? and block = ? and text = ?`,
+            i,
+            pageId,
+            ask.block,
+            t,
+          ),
+        );
+        did = true;
+        this.note(by, "todo", { pageId }, { block: ask.block, item: text, change: "move" });
+      }
+      if (!did) return "same";
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_todo_set", entityType: "telegram_page", entityId: pageId, after: {} },
       );
       return "done";
     });
@@ -7837,6 +8124,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_added`);
+        this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
