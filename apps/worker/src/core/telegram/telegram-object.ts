@@ -3936,12 +3936,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
     let text = "";
     const mentions: Mention[] = [];
     const done = new Set<string>();
+    // Very many at one instant: once the words run long, the rest get a line each, and past
+    // what one message holds they are counted, so none goes unsaid without a word.
+    let more = 0;
     for (const d of remindDue(body)) {
       const t = d.target;
       const key = `${t.title ?? ""}\n${t.at}`;
       if (d.due !== due || done.has(key) || Date.now() >= Date.parse(t.at)) continue;
       done.add(key);
       const r = readReminder(d.reminder)!;
+      if (text.length > 3600) {
+        more++;
+        continue;
+      }
       const days = Math.round(
         (Date.parse(`${dayOf(t.at)}T00:00:00Z`) - Date.parse(`${dayOn(due, t.at)}T00:00:00Z`)) / 86_400_000,
       );
@@ -3954,6 +3961,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
               ? "Tomorrow"
               : `In ${days} days`;
       const time = timeOf(t.at);
+      if (text.length > 2400) {
+        text += `\n${lead}: ${(t.title ?? page.title).slice(0, 80)}${time && time !== "00:00" ? `, ${clock(time)}` : ""}`;
+        continue;
+      }
       const lines = [`${lead}: ${t.title ?? page.title}`];
       const when = [
         time && time !== "00:00" ? `${clock(time)}${t.tbc ? " (to be confirmed)" : ""}` : null,
@@ -3982,8 +3993,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           text += name;
         });
       }
-      if (text.length > 3200) break;
     }
+    if (more) text += `\nAnd ${more} more: open the page for the rest.`;
     return text ? { text, mentions } : null;
   }
 

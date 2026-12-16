@@ -340,4 +340,40 @@ describe("Telegram groups: reminders", () => {
     });
     expect(await waitingFor(chat)).toEqual([]);
   });
+  it("leaves none unsaid when very many come due at one instant", async () => {
+    const me = await signUp("Test Tele Remind Many");
+    const { chat, group } = await link(me, newChat("Test Remind Many Lane"));
+    const day = dayIn(4);
+    const long = "A long name for a thing that happens on the day ".repeat(2).trim();
+    const items = Array.from({ length: 60 }, (_, i) => ({
+      title: `Thing ${String(i + 1).padStart(2, "0")}: ${long}`,
+      at: `${day}T18:00:00+05:30`,
+      place: "The far end of the long field behind the old hall, by the second gate",
+    }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        reminders: ["m60"],
+        blocks: [0, 20, 40].map((n) => ({
+          type: "events",
+          heading: `Part ${n}`,
+          items: items.slice(n, n + 20),
+        })),
+      },
+      idempotencyKey: "tele-many-1",
+    });
+    expect(made.status).toBe(201);
+    const before = fakeSent.length;
+    await comes(chat);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    const text = fakeSent.at(-1)!.text;
+    // One message Telegram will take, with every one of them named or counted.
+    expect(text.length).toBeLessThanOrEqual(4096);
+    const named = items.filter((i) => text.includes(`${i.title.slice(0, 80)}`)).length;
+    const counted = Number(/And (\d+) more: open the page for the rest\.$/.exec(text)?.[1] ?? 0);
+    expect(named).toBeGreaterThan(10);
+    expect(counted).toBeGreaterThan(0);
+    expect(named + counted).toBe(60);
+  });
 });
