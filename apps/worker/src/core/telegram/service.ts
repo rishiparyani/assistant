@@ -551,6 +551,44 @@ export async function removeTelegramPage(ctx: OpUserCtx, i: { group_id: string; 
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+/**
+ * The picture behind the top of a page, from outside Telegram: set from its bytes, taken away,
+ * or (with neither) an address that takes the bytes for a short while, for a picture too large
+ * to pass as words.
+ */
+export async function setTelegramPageBackdrop(
+  ctx: OpUserCtx,
+  i: { group_id: string; page_id: string; image_base64?: string | null; clear?: boolean },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const group = { id: link.id, title: link.title };
+  const object = telegramGroupOf(ctx.objects, link.chat_id);
+  if (!i.clear && !i.image_base64) {
+    const ticket = await object.backdropTicket(ctx.user.id, i.page_id);
+    return {
+      group,
+      ...ticket,
+      how: `Nothing changed yet. Send the picture's bytes, as they are, to upload_url within ${ticket.minutes} minutes with PUT (for example: curl -T picture.jpg "<upload_url>"). A JPEG, PNG or WebP of at most 600 KB: make it smaller first (1280 pixels on its longer side as a JPEG is plenty, it is shown blurred). The answer says whether it was kept.`,
+    };
+  }
+  let bytes: ArrayBuffer | null = null;
+  if (!i.clear) {
+    try {
+      bytes = Uint8Array.from(atob(i.image_base64!.replace(/\s+/g, "")), (ch) => ch.charCodeAt(0))
+        .buffer as ArrayBuffer;
+    } catch {
+      throw new AppError("validation_failed", "image_base64 is not base64.");
+    }
+  }
+  const out = await object.setBackdrop(
+    { userId: ctx.user.id, source: ctx.source },
+    i.page_id,
+    bytes,
+    ctx.idempotencyKey,
+  );
+  return { group, ...out };
+}
+
 /** The topics of a group that has them turned on. */
 export async function telegramTopics(ctx: UserCtx, i: { group_id: string }) {
   const link = await myLink(ctx, i.group_id);

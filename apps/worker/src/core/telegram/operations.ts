@@ -18,6 +18,7 @@ import {
   setTelegramGuests,
   telegramGuests,
   removeTelegramPage,
+  setTelegramPageBackdrop,
   telegramPages,
   updateTelegramPage,
   myTelegramGroups,
@@ -475,6 +476,22 @@ export const telegramOperations = [
       people: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
     }),
     handler: (ctx, i) => setTelegramGuests(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_page_backdrop",
+    tool: "telegram_page_backdrop",
+    description:
+      "Set, or take away, the picture behind the top of a page in a linked Telegram group, from a picture file you hold (the same picture the person can choose on the page itself; it is shown blurred under a dark shade, only for looks, stays when the page is updated, and goes before a header's `backdrop_url`). Three ways to call it. With neither `image_base64` nor `clear`: nothing changes, and you get `upload_url`, an address that takes the picture's bytes for ten minutes: send them with PUT (curl -T picture.jpg \"<upload_url>\"); use this for any real picture. With `image_base64`: the picture itself as base64, only sensible for a very small file. With `clear: true`: the picture is taken away. The picture must be a JPEG, PNG or WebP of at most 600 KB, so make it smaller first (1280 pixels on its longer side as a JPEG is plenty). `backdrop` in the answer is null when the page has none.",
+    kind: "write",
+    http: { method: "PUT", path: "/telegram/groups/:group_id/pages/:page_id/backdrop" },
+    input: GroupRef.extend({
+      page_id: Id,
+      image_base64: z.string().min(1).max(840_000).nullish(),
+      clear: z.boolean().default(false),
+    }).refine((i) => !(i.clear && i.image_base64), {
+      message: "Give either image_base64 or clear, not both.",
+    }),
+    handler: (ctx, i) => setTelegramPageBackdrop(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_page_remove",

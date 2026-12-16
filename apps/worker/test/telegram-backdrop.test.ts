@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeMembers, initDataHash } from "../src/core/telegram/client.ts";
+import { fakeMembers, fileToken, initDataHash } from "../src/core/telegram/client.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
 
 /** Whoever sent the link code in the kit: the group's linker. */
@@ -125,6 +125,112 @@ describe("Telegram groups: a picture behind the top of a page, from a phone", ()
       idempotencyKey: "tele-backdrop-3",
     });
     expect(gone.status).toBeLessThan(300);
+    await runInDurableObject(stubOf(chat), async (_o, state) => {
+      expect(state.storage.sql.exec(`select count(*) as n from page_backdrop`).one().n).toBe(0);
+    });
+  });
+  it("is set and taken away from outside Telegram by whoever has the group linked, through an address that takes the bytes", async () => {
+    const me = await signUp("Test Tele Backdrop Far");
+    const other = await signUp("Test Tele Backdrop Other", "backdrop.other@example.com");
+    const { chat, group } = await link(me, newChat("Test Backdrop Far Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { title: "Street party", notify: false, blocks: [{ type: "header", subtitle: "Bring a chair" }] },
+      idempotencyKey: "tele-backdrop-far-1",
+    });
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const seen = async () =>
+      (
+        await json<{ page: { backdrop?: string } }>(
+          await call(`${APP}/page`, { body: { init_data: await initData(ANU.id, param, ANU.first_name) } }),
+        )
+      ).page.backdrop;
+    const file = async () =>
+      call(`${APP}/backdrop/file`, { body: { init_data: await initData(ANU.id, param, ANU.first_name) } });
+    const at = `/api/telegram/groups/${group.id}/pages/${page.id}/backdrop`;
+    const op = (body: Record<string, unknown>, who = me, key?: string) =>
+      call(at, { method: "PUT", cookie: who.cookie, body, ...(key ? { idempotencyKey: key } : {}) });
+
+    // Not someone else's group; not both at once; not a page that isn't there.
+    expect((await op({}, other)).status).toBe(404);
+    expect((await op({ clear: true }, other)).status).toBe(404);
+    expect((await op({ image_base64: b64(JPEG), clear: true })).status).toBe(400);
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/01ARZ3NDEKTSV4RRFFQ69G5FAV/backdrop`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: {},
+        })
+      ).status,
+    ).toBe(404);
+
+    // Asked with nothing: an address for the bytes, and nothing changed.
+    const asked = await op({});
+    expect(asked.status).toBe(200);
+    const ticket = await json<{ upload_url: string; minutes: number; how: string }>(asked);
+    expect(ticket.minutes).toBe(10);
+    expect(await seen()).toBeUndefined();
+    const put = new URL(ticket.upload_url).pathname;
+    expect(put.startsWith(`${APP}/backdrop/put/`)).toBe(true);
+    const send = (path: string, bytes: number[] | Uint8Array, method = "PUT") =>
+      call(path, {
+        method,
+        raw: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
+        idempotencyKey: null,
+      });
+
+    // Not a picture, nothing at all, too heavy, an address changed by hand, one signed for something else.
+    expect((await send(put, [1, 2, 3, 4, 5, 6])).status).toBe(400);
+    expect((await send(put, [])).status).toBe(400);
+    const heavy = new Uint8Array(600_001);
+    heavy.set([0xff, 0xd8, 0xff]);
+    expect((await send(put, heavy)).status).toBe(413);
+    expect((await send(`${put.slice(0, -1)}${put.endsWith("0") ? "1" : "0"}`, JPEG)).status).toBe(404);
+    const pdfKind = await fileToken(
+      { TELEGRAM_FAKE: "1" },
+      { key: String(chat.id), page: page.id, block: "Photos", who: "someone" },
+    );
+    expect((await send(`${APP}/backdrop/put/${pdfKind}`, JPEG)).status).toBe(404);
+    expect(await seen()).toBeUndefined();
+
+    // The bytes sent there: kept, and everyone in the group gets them. Sent again: the same.
+    const kept = await send(put, JPEG);
+    expect(kept.status).toBe(200);
+    const v = (await json<{ kept: boolean; backdrop: string }>(kept)).backdrop;
+    expect(await seen()).toBe(v);
+    expect([...new Uint8Array(await (await file()).arrayBuffer())]).toEqual(JPEG);
+    expect((await send(put, PNG, "POST")).status).toBe(200);
+    expect((await file()).headers.get("content-type")).toBe("image/png");
+
+    // A very small one as words; the same call again with its key changes nothing more.
+    const small = await op({ image_base64: b64(JPEG) }, me, "tele-backdrop-far-2");
+    expect(small.status).toBe(200);
+    const v2 = (await json<{ backdrop: string }>(small)).backdrop;
+    expect(
+      (await json<{ backdrop: string }>(await op({ image_base64: b64(JPEG) }, me, "tele-backdrop-far-2")))
+        .backdrop,
+    ).toBe(v2);
+    expect(await seen()).toBe(v2);
+    expect((await op({ image_base64: "not base64 !!" })).status).toBe(400);
+    expect((await op({ image_base64: b64([1, 2, 3, 4, 5, 6]) })).status).toBe(400);
+
+    // Taken away; and with nothing there, taking away again is no error.
+    expect((await json<{ backdrop: string | null }>(await op({ clear: true }))).backdrop).toBeNull();
+    expect((await op({ clear: true })).status).toBe(200);
+    expect(await seen()).toBeUndefined();
+    expect((await file()).status).toBe(404);
+
+    // The page taken down, or the group no longer theirs: the address takes nothing.
+    await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+      idempotencyKey: "tele-backdrop-far-3",
+    });
+    expect((await send(put, JPEG)).status).toBe(404);
     await runInDurableObject(stubOf(chat), async (_o, state) => {
       expect(state.storage.sql.exec(`select count(*) as n from page_backdrop`).one().n).toBe(0);
     });

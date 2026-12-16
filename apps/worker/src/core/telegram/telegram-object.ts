@@ -29,6 +29,7 @@ import {
   setCommands,
   editKeyboard,
   editMessage,
+  fileToken,
   isMember,
   pinMessage,
   setPinned,
@@ -829,6 +830,9 @@ export type ActivityKind =
   | "backdrop";
 /** The most a picture behind the top of a page may weigh (the phone makes it small first). */
 export const BACKDROP_MAX = 600_000;
+/** What a link that takes a picture's bytes is signed for (never a block's name), and how long it lasts. */
+export const BACKDROP_PUT = "#backdrop-put";
+const BACKDROP_PUT_S = 600;
 /** The slot a person's numbers for changes of that picture are kept under. */
 const BACKDROP_SLOT = "#backdrop";
 /** What kind of picture some bytes are, by how they start; null for anything else. */
@@ -4204,20 +4208,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         viewer.tgId,
         set.seq,
       );
-      const had = this.sql.exec(`select 1 from page_backdrop where page_id = ?`, pageId).toArray().length > 0;
-      if (!bytes) {
-        if (!had) return;
-        this.sql.exec(`delete from page_backdrop where page_id = ?`, pageId);
-      } else
-        this.sql.exec(
-          `insert into page_backdrop (page_id, mime, body, v, at) values (?1, ?2, ?3, ?4, ?5)
-           on conflict (page_id) do update set mime = ?2, body = ?3, v = ?4, at = ?5`,
-          pageId,
-          mime,
-          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-          ulid(),
-          nowIso(),
-        );
+      if (!this.keepBackdrop(pageId, bytes, mime)) return;
       this.note(
         { id: viewer.tgId, name: viewer.name },
         "backdrop",
@@ -4231,6 +4222,86 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
     });
     return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /** Keeps the picture, or with none lets it go; false when there was nothing to let go. Inside the caller's step. */
+  private keepBackdrop(pageId: string, bytes: Uint8Array | null, mime: string | null): boolean {
+    if (!bytes) {
+      const had = this.sql.exec(`select 1 from page_backdrop where page_id = ?`, pageId).toArray().length > 0;
+      if (had) this.sql.exec(`delete from page_backdrop where page_id = ?`, pageId);
+      return had;
+    }
+    this.sql.exec(
+      `insert into page_backdrop (page_id, mime, body, v, at) values (?1, ?2, ?3, ?4, ?5)
+       on conflict (page_id) do update set mime = ?2, body = ?3, v = ?4, at = ?5`,
+      pageId,
+      mime,
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+      ulid(),
+      nowIso(),
+    );
+    return true;
+  }
+
+  /**
+   * The same picture set or taken away by someone whose account the group is linked to, from
+   * outside Telegram (an assistant given a picture to put up). The bytes must already be small:
+   * nothing here can redraw a picture.
+   */
+  async setBackdrop(
+    actor: Actor,
+    pageId: string,
+    given: ArrayBuffer | null,
+    key: string | null,
+  ): Promise<{ backdrop: string | null }> {
+    const userId = actor.userId ?? "";
+    const bytes = given ? new Uint8Array(given) : null;
+    const digest = bytes
+      ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("")
+      : null;
+    return idempotent(this.ctx.storage, key, await hashOf({ page_backdrop: pageId, digest }), () => {
+      this.need(userId);
+      if (!this.pageRow(pageId)) throw new ObjectError("not_found", "No such page in this group");
+      const mime = bytes ? pictureKind(bytes) : null;
+      if (bytes && !mime)
+        throw new ObjectError(
+          "validation_failed",
+          "That is not a picture this can keep: send a JPEG, PNG or WebP.",
+        );
+      if (bytes && bytes.length > BACKDROP_MAX)
+        throw new ObjectError(
+          "validation_failed",
+          `That picture is too heavy (${Math.ceil(bytes.length / 1000)} KB). Make it smaller first: 1280 pixels on its longer side as a JPEG is plenty, since it is shown blurred. At most ${BACKDROP_MAX / 1000} KB.`,
+        );
+      if (this.keepBackdrop(pageId, bytes, mime))
+        audit(
+          this.sql,
+          { userId, source: actor.source },
+          { action: "telegram.page_backdrop", entityType: "telegram_page", entityId: pageId, after: {} },
+        );
+      return { backdrop: this.backdropSeen(pageId, null).backdrop ?? null };
+    });
+  }
+
+  /** An address that takes the picture's bytes for a short while, for the one who asked (see setBackdrop). */
+  async backdropTicket(userId: string, pageId: string): Promise<{ upload_url: string; minutes: number }> {
+    this.need(userId);
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!this.pageRow(pageId) || !chatId) throw new ObjectError("not_found", "No such page in this group");
+    const token = await fileToken(
+      this.env,
+      { key: chatId, page: pageId, block: BACKDROP_PUT, who: userId },
+      Date.now(),
+      BACKDROP_PUT_S,
+    );
+    if (!token)
+      throw new ObjectError("conflict", "The bot isn't set up, so a picture can't be sent this way.");
+    return {
+      upload_url: `${this.env.BASE_URL}${TELEGRAM_APP_PATH}/backdrop/put/${token}`,
+      minutes: BACKDROP_PUT_S / 60,
+    };
   }
 
   /** The picture kept to go behind the top of a page, for someone who may read the page. */
