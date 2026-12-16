@@ -709,12 +709,21 @@ const SCRIPT = String.raw`
     var x = new XMLHttpRequest();
     x.open("PUT", u.url);
     if (from) x.setRequestHeader("Content-Range", "bytes " + from + "-" + (u.file.size - 1) + "/" + u.file.size);
-    var last = 0;
+    var last = 0, quiet = null, let_go = false;
+    // A line that goes silent without closing: after half a minute with nothing sent, the
+    // request is dropped and the part that arrived is asked for, like any other break.
+    function watch() {
+      clearTimeout(quiet);
+      quiet = setTimeout(function () { let_go = true; x.abort(); resume(u); }, 30000);
+    }
+    watch();
     x.upload.onprogress = function (e) {
+      watch();
       u.sent = from + e.loaded;
       if (Date.now() - last > 500) { last = Date.now(); paint(u); }
     };
     x.onload = function () {
+      clearTimeout(quiet);
       if (x.status === 200 || x.status === 201) {
         var id = null;
         try { id = JSON.parse(x.responseText).id; } catch (e) { id = null; }
@@ -723,7 +732,7 @@ const SCRIPT = String.raw`
       if (x.status >= 500 || x.status === 308) return resume(u);
       lost(u, "That couldn't be added.");
     };
-    x.onerror = function () { resume(u); };
+    x.onerror = function () { clearTimeout(quiet); if (!let_go) resume(u); };
     x.send(from ? u.file.slice(from) : u.file);
   }
   function resume(u) {
@@ -743,6 +752,8 @@ const SCRIPT = String.raw`
         push(u, got ? Number(got[1]) + 1 : 0);
       };
       q.onerror = function () { resume(u); };
+      q.timeout = 20000;
+      q.ontimeout = function () { resume(u); };
       q.send();
     }, Math.min(2000 * u.tries, 15000));
   }

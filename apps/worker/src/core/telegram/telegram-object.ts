@@ -3696,12 +3696,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
     };
   }
 
-  /** The Drive folder a page's photos and videos go in, once made. */
-  async mediaFolder(pageId: string, folder: string): Promise<void> {
+  /**
+   * The Drive folder a page's photos and videos go in: the first one made for it stays, and
+   * is the answer whichever was offered (two people adding at once may each have made one).
+   */
+  async mediaFolder(pageId: string, folder: string): Promise<string | null> {
     const home = this.home();
     if (home) return home.stub.mediaFolder(pageId, folder);
-    if (this.pageRow(pageId) && !getMeta(this.sql, `media_folder:${pageId}`))
-      setMeta(this.sql, `media_folder:${pageId}`, folder);
+    if (!this.pageRow(pageId)) return null;
+    const kept = getMeta(this.sql, `media_folder:${pageId}`);
+    if (kept) return kept;
+    setMeta(this.sql, `media_folder:${pageId}`, folder);
+    return folder;
   }
 
   /**

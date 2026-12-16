@@ -796,3 +796,60 @@ test("photos and videos: added from the page through a dropped line, looked at l
   await expect(tiles).toHaveCount(2);
   await expect(page.getByRole("button", { name: "Add photos or videos" })).toHaveCount(0);
 });
+
+test("a photo whose sending goes silent is not waited on for ever: it is picked up again, and the next one follows", async ({
+  page,
+}) => {
+  await telegram(page);
+  await page.clock.install({ time: new Date(NOW) });
+  let items: ReturnType<typeof shot>[] = [];
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({ json: { page: withMedia(items) } }),
+  );
+  await page.route("**/api/telegram/app/media/key", (route) =>
+    route.fulfill({ json: { key: "K1", for_s: 3600 } }),
+  );
+  await page.route("**/api/telegram/app/media/file/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: PNG }),
+  );
+  let n = 0;
+  await page.route("**/api/telegram/app/media/start", (route) =>
+    route.fulfill({ json: { id: `N${++n}`, url: `https://www.googleapis.com/upload/test/${n}` } }),
+  );
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Range" };
+  const puts: string[] = [];
+  await page.route("https://www.googleapis.com/**", (route) => {
+    const req = route.request();
+    if (req.method() === "OPTIONS")
+      return route.fulfill({
+        status: 204,
+        headers: { ...cors, "access-control-allow-methods": "PUT", "access-control-allow-headers": "*" },
+      });
+    const range = req.headers()["content-range"] ?? "whole";
+    puts.push(`${new URL(req.url()).pathname.slice(-1)}:${range}`);
+    // The first sending of the first file is never answered, and never closed.
+    if (puts.length === 1) return;
+    if (range.startsWith("bytes */")) return route.fulfill({ status: 308, headers: cors });
+    return route.fulfill({ status: 200, headers: cors, json: { id: `DRIVE-${puts.length}` } });
+  });
+  await page.route("**/api/telegram/app/media/done", (route) => {
+    items = [shot(asked(route).id as string, "photo", "Test Ada", true), ...items];
+    return route.fulfill({ json: { page: withMedia(items) } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.getByLabel("Photos or videos to add to Photos").setInputFiles([
+    { name: "Test one.png", mimeType: "image/png", buffer: Buffer.from("1234") },
+    { name: "Test two.png", mimeType: "image/png", buffer: Buffer.from("5678") },
+  ]);
+  await expect.poll(() => puts).toEqual(["1:whole"]);
+  await expect(page.locator(".up")).toHaveCount(2);
+  // Half a minute of nothing: let go, asked how far it got (nowhere), sent again; then the second.
+  await page.clock.runFor(31_000);
+  await expect.poll(() => puts.slice(0, 2)).toEqual(["1:whole", "1:bytes */4"]);
+  await page.clock.runFor(5_000);
+  await expect
+    .poll(() => puts, { timeout: 20_000 })
+    .toEqual(["1:whole", "1:bytes */4", "1:whole", "2:whole"]);
+  await expect(page.locator(".shot")).toHaveCount(2);
+  await expect(page.locator(".up")).toHaveCount(0);
+});

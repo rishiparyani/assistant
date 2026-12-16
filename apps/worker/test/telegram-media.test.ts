@@ -118,6 +118,14 @@ describe("Telegram groups: photos and videos on a page", () => {
     expect(kept.name).toBe("hall .. front door.jpg");
     expect(fakeMedia.uploads.get(first.url)!.origin).toBe(new URL(env.BASE_URL).origin);
 
+    // Two people adding at once may each have made a folder: the first one kept is the page's,
+    // whichever is offered, so both files land where they will be found.
+    const stub = stubOf(chat) as unknown as {
+      mediaFolder(pageId: string, folder: string): Promise<string | null>;
+    };
+    expect(await stub.mediaFolder(page.id, "fake-folder-made-by-another")).toBe(kept.parents[0]);
+    expect(await stub.mediaFolder("01ARZ3NDEKTSV4RRFFQ69G5FAV", "fake-folder-x")).toBeNull();
+
     const seen = await block(ANU);
     expect(seen.items).toEqual([
       {
@@ -218,7 +226,6 @@ describe("Telegram groups: photos and videos on a page", () => {
     ).toBeLessThan(300);
     expect((await call(`${APP}/media/file/${key}/${again.id}`)).status).toBe(404);
     expect(fakeMedia.files.get(again.file)!.trashed).toBe(false);
-    void chat;
   });
 
   it("tells the group once for a run of them", async () => {

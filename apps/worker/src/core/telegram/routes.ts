@@ -663,7 +663,9 @@ export const telegramRoutes = new Hono<AppEnv>()
         const root = await drive.folder(MEDIA_ROOT, null);
         const of = await drive.folder(mediaName(started.group, "Group"), root);
         folder = await drive.folder(`${mediaName(started.page, "Page")} (${where.pageId.slice(-6)})`, of);
-        await group.mediaFolder(where.pageId, folder);
+        // The page's one folder, whoever made it first: a file anywhere else would not be kept.
+        folder = await group.mediaFolder(where.pageId, folder);
+        if (!folder) return none();
       }
       const url = await drive.startUpload({
         folderId: folder,
