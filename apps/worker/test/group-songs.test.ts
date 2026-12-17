@@ -287,7 +287,9 @@ describe("a group's shared song list", () => {
 
   it("goes when its group is unlinked from every account: linked again, the list starts empty", async () => {
     const { me, chat, group, list, anu } = await setUp("Gone");
-    await list.putGroupSong(anu, key(), "testsong0201", { fields: { title: "Test Old", chart: "Am F C G" } });
+    const oldKey = key();
+    const old = { fields: { title: "Test Old", chart: "Am F C G" } };
+    await list.putGroupSong(anu, oldKey, "testsong0201", old);
     const before = await list.groupSongs(anu);
     expect(before.songs).toHaveLength(1);
     expect(
@@ -301,12 +303,23 @@ describe("a group's shared song list", () => {
       state.storage.sql.exec(`select 1 from group_song_fields`).toArray().length,
     ]);
     expect(left).toEqual([0, 0]);
+    // Nor do the remembered answers to keyed writes keep the words.
+    const answers = await runInDurableObject(list, (_o, state) =>
+      state.storage.sql.exec<{ response_json: string }>(`select response_json from _idempotency`).toArray(),
+    );
+    expect(JSON.stringify(answers)).not.toContain("Am F C G");
+    // Not in a backup made after the unlink either.
+    const ctx = { d1: (env as unknown as { DB: D1Database }).DB, objects: env as never };
+    expect((await exportMusic(ctx)).groups![`tg:${chat.id}`]).toBeUndefined();
     // Linked again (by the same person or another), it is a new, empty list; a phone that
     // still holds the old one is told to read afresh, and the old song's id is free again.
     await link(me, chat);
     const after = await list.groupSongs(anu);
     expect(after.songs).toEqual([]);
     expect(await list.groupSongChanges(anu, before.cursor)).toBeNull();
+    // The old write arriving again late is refused, not made again.
+    expect(await refusal(list.putGroupSong(anu, oldKey, "testsong0201", old))).toBe("list_restarted");
+    expect((await list.groupSongs(anu)).songs).toEqual([]);
     expect((await list.groupSongChanges(anu, after.cursor))!.changes).toEqual([]);
     await list.putGroupSong(anu, key(), "testsong0201", { fields: { title: "Test New" } });
     expect((await list.groupSongs(anu)).songs.map((s) => s.title)).toEqual(["Test New"]);
@@ -315,7 +328,30 @@ describe("a group's shared song list", () => {
   it("goes on the first look after a relink even when the daily look never ran", async () => {
     const { me, chat, group, list, anu } = await setUp("Relink");
     await list.putGroupSong(anu, key(), "testsong0211", { fields: { title: "Test Old" } });
+    // A backup made right after the unlink, before any look, holds nothing of it.
+    const ctx = { d1: (env as unknown as { DB: D1Database }).DB, objects: env as never };
+    const mid = await exportMusic(ctx);
     await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie });
+    expect(mid.groups![`tg:${chat.id}`]!.songs).toHaveLength(1);
+    expect((await exportMusic(ctx)).groups![`tg:${chat.id}`]).toBeUndefined();
+    expect(await list.exportGroup()).toBeNull();
+    await link(me, chat);
+    expect((await list.groupSongs(anu)).songs).toEqual([]);
+  });
+
+  it("a list put back from a backup still goes when its group is unlinked before anyone opens it", async () => {
+    const { me, chat, group, list, anu } = await setUp("Restore");
+    await list.putGroupSong(anu, key(), "testsong0231", { fields: { title: "Test Kept" } });
+    const kept = (await list.exportGroup())!;
+    // As after a restore: an empty list that was never tied to anything.
+    await runInDurableObject(list, (_o, state) => {
+      state.storage.sql.exec(`delete from group_songs`);
+      state.storage.sql.exec(`delete from group_song_fields`);
+      state.storage.sql.exec(`delete from _meta where key in ('group', 'group_run')`);
+    });
+    expect(await list.importGroup(`tg:${chat.id}`, kept)).toBe(1);
+    await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie });
+    expect(await runDurableObjectAlarm(list)).toBe(true);
     await link(me, chat);
     expect((await list.groupSongs(anu)).songs).toEqual([]);
   });

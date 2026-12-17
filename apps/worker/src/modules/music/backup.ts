@@ -20,7 +20,7 @@ export async function exportMusic(ctx: AdminCtx): Promise<MusicBackup> {
   // Shared lists of the groups that are linked to an account now.
   const groups: NonNullable<MusicBackup["groups"]> = {};
   const linked = await ctx.d1
-    .prepare(`select distinct chat_id from telegram_links`)
+    .prepare(`select distinct chat_id from telegram_links where deleted_at is null`)
     .all<{ chat_id: string }>();
   for (const { chat_id } of linked.results) {
     const group = `tg:${chat_id}`;
