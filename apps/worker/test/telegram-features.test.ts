@@ -249,16 +249,39 @@ describe("Telegram groups: how-to pictures", () => {
     expect((await show("place", "tele-pictures-show-1")).status).toBe(409);
     expect(fakeSent.length).toBe(before + 1);
 
+    // A newer page gets the part before the retry: still the same request, the first answer.
+    const newer = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Test newer",
+        notify: false,
+        blocks: [{ type: "money", id: "pot", heading: "Test pot" }],
+      },
+      idempotencyKey: "tele-pictures-newer",
+    });
+    const newerId = (await json<{ page: { id: string } }>(newer)).page.id;
+    const posted = fakeSent.length;
+    const retried = await show("money", "tele-pictures-show-1");
+    expect(retried.status).toBe(201);
+    expect((await json<Sent>(retried)).message.id).toBe(firstId);
+    expect(fakeSent.length).toBe(posted);
+    await call(`/api/telegram/groups/${group.id}/pages/${newerId}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+      idempotencyKey: "tele-pictures-newer-off",
+    });
+    const settled = fakeSent.length;
+
     // A thing no page of the group has, a thing that does not exist, and someone else's group.
     expect((await show("calendar", "tele-pictures-show-2")).status).toBe(404);
     expect((await show("nonsense", "tele-pictures-show-3")).status).toBe(404);
     expect((await show("money", "tele-pictures-show-4", other.cookie)).status).toBe(404);
-    expect(fakeSent.length).toBe(before + 1);
+    expect(fakeSent.length).toBe(settled);
 
     // A picture Telegram can't fetch just then never costs the words.
     fakePhotoDown.on = true;
     expect((await show("place", "tele-pictures-show-5")).status).toBe(201);
-    expect(fakeSent.length).toBe(before + 2);
+    expect(fakeSent.length).toBe(settled + 1);
     expect(fakeSent.at(-1)!.photo).toBeUndefined();
     expect(fakeSent.at(-1)!.text).toContain("Find the place");
     expect(fakeSent.at(-1)!.keyboard).toEqual([[{ text: "Show me", url: made.page.link }]]);

@@ -3472,6 +3472,14 @@ test("tips on the page that lists the others: each thing with its picture and st
       page: "H",
       view: "",
     },
+    {
+      id: "fact",
+      name: "Read the notes",
+      how: "They are on another view.",
+      picture: "/tips/fact.jpg",
+      page: "H",
+      view: "Notes",
+    },
   ];
   let withTips = true;
   const home = () => ({
@@ -3489,6 +3497,7 @@ test("tips on the page that lists the others: each thing with its picture and st
           pages: [{ id: "P2", title: "Test fair", at: null }],
           ...(withTips ? { tips } : {}),
         },
+        { type: "lines", heading: "Test notes", items: ["Test home note"], tab: "Notes" },
       ],
     },
   });
@@ -3517,7 +3526,12 @@ test("tips on the page that lists the others: each thing with its picture and st
   await page.goto("/api/telegram/app");
   const card = page.locator(".tips");
   await expect(card.locator("h2")).toContainText("Tips");
-  await expect(card.locator(".line .tx b")).toHaveText(["Tick things off", long, "Move between pages"]);
+  await expect(card.locator(".line .tx b")).toHaveText([
+    "Tick things off",
+    long,
+    "Move between pages",
+    "Read the notes",
+  ]);
   for (const row of await card.locator(".line").all())
     expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expectNoSideways(page);
@@ -3537,6 +3551,16 @@ test("tips on the page that lists the others: each thing with its picture and st
   const here = page.getByRole("dialog", { name: "Move between pages" });
   await expect(here.getByRole("button", { name: "Show me" })).toHaveCount(0);
   await here.getByRole("button", { name: "Close" }).click();
+
+  // A tip about another view of this very page opens that view.
+  await page.waitForTimeout(450);
+  await card.getByRole("button", { name: "Read the notes" }).click();
+  await page.getByRole("dialog", { name: "Read the notes" }).getByRole("button", { name: "Show me" }).click();
+  await expect(page.getByRole("tab", { name: /Notes/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("main")).toContainText("Test home note");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("tab").first().click();
+  await expect(card).toBeVisible();
 
   // The picture can't be had: the words stay, and nothing broken is drawn.
   pictures = false;

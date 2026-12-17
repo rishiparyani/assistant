@@ -1851,12 +1851,16 @@ const SCRIPT = String.raw`
     img.addEventListener("error", function () { img.remove(); });
     img.src = t.picture;
     box.appendChild(img);
-    if (t.page && shown && t.page !== shown.id) box.appendChild(btn("Show me", "go", function () {
+    // Another page that has it, or another view of this one: where it is already in front, nothing to open.
+    var here = !!shown && t.page === shown.id;
+    if (t.page && shown && (!here || (t.view || "") !== (tabs[shown.id] || ""))) box.appendChild(btn("Show me", "go", function () {
       haptic("tap");
-      if (waiting || owed.length) return oops("Still saving. Try again in a moment.");
+      if (!here && (waiting || owed.length)) return oops("Still saving. Try again in a moment.");
       pages(false);
       tabs[t.page] = t.view || "";
-      go(t.page);
+      if (!here) return go(t.page);
+      draw(shown);
+      window.scrollTo(0, 0);
     }));
     box.appendChild(btn("Close", "cta ghost", function () { pages(false); }));
     sheet.appendChild(box);

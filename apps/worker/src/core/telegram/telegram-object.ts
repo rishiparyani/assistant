@@ -2474,19 +2474,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
     key: string | null,
   ): Promise<TelegramMessageView> {
     this.need(actor.userId ?? "");
+    // The request is the thing asked for, not the words made from it: a retry stays the same
+    // request when a newer page has the part by then, or the part moved to another view.
+    const asked = {
+      feature: input.feature,
+      topic: input.topic ?? null,
+      replyTo: input.replyTo ?? null,
+    };
     const shown = this.featureShown(input.feature);
     if (!shown) {
       // Already posted for this key, and the page that had the part has since gone: a retry
-      // still gets the answer it would have had.
+      // still gets the answer it had.
       const was = key
         ? this.sql
-            .exec<{ response_json: string | null }>(
-              `select response_json from sends where key = ? and state = 'sent'`,
-              key,
-            )
+            .exec<{
+              request_hash: string;
+              response_json: string | null;
+            }>(`select request_hash, response_json from sends where key = ? and state = 'sent'`, key)
             .toArray()[0]
         : undefined;
-      if (was?.response_json) return JSON.parse(was.response_json) as TelegramMessageView;
+      if (was?.response_json && was.request_hash === (await hashOf({ showFeature: asked })))
+        return JSON.parse(was.response_json) as TelegramMessageView;
       throw new ObjectError(
         "not_found",
         FEATURES.some((f) => f.id === input.feature)
@@ -2498,6 +2506,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       actor,
       {
         ...shown,
+        asked: { showFeature: asked },
         ...(input.topic ? { topic: input.topic } : {}),
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
       },
@@ -2508,8 +2517,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
   /** Posts in the group as the bot, in one of its topics when given. */
   async send(
     actor: Actor,
-    /** `photo`: the address of a picture the words go under (the app's own how-to pictures). */
-    input: { text: string; replyTo?: string; topic?: string; buttons?: ButtonInput[]; photo?: string },
+    /**
+     * `photo`: the address of a picture the words go under (the app's own how-to pictures).
+     * `asked`: what was asked for, when the words were made from it here: a retry is then the
+     * same request whatever the words would read by now.
+     */
+    input: {
+      text: string;
+      replyTo?: string;
+      topic?: string;
+      buttons?: ButtonInput[];
+      photo?: string;
+      asked?: Record<string, unknown>;
+    },
     key: string | null,
   ): Promise<TelegramMessageView> {
     const userId = actor.userId ?? "";
@@ -2517,13 +2537,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       return await this.outward({
         userId,
         key,
-        hash: await hashOf({
-          text: input.text,
-          replyTo: input.replyTo ?? null,
-          ...(input.topic ? { topic: input.topic } : {}),
-          ...(input.buttons?.length ? { buttons: input.buttons } : {}),
-          ...(input.photo ? { photo: input.photo } : {}),
-        }),
+        hash: await hashOf(
+          input.asked ?? {
+            text: input.text,
+            replyTo: input.replyTo ?? null,
+            ...(input.topic ? { topic: input.topic } : {}),
+            ...(input.buttons?.length ? { buttons: input.buttons } : {}),
+            ...(input.photo ? { photo: input.photo } : {}),
+          },
+        ),
         thing: "message",
         done: "posted",
         prepare: () => {
