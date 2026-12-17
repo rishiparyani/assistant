@@ -3132,7 +3132,11 @@ const SCRIPT = String.raw`
       if (sharing.length) d.lines.push("Shared by " + some(sharing, 5));
     } else if (b.type === "media") {
       d.n = String(b.items.length); d.part = d.whole = 1; d.cls = "blue";
-      d.lines.push(b.items.length ? b.items.length + " added" : "Nothing added yet");
+      var films = b.items.filter(function (i) { return i.kind === "video"; }).length, stills = b.items.length - films;
+      var kinds = [];
+      if (stills) kinds.push(stills + (stills === 1 ? " photo" : " photos"));
+      if (films) kinds.push(films + (films === 1 ? " video" : " videos"));
+      d.lines.push(kinds.length ? kinds.join(" · ") : "Nothing added yet");
     } else if (b.type === "lines") {
       (b.items || []).slice(0, 2).forEach(function (t) { d.lines.push(t); });
       if ((b.items || []).length > 2) d.lines.push("+" + (b.items.length - 2) + " more");

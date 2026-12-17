@@ -972,6 +972,7 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   page.on("pageerror", (e) => errors.push(e.message));
   await page.clock.install({ time: NOW });
   await telegram(page);
+  let shots: { id: string; kind: string; name: string; by: string; at: string; mine: boolean }[] = [];
   const blocks = (names: string[], rows: { id: string; title: string }[]) => [
     { type: "header", at: at(99.5 * HOUR), place: "Test Hall" },
     { type: "lines", heading: "Plan", items: ["Doors at six", "Bring a dish", "Lights off by ten"] },
@@ -988,7 +989,7 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
       can_add: false,
       people: [],
     },
-    { type: "media", key: "shots", heading: "Photos", tab: names[4], can_add: false, items: [] },
+    { type: "media", key: "shots", heading: "Photos", tab: names[4], can_add: false, items: shots },
     {
       type: "own",
       key: "guests",
@@ -1098,6 +1099,13 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   await expect(page.locator(".hero .acts").getByRole("button", { name: "Settings" })).toBeVisible();
   await expect(page.locator(".hero .acts").getByRole("button", { name: "Book a seat" })).toBeVisible();
   await expectNoSideways(page);
+
+  // What was added, by its kind.
+  const shot = (id: string, kind: string) => ({ id, kind, name: id, by: "Test Ada", at: at(0), mine: false });
+  shots = [shot("s1", "photo"), shot("s2", "photo"), shot("s3", "video")];
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(tile("Photos")).toContainText("2 photos · 1 video");
+  shots = [];
 
   // A view that is open when its part is taken off the page: the tiles again, nothing broken.
   await openView(page, "Needs");
