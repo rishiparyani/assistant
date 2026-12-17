@@ -6,6 +6,7 @@ import { runDurableObjectAlarm } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import { fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
+import { plainSections } from "../src/core/telegram/pages.ts";
 
 const stubOf = (chat: Chat) =>
   (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
@@ -461,5 +462,70 @@ describe("Telegram groups: each person's own lines on a page", () => {
     const text = String.fromCharCode(...new Uint8Array(await file.arrayBuffer()));
     for (const words of ["TEST CHITRA", "A tent", "TEST BIJU", "Two kettles", "TEST ANU", "Four cakes"])
       expect(text).toContain(words);
+  });
+});
+
+describe("Telegram groups: own lines that are counted", () => {
+  it("says how many there are, to the page and to the bot's notes", async () => {
+    const me = await signUp("Test Tele Own Count");
+    const { chat, group } = await link(me, newChat("Test Own Count Lane"));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        blocks: [
+          {
+            type: "own",
+            id: "bringing",
+            heading: "Who I'm bringing",
+            count: true,
+            people: [
+              { name: "Test Biju", items: ["Test Dev", "Test Esha"] },
+              { name: "Test Cara", items: ["Test Farid"] },
+            ],
+          },
+        ],
+      },
+      idempotencyKey: "tele-own-count-1",
+    });
+    expect(made.status).toBe(201);
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const seen = async () =>
+      (
+        await json<{ page: { blocks: { count?: boolean; people: { name: string; items: string[] }[] }[] } }>(
+          await call(`${APP}/page`, { body: { init_data: await initData(ANU.id, param, "Test Anu") } }),
+        )
+      ).page.blocks[0]!;
+    expect((await seen()).count).toBe(true);
+    // What the bot is told of it.
+    const told = plainSections(
+      {
+        sections: [],
+        blocks: [
+          {
+            type: "own",
+            heading: "Who I'm bringing",
+            count: true,
+            people: [
+              { name: "Test Biju", items: ["Test Dev", "Test Esha"] },
+              { name: "Test Cara", items: ["Test Farid"] },
+            ],
+          },
+        ],
+      },
+      [],
+      false,
+      [],
+      () => [{ who: "1", name: "Test Anu", role: "", items: ["Test Gita", "Test Hari"] }],
+    )
+      .flatMap((s) => s.items)
+      .join("\n");
+    expect(told).toContain(
+      '"Who I\'m bringing" is counted, one to a line: 5 in all (Test Biju 2, Test Cara 1, Test Anu 2)',
+    );
+    // (What people wrote on the page itself is told too, not only what the page was written with.)
+    expect(told).toContain("Test Anu: Test Gita; Test Hari");
   });
 });

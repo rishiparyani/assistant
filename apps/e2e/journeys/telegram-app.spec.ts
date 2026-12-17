@@ -2619,3 +2619,161 @@ test("a page that lists the group's other pages: the coming ones first, the gone
   await expect(page.locator(".pgs")).toContainText("No other pages yet");
   await expect(page.locator(".pgs button.line")).toHaveCount(0);
 });
+
+test("the pages sheet lists the coming pages soonest first, the ones with no day after, and folds away the ones gone by", async ({
+  page,
+}) => {
+  await telegram(page);
+  await page.clock.install({ time: NOW });
+  const withOthers = () => ({
+    ...big(new Set()),
+    others: [
+      { id: "P5", title: "Test notes", at: null },
+      { id: "P4", title: "Test old clean-up", at: at(-240 * HOUR) },
+      { id: "P3", title: "Test far fair", at: at(480 * HOUR) },
+      { id: "P2", title: "Test picnic", at: at(24 * HOUR) },
+    ],
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({ json: { page: asked(route).page === "P4" ? small() : withOthers() } }),
+  );
+  await page.goto("/api/telegram/app");
+  await page.getByRole("button", { name: /Test group · 5 pages/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Pages" });
+  // (The page open now takes its own place by its day.)
+  await expect(sheet.locator("button.line .tx b")).toHaveText([
+    "Test picnic",
+    "Test weekend at the hall",
+    "Test far fair",
+    "Test notes",
+  ]);
+  await expect(sheet.getByRole("button", { name: /Test weekend at the hall/ })).toContainText("Open now");
+  const fold = sheet.getByRole("button", { name: "Earlier (1)" });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  expect((await fold.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(sheet.locator("button.line .tx b")).toHaveCount(5);
+  await expectNoSideways(page);
+  // One gone by still opens.
+  await sheet.getByRole("button", { name: /Test old clean-up/ }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("Test weekend at the hall");
+});
+
+test("a long list says once that rows move more easily in Compact, to those who may move them", async ({
+  page,
+}) => {
+  await telegram(page);
+  let can = true;
+  const long = () => ({
+    id: "P1",
+    title: "Test supper",
+    group: "Test group",
+    others: [],
+    sections: [],
+    updated_at: at(0),
+    blocks: [
+      {
+        type: "list",
+        key: "order",
+        heading: "Order",
+        ...(can ? { can_edit: true } : {}),
+        undo: null,
+        rows: ["soup", "bread", "mains", "salad", "cheese", "pudding", "coffee"].map((t, i) => ({
+          id: "r" + i,
+          title: "Test " + t,
+        })),
+      },
+    ],
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: long() } }));
+  await page.goto("/api/telegram/app");
+  const tip = page.getByRole("note");
+  await expect(tip).toContainText("Moving rows is easier in Compact.");
+  const hide = tip.getByRole("button", { name: "Hide this tip" });
+  expect((await hide.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+  // Tried: the list is compact, and the hint never comes back.
+  await tip.getByRole("button", { name: "Try it" }).click();
+  await expect(page.getByRole("button", { name: "Compact" })).toHaveAttribute("aria-pressed", "true");
+  await expect(tip).toHaveCount(0);
+  await page.getByRole("button", { name: "Compact" }).click();
+  await expect(tip).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Order" })).toBeVisible();
+  await expect(tip).toHaveCount(0);
+  // Put away without trying: gone too, and the list stays as it was.
+  await page.evaluate(() => localStorage.removeItem("list-tip-off"));
+  await page.reload();
+  await hide.click();
+  await expect(tip).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Compact" })).toHaveAttribute("aria-pressed", "false");
+  // Someone who only reads is not told how to move rows.
+  await page.evaluate(() => localStorage.removeItem("list-tip-off"));
+  can = false;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Order" })).toBeVisible();
+  await expect(tip).toHaveCount(0);
+});
+
+test("own lines that are counted: how many in all and each person's, and the whole list copied as words", async ({
+  page,
+}) => {
+  await telegram(page);
+  // What the page hands to be copied is kept here, whatever the browser lets a page copy.
+  await page.addInitScript(() => {
+    (window as unknown as { copied: string[] }).copied = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: (t: string) => {
+          (window as unknown as { copied: string[] }).copied.push(t);
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+  const long = "Test a-very-long-name-with-no-spaces-at-all-that-must-still-wrap-inside-its-row";
+  const body = (people: { name: string; role: string; items: string[]; mine: boolean }[]) => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: at(0),
+      blocks: [
+        {
+          type: "own",
+          key: "bringing",
+          heading: "Who I'm bringing",
+          add: "Add mine",
+          can_add: true,
+          count: true,
+          people,
+        },
+      ],
+    },
+  });
+  let people = [
+    { key: "n:test bela", name: "Test Bela", role: "", items: ["Test Dev", long], mine: false },
+    { key: "n:test chandra", name: "Test Chandra", role: "Next door", items: ["Test Farid"], mine: false },
+  ];
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body(people) }));
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".own");
+  await expect(card).toContainText("3 in all · 2 people");
+  await expect(card.locator(".ownh .here")).toHaveText(["2", "1"]);
+  await expectNoSideways(page);
+  const copy = page.getByRole("button", { name: "Copy the list" });
+  expect((await copy.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await copy.click();
+  await expect(page.getByRole("status")).toContainText("Copied.");
+  expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([
+    `Who I'm bringing (3)\n\nTest Bela (2)\n- Test Dev\n- ${long}\n\nTest Chandra, Next door (1)\n- Test Farid`,
+  ]);
+  // Nobody yet: nothing to count and nothing to copy.
+  people = [];
+  await page.reload();
+  await expect(card).toContainText("Nobody has added theirs yet.");
+  await expect(card).not.toContainText("in all");
+  await expect(copy).toHaveCount(0);
+});

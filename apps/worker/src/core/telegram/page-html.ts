@@ -307,9 +307,9 @@ li:first-child > .pick { border-top: 0; }
 .pgs .line:first-of-type { border-top: 0; }
 .pgs .line .tx { overflow-wrap: anywhere; }
 .pgs .line .here { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pgs .old { margin-top: 12px; border-top: 1px solid var(--line); }
-.pgs .old > .fold { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
-.pgs .old .line { opacity: 0.6; }
+.pgs .old, .sheet .old { margin-top: 12px; border-top: 1px solid var(--line); }
+.pgs .old > .fold, .sheet .old > .fold { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.pgs .old .line, .sheet .old .line { opacity: 0.6; }
 .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
 @media (min-width: 700px) { .shots { grid-template-columns: repeat(5, 1fr); } }
 .shot { position: relative; aspect-ratio: 1; min-width: 0; border-radius: 14px; overflow: hidden; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
@@ -701,7 +701,10 @@ const SCRIPT = String.raw`
   function isMine(p) { return p.mine || (!!me() && sameName(p.name, me())); }
   function own(b) {
     var n = b.people.length;
-    var box = card(b.heading, n ? n + (n === 1 ? " person" : " people") : "");
+    // A list that is counted: how many lines there are in all, before how many people wrote them.
+    var total = 0;
+    b.people.forEach(function (p) { total += p.items.length; });
+    var box = card(b.heading, n ? (b.count ? total + " in all · " : "") + n + (n === 1 ? " person" : " people") : "");
     box.className += " own";
     var mine = null;
     b.people.forEach(function (p) {
@@ -714,6 +717,7 @@ const SCRIPT = String.raw`
       who.appendChild(el("b", p.name));
       if (p.role) who.appendChild(el("small", p.role));
       top.appendChild(who);
+      if (b.count) top.appendChild(el("span", String(p.items.length), "here"));
       if (b.can_add) {
         var edit = btn("Edit", "chip", function () { haptic("tap"); ownEdit(b, p, false); });
         edit.setAttribute("aria-label", "Edit " + (my ? "mine" : p.name + "'s") + " in " + b.heading);
@@ -735,6 +739,17 @@ const SCRIPT = String.raw`
       var other = btn("Add", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
       other.insertBefore(icon("plus"), other.firstChild);
       box.appendChild(other);
+    }
+    // The whole list as plain words, to paste somewhere else.
+    if (b.count && n) {
+      var copy = btn("Copy the list", "cta ghost", function () {
+        var text = b.heading + " (" + total + ")\n" + b.people.map(function (p) {
+          return "\n" + p.name + (p.role ? ", " + p.role : "") + " (" + p.items.length + ")\n" + p.items.map(function (i) { return "- " + i; }).join("\n");
+        }).join("\n");
+        try { navigator.clipboard.writeText(text).then(function () { oops("Copied."); }, function () { oops("Couldn't copy here."); }); } catch (e) { oops("Couldn't copy here."); }
+      });
+      copy.insertBefore(icon("copy"), copy.firstChild);
+      box.appendChild(copy);
     }
     // Everyone's parts together, as one sheet to send on.
     if (b.pdf && n) {
@@ -2243,6 +2258,7 @@ const SCRIPT = String.raw`
     back();
   }
   // The group's other pages, to move to one.
+  var sheetOld = false;
   function pages(on) {
     if (sheet) { sheet.remove(); sheet = null; }
     back();
@@ -2253,10 +2269,21 @@ const SCRIPT = String.raw`
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-label", "Pages");
     box.appendChild(el("h3", shown.group || "Pages"));
-    [{ id: shown.id, title: shown.title, at: headOf(shown).at || null, here: true }].concat(shown.others || []).forEach(function (p) {
-      var r = btn(null, "line", function () { pages(false); if (!p.here) go(p.id); });
+    // The coming ones first, soonest on top; then the ones with no day; the ones gone by
+    // (twelve hours past their moment) folded away under "Earlier".
+    var now = Date.now();
+    var all = [{ id: shown.id, title: shown.title, at: headOf(shown).at || null, here: true }].concat(shown.others || []).map(function (p) {
       var at = p.at ? new Date(p.at) : null;
-      if (at && !isNaN(at)) {
+      return { p: p, at: at && !isNaN(at) ? at : null };
+    });
+    function gone(x) { return !!x.at && x.at.getTime() + 12 * 3600000 < now; }
+    var soon = all.filter(function (x) { return x.at && !gone(x); }).sort(function (a, c) { return a.at - c.at; });
+    var open = all.filter(function (x) { return !x.at; });
+    var past = all.filter(gone).sort(function (a, c) { return c.at - a.at; });
+    function line(x) {
+      var p = x.p, at = x.at;
+      var r = btn(null, "line", function () { pages(false); if (!p.here) go(p.id); });
+      if (at) {
         var d = el("div", null, "date");
         d.appendChild(el("span", at.toLocaleDateString([], { month: "short" })));
         d.appendChild(el("b", String(at.getDate())));
@@ -2264,12 +2291,21 @@ const SCRIPT = String.raw`
       }
       var t = el("div", null, "tx");
       t.appendChild(el("b", p.title));
-      var left = at && !isNaN(at) ? until(at) : null;
-      if (at && !isNaN(at)) t.appendChild(el("small", left ? left.text : "Over"));
+      var left = at ? until(at) : null;
+      if (at) t.appendChild(el("small", left ? left.text : "Over"));
       r.appendChild(t);
       if (p.here) r.appendChild(el("span", "Open now", "here"));
-      box.appendChild(r);
-    });
+      return r;
+    }
+    soon.concat(open).forEach(function (x) { box.appendChild(line(x)); });
+    if (past.length) {
+      var old = el("div", null, "old");
+      var fold = btn("Earlier (" + past.length + ")", "fold", function () { sheetOld = !sheetOld; pages(true); });
+      fold.setAttribute("aria-expanded", sheetOld ? "true" : "false");
+      old.appendChild(fold);
+      if (sheetOld) past.forEach(function (x) { old.appendChild(line(x)); });
+      box.appendChild(old);
+    }
     sheet.appendChild(box);
     document.body.appendChild(sheet);
     back();

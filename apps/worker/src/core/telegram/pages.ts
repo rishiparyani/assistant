@@ -130,6 +130,8 @@ export type OwnBlock = {
   people?: { name: string; role?: string; items: string[] }[];
   /** With it, the view's sheet (`LINES_SHEET`) may be saved, and holds this too. */
   pdf?: boolean;
+  /** The lines are counted, one thing to a line: how many in all and each person's, and the whole copied as words. */
+  count?: boolean;
 } & Tab;
 /** What one person wrote for themselves in such a block. */
 export type OwnRow = { who: string; name: string; role: string; items: string[] };
@@ -749,6 +751,7 @@ export type BlockView =
       add: string;
       role_hint?: string;
       pdf?: boolean;
+      count?: boolean;
       /** The person looking may write theirs, and anyone else's. */
       can_add: boolean;
       /** People of the group with no part yet, to pick from when writing someone else's. */
@@ -993,6 +996,7 @@ export function blocksView(
         add: b.add ?? "Add mine",
         ...(b.role_hint ? { role_hint: b.role_hint } : {}),
         ...(b.pdf ? { pdf: true } : {}),
+        ...(b.count ? { count: true } : {}),
         ...tab(b),
         can_add: rights.canEdit,
         ...(names.length ? { names } : {}),
@@ -1098,6 +1102,8 @@ export function plainSections(
   full = false,
   /** The places the group knows: a place written by a name of the group's is said in full. */
   places: PlaceRow[] = [],
+  /** What people wrote for themselves on the page, by block: without it only what the page was written with. */
+  own?: (block: string) => OwnRow[],
 ): PageBody["sections"] {
   const out = [...body.sections];
   const where = (words: string | undefined) => {
@@ -1105,7 +1111,13 @@ export function plainSections(
     const full = p ? [p.name, p.address].filter(Boolean).join(", ") : "";
     return words && full && full.toLowerCase() !== words.toLowerCase() ? `${words} (${full})` : words;
   };
-  for (const b of blocksView(body.blocks ?? [], marks, null)) {
+  for (const b of blocksView(
+    body.blocks ?? [],
+    marks,
+    null,
+    undefined,
+    own ? { ...NO_LIVE, own } : NO_LIVE,
+  )) {
     // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
     // The other pages are handed to the bot themselves; here only that this page lists them.
@@ -1139,6 +1151,12 @@ export function plainSections(
           ? b.people.map((p) => `${p.name}${p.role ? ` (${p.role})` : ""}: ${p.items.join("; ")}`)
           : ["Nobody has written theirs yet"],
       });
+      if (b.count && b.people.length)
+        out.push({
+          items: [
+            `"${b.heading}" is counted, one to a line: ${b.people.reduce((n, p) => n + p.items.length, 0)} in all (${b.people.map((p) => `${p.name} ${p.items.length}`).join(", ")})`,
+          ],
+        });
       out.push({
         items: [
           `In "${b.heading}" each person has their own lines; theirs, or anyone else's they name, can be set for them when they ask`,
