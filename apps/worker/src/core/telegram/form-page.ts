@@ -120,6 +120,8 @@ export function formPage(
     rough: boolean;
     place?: string;
     facts: { label: string; text: string }[];
+    /** What the form says about telling the group, when it says anything: else the pattern's own. */
+    notify?: boolean;
   };
   pin: boolean;
   notify: boolean;
@@ -145,6 +147,7 @@ export function formPage(
         facts: (page.facts ?? [])
           .map((f) => ({ label: f.label, text: put(f.text).trim().slice(0, FACT_TEXT_MAX) }))
           .filter((f) => f.text),
+        ...(page.notify !== undefined ? { notify: page.notify } : {}),
       },
       pin: page.pin,
       notify: page.notify === true,

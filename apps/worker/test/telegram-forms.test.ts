@@ -1124,6 +1124,8 @@ describe("Guided forms in a Telegram group", () => {
     const page = {
       title: "{Meal} at {Place}",
       template: "Outing",
+      // The pattern tells the group of changes; this form says its pages do not.
+      notify: false,
       place: "{Place}",
       facts: [
         { label: "bring", text: "{Note}" },
@@ -1142,6 +1144,7 @@ describe("Guided forms in a Telegram group", () => {
         cookie: me.cookie,
         body: {
           title: "Test first outing",
+          notify: true,
           blocks: [
             {
               type: "header",
@@ -1176,9 +1179,20 @@ describe("Guided forms in a Telegram group", () => {
     );
     const made = pages.filter((p) => p.title === "Dinner at Test Cafe");
     expect(made).toHaveLength(1);
-    const read = await json<{ page: { blocks: Record<string, unknown>[] } }>(
+    const read = await json<{ page: { notify?: boolean; blocks: Record<string, unknown>[] } }>(
       await call(`/api/telegram/groups/${group.id}/pages/${made[0]!.id}`, { cookie: me.cookie }),
     );
+    // The pattern tells the group; the page made by the form, which says no, does not.
+    const kept = async (id: string) =>
+      JSON.parse(
+        await runInDurableObject(
+          stubOf(chat),
+          (_o, state) =>
+            state.storage.sql.exec<{ body: string }>(`select body from pages where id = ?`, id).one().body,
+        ),
+      ) as { notify?: boolean };
+    expect((await kept(source.page.id)).notify).toBe(true);
+    expect((await kept(made[0]!.id)).notify).toBeUndefined();
     // The pattern's parts; the form's moment and place; the note was skipped, so that short thing
     // reads as the pattern usually has it, and the other what the form gave it.
     expect(read.page.blocks.map((b) => b.type)).toEqual(["header", "lines"]);

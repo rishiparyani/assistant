@@ -10401,7 +10401,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           name: page.from.name,
           ...(page.from.at ? { at: page.from.at } : {}),
           ...(page.from.place ? { place: page.from.place } : {}),
-          ...(page.notify ? { notify: true } : {}),
+          // The form's word on telling the group goes before the pattern's, a "no" as much as a "yes".
+          ...(page.from.notify !== undefined ? { notify: page.from.notify } : {}),
           ...(page.reminders ? { reminders: page.reminders } : {}),
           ...(page.remind === false ? { remind: false } : {}),
           ...(page.remind_skip.length ? { remind_skip: page.remind_skip } : {}),
