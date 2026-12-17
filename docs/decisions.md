@@ -2084,3 +2084,14 @@ The owner, through another session (2026-12-16), to a page being posted from a p
 - **`page: {title, template, place, facts}` on a form**, instead of `blocks` (never both): the page is made from the group's pattern of that name **as it stands when the form is finished**, so a pattern saved again changes every page made after, and the form only holds a name. The moment is the form's ({when}, a guess where only a choice gave the time), `place` and each of `facts` may hold {Label}; a fact that comes to nothing reads as the pattern has it.
 - **No pattern of that name then: no page**, and what the form makes stands without it (the same as a page that can't be posted).
 - The page the form writes ahead in `blocks` stays as it was.
+
+## 2026-12-17: Amounts not confirmed yet
+
+The owner (through another session): "If the rate is not confirmed, it should be marked as such", and for one page "10-12k per head".
+
+- An entry in a page's money part that comes in or was spent may be **not confirmed** (`rough`), may be **from one amount to another** (`max_paise` above `paise`, which makes it not confirmed), and money coming in may be **for each person** who shares it (`each`: times the people with a part or a set amount). Money someone already holds is never a guess: refused.
+- The sums take the careful end (the least coming in, the most spent) and carry the other end (`upto`), so the page, the chat's words, the assistant's reading and the numbers on a page that lists others read "₹20,000 to ₹24,000" and say it is an estimate.
+- While any standing amount is not confirmed the page names **nobody to pay anybody** (`why: "rough"`), and a payment marked meanwhile is kept by nobody.
+- Confirming is the change that already existed: one entry in place of the guess (rule 6, nothing edited). On the page a guess has a Confirm button: one tap for a single amount, the final amount written first for a range.
+- From outside Telegram: `telegram_page_money` reads a money part's entries with their ids; `telegram_page_money_set` adds one, puts one in place of another, or takes one back, and asks first (rule 9). A payment between two people stays theirs to mark on the page.
+- Also here: a tap in the same spot right after the tap that closed a sheet is dropped, so the second tap of a double tap on Save no longer opens whatever lay under the button.

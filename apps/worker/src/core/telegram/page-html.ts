@@ -366,6 +366,10 @@ li:first-child > .pick { border-top: 0; }
 .money .mrow .av { flex: 0 0 34px; width: 34px; height: 34px; font-size: 12px; }
 .money .mrow .amt { flex: 0 0 auto; font: 600 15px var(--mono); white-space: nowrap; }
 .money .mrow .amt.wait { color: var(--warn); }
+.money .est { margin: 8px 0 0; color: var(--warn); }
+.money .mrow.long { flex-wrap: wrap; row-gap: 6px; }
+.money .mrow.long .tx { flex: 1 1 100%; }
+.money .mc b { white-space: normal; }
 .money .mrow.done { opacity: 0.6; }
 .money .mrow .chip { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
 .money .mrow .chip:disabled { opacity: 0.4; }
@@ -929,20 +933,26 @@ const SCRIPT = String.raw`
       };
       if (ins.length) cell("Coming in", b.in.text);
       cell("Spent", b.out.text);
-      if (ins.length) cell(b.left.paise < 0 ? "Short by" : "To share", b.left.text.replace("-", ""), b.left.paise < 0 ? "bad" : "good");
+      if (ins.length && b.rough) cell("To share", b.left.text, "");
+      else if (ins.length) cell(b.left.paise < 0 ? "Short by" : "To share", b.left.text.replace("-", ""), b.left.paise < 0 ? "bad" : "good");
       box.appendChild(sum);
+      if (b.rough) box.appendChild(el("p", "Some amounts are not confirmed yet, so this is an estimate.", "by est"));
     }
     var list = function (title, rows, kind, addWords) {
       box.appendChild(el("h4", title));
       rows.forEach(function (e) {
         var under = kind === "in" ? (e.who ? "With " + e.who : "Still to come") : "Paid by " + e.who;
-        var r = b.can_set ? btn(null, "line mrow", function () { haptic("tap"); moneyEntry(b, kind, e); }) : el("div", null, "line mrow");
+        var sumText = e.amount.text + (e.max ? " to " + e.max.text : "") + (e.each ? " each" : "");
+        if (e.rough) under += " · Not confirmed" + (b.can_set ? ", tap to confirm" : "");
+        // An amount given as from-to is long: it goes under the words, not beside them.
+        var rowCls = "line mrow" + (e.max ? " long" : "");
+        var r = b.can_set ? btn(null, rowCls, function () { haptic("tap"); moneyEntry(b, kind, e); }) : el("div", null, rowCls);
         var t = el("div", null, "tx");
         t.appendChild(el("b", e.what));
         t.appendChild(el("small", under));
         r.appendChild(t);
-        r.appendChild(el("span", e.amount.text, "amt" + (kind === "in" && !e.who ? " wait" : "")));
-        if (b.can_set) r.setAttribute("aria-label", "Change " + e.what + ", " + e.amount.text);
+        r.appendChild(el("span", sumText, "amt" + (e.rough || (kind === "in" && !e.who) ? " wait" : "")));
+        if (b.can_set) r.setAttribute("aria-label", "Change " + e.what + ", " + sumText + (e.rough ? ", not confirmed" : ""));
         box.appendChild(r);
       });
       if (!rows.length) box.appendChild(el("p", "Nothing yet.", "by"));
@@ -963,7 +973,7 @@ const SCRIPT = String.raw`
       t.appendChild(el("b", sameName(p.name, me()) ? p.name + " (you)" : p.name));
       t.appendChild(el("small", p.fixed ? "A set amount" : p.parts === 1 ? "One part" : p.parts + " parts"));
       r.appendChild(t);
-      r.appendChild(el("span", p.share.paise < 0 ? p.share.text.replace("-", "") : p.share.text, "amt"));
+      r.appendChild(el("span", !b.rough && p.share.paise < 0 ? p.share.text.replace("-", "") : p.share.text, "amt" + (b.rough ? " wait" : "")));
       box.appendChild(r);
     });
     if (!sharers.length) box.appendChild(el("p", "Nobody shares this yet.", "by"));
@@ -974,7 +984,8 @@ const SCRIPT = String.raw`
     }
     if (b.entries.length) {
       box.appendChild(el("h4", "To be even"));
-      if (b.why === "waiting") box.appendChild(el("p", "Who sends what to whom shows once all the money coming in is with someone.", "by"));
+      if (b.why === "rough") box.appendChild(el("p", "Who sends what to whom shows once every amount is confirmed.", "by"));
+      else if (b.why === "waiting") box.appendChild(el("p", "Who sends what to whom shows once all the money coming in is with someone.", "by"));
       else if (b.why === "nobody") box.appendChild(el("p", "Say who shares it first.", "by"));
       else if (!b.pay.length) box.appendChild(el("p", "Everyone is even.", "by"));
       b.pay.forEach(function (p) {
@@ -1141,7 +1152,34 @@ const SCRIPT = String.raw`
     amt.placeholder = "Rupees";
     amt.setAttribute("aria-label", "Rupees");
     box.appendChild(what);
+    var amtWord = el("span", "Rupees", "fl");
+    box.appendChild(amtWord);
     box.appendChild(amt);
+    var uptoWord = el("span", "Up to, if it is a range", "fl");
+    // Not settled yet: a guess, perhaps from one amount to another, and (coming in) for each person.
+    var rough = !!(e && e.rough), each = !!(e && e.each);
+    var upto = el("input", null, "clock");
+    upto.type = "text"; upto.inputMode = "decimal"; upto.maxLength = 14; upto.value = e && e.max ? plainRupees(e.max.paise) : "";
+    upto.placeholder = "Rupees";
+    upto.setAttribute("aria-label", "Up to");
+    var flags = el("div", null, "chips");
+    function paintFlags() {
+      flags.textContent = "";
+      var r = btn("Not confirmed yet", "chip" + (rough ? " on" : ""), function () { haptic("tap"); rough = !rough; paintFlags(); });
+      r.setAttribute("aria-pressed", rough ? "true" : "false");
+      flags.appendChild(r);
+      if (kind === "in") {
+        var x = btn("For each person", "chip" + (each ? " on" : ""), function () { haptic("tap"); each = !each; paintFlags(); });
+        x.setAttribute("aria-pressed", each ? "true" : "false");
+        flags.appendChild(x);
+      }
+      upto.hidden = uptoWord.hidden = !rough;
+      amtWord.textContent = rough ? "Rupees, or from" : "Rupees";
+    }
+    paintFlags();
+    box.appendChild(flags);
+    box.appendChild(uptoWord);
+    box.appendChild(upto);
     var ask = kind === "in" ? "Who has it" : "Who paid";
     box.appendChild(el("span", ask, "fl"));
     var names = moneyNames(b), mine = names.filter(function (n) { return sameName(n, me()); })[0];
@@ -1163,13 +1201,36 @@ const SCRIPT = String.raw`
     other.placeholder = "Or someone else";
     other.setAttribute("aria-label", ask + ": someone else");
     box.appendChild(other);
-    box.appendChild(btn("Save", "go", function () {
+    if (e && e.rough) {
+      // One tap when it was a single amount; a range needs the final one written first.
+      var sure = btn(e.max ? "Confirm the amount above" : "Confirm " + e.amount.text + (e.each ? " each" : ""), "go", function () {
+        var w = what.value.trim().replace(/\s+/g, " "), p = rupees(amt.value);
+        if (!w) return oops("Write what it is for.");
+        if (p === null) return oops("Write the final amount in rupees, like 1500.");
+        var m = { add: { kind: kind, what: w, paise: p, who: other.value.trim().replace(/\s+/g, " ") || picked }, was: e.id };
+        if (kind === "out" && !m.add.who) return oops("Say who paid.");
+        if (each) m.add.each = true;
+        moneySend(b, m);
+      });
+      box.appendChild(sure);
+    }
+    box.appendChild(btn(e && e.rough ? "Save changes" : "Save", e && e.rough ? "cta ghost" : "go", function () {
       var w = what.value.trim().replace(/\s+/g, " "), p = rupees(amt.value);
       var by = other.value.trim().replace(/\s+/g, " ") || picked;
       if (!w) return oops("Write what it is for.");
       if (p === null) return oops("Write the amount in rupees, like 1500.");
       if (kind === "out" && !by) return oops("Say who paid.");
       var m = { add: { kind: kind, what: w, paise: p, who: by } };
+      if (rough) {
+        if (kind === "in" && by) return oops("Money someone already has is confirmed. Pick Still to come, or turn Not confirmed off.");
+        m.add.rough = true;
+        if (upto.value.trim()) {
+          var top = rupees(upto.value);
+          if (top === null || top <= p) return oops("The second amount must be more than the first.");
+          m.add.max_paise = top;
+        }
+      }
+      if (each) m.add.each = true;
       if (e) m.was = e.id;
       moneySend(b, m);
     }));
@@ -1703,7 +1764,9 @@ const SCRIPT = String.raw`
   function numbers(b) {
     // Gone by counts for a year from its day: a calendar year would empty the numbers each January.
     var now = Date.now(), since = now - 365 * 86400000;
-    var coming = 0, done = 0, money = false, ahead = 0, waitIn = 0, left = 0, months = {};
+    var coming = 0, done = 0, money = false, ahead = 0, aheadTo = 0, guess = false, waitIn = 0, left = 0, leftTo = 0, leftGuess = false, months = {};
+    // From one end to the other when they differ, the lesser first.
+    var range = function (a, b) { return a === b ? inr(a) : inr(Math.min(a, b)) + " to " + inr(Math.max(a, b)); };
     (b.pages || []).forEach(function (p) {
       var at = p.at ? new Date(p.at) : null;
       if (!at || isNaN(at)) return;
@@ -1711,11 +1774,12 @@ const SCRIPT = String.raw`
       if (gone && at.getTime() < since) return;
       if (gone) done++; else coming++;
       var k = at.getFullYear() + "-" + two(at.getMonth() + 1);
-      var row = months[k] = months[k] || { at: new Date(at.getFullYear(), at.getMonth(), 1), n: 0, left: 0, has: false };
+      var row = months[k] = months[k] || { at: new Date(at.getFullYear(), at.getMonth(), 1), n: 0, left: 0, leftTo: 0, guess: false, has: false };
       row.n++;
       if (!m) return;
-      money = true; row.has = true; row.left += m.left;
-      if (gone) left += m.left; else ahead += m.in;
+      var mTo = m.left_to === undefined ? m.left : m.left_to;
+      money = true; row.has = true; row.left += m.left; row.leftTo += mTo; if (m.rough) row.guess = true;
+      if (gone) { left += m.left; leftTo += mTo; if (m.rough) leftGuess = true; } else { ahead += m.in; aheadTo += m.in_to === undefined ? m.in : m.in_to; if (m.rough) guess = true; }
       waitIn += m.in - m.got;
     });
     var box = card("Numbers");
@@ -1730,8 +1794,8 @@ const SCRIPT = String.raw`
     cell("Coming up", String(coming));
     cell("Done, last 12 months", String(done));
     if (money) {
-      cell("Left, last 12 months", inr(left));
-      cell("Coming in ahead", inr(ahead));
+      cell(leftGuess ? "Left, last 12 months, estimate" : "Left, last 12 months", range(left, leftTo));
+      cell(guess ? "Coming in ahead, estimate" : "Coming in ahead", range(ahead, aheadTo));
       if (waitIn > 0) cell("Still to come in", inr(waitIn));
     }
     box.appendChild(sum);
@@ -1743,7 +1807,8 @@ const SCRIPT = String.raw`
       t.appendChild(el("b", m.at.toLocaleDateString([], { month: "long", year: "numeric" })));
       t.appendChild(el("small", m.n + (m.n === 1 ? " page" : " pages")));
       r.appendChild(t);
-      if (m.has) r.appendChild(el("span", inr(m.left), "amt"));
+      if (m.has) r.appendChild(el("span", range(m.left, m.leftTo), "amt" + (m.guess ? " wait" : "")));
+      if (m.guess) t.lastChild.textContent += " · estimate";
       box.appendChild(r);
     });
     return box;
@@ -2831,8 +2896,24 @@ const SCRIPT = String.raw`
   }
   // The group's other pages, to move to one.
   var sheetOld = false;
+  // A second tap of a double tap comes after the sheet has gone, and would land on whatever
+  // lies under where its button was: a tap in the same spot right after the tap that closed a
+  // sheet is dropped. (By the taps' own times: a sheet closed by an answer that came later, or
+  // opened again a moment after, is no double tap.)
+  var shutAt = -1000, shutX = 0, shutY = 0;
+  document.addEventListener("click", function (e) {
+    var near = Math.abs(e.clientX - shutX) < 30 && Math.abs(e.clientY - shutY) < 30;
+    if (e.timeStamp - shutAt < 400 && near && !(sheet && sheet.contains(e.target))) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
   function pages(on) {
-    if (sheet) { sheet.remove(); sheet = null; }
+    if (sheet) {
+      sheet.remove(); sheet = null;
+      var tap = window.event;
+      if (tap && tap.type === "click") { shutAt = tap.timeStamp; shutX = tap.clientX; shutY = tap.clientY; }
+    }
     back();
     if (!on || !shown) return;
     sheet = el("div", null, "veil");

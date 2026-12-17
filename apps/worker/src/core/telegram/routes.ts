@@ -707,7 +707,10 @@ export const telegramRoutes = new Hono<AppEnv>()
           !short(a.what, 300) ||
           typeof a.paise !== "number" ||
           !short(a.who, 300) ||
-          (a.to !== undefined && !short(a.to, 300)))) ||
+          (a.to !== undefined && !short(a.to, 300)) ||
+          (a.rough !== undefined && typeof a.rough !== "boolean") ||
+          (a.each !== undefined && typeof a.each !== "boolean") ||
+          (a.max_paise !== undefined && typeof a.max_paise !== "number"))) ||
       (people !== undefined &&
         (!Array.isArray(people) ||
           people.length > 100 ||
@@ -739,6 +742,9 @@ export const telegramRoutes = new Hono<AppEnv>()
                   paise: a.paise as number,
                   who: a.who as string,
                   ...(a.to !== undefined ? { to: a.to as string } : {}),
+                  ...(a.rough === true ? { rough: true } : {}),
+                  ...(a.each === true ? { each: true } : {}),
+                  ...(typeof a.max_paise === "number" ? { max_paise: a.max_paise } : {}),
                 },
               }
             : {}),

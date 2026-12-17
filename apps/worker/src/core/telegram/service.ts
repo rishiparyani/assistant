@@ -480,6 +480,75 @@ export async function readTelegramPage(ctx: UserCtx, i: { group_id: string; page
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+/** A page's money part: its entries with their ids, and the whole in plain words. */
+export async function telegramPageMoney(
+  ctx: UserCtx,
+  i: { group_id: string; page_id: string; block: string },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).moneyRead(ctx.user.id, i.page_id, i.block);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+/** One change to a page's money part from outside Telegram: an entry added, put in place of another, or taken back. */
+export async function setTelegramPageMoney(
+  ctx: OpUserCtx,
+  i: {
+    group_id: string;
+    page_id: string;
+    block: string;
+    add?: {
+      kind: "in" | "out";
+      what: string;
+      amount_paise: number;
+      max_paise?: number;
+      not_confirmed?: boolean;
+      each?: boolean;
+      who?: string;
+    };
+    replaces?: string;
+    remove?: string;
+  },
+) {
+  const link = await myLink(ctx, i.group_id);
+  // The entry's own name comes from the request's key, so the same request sent again is the same entry.
+  let id = ulid();
+  if (ctx.idempotencyKey) {
+    const hash = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`${i.page_id}:${ctx.idempotencyKey}`),
+    );
+    id = [...new Uint8Array(hash)]
+      .slice(0, 16)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).moneyFrom(
+    { userId: ctx.user.id, source: ctx.source },
+    i.page_id,
+    {
+      block: i.block,
+      id,
+      ...(i.add
+        ? {
+            add: {
+              kind: i.add.kind,
+              what: i.add.what,
+              paise: i.add.amount_paise,
+              who: i.add.who ?? "",
+              ...(i.add.max_paise !== undefined ? { max_paise: i.add.max_paise } : {}),
+              ...(i.add.not_confirmed ? { rough: true } : {}),
+              ...(i.add.each ? { each: true } : {}),
+            },
+          }
+        : {}),
+      ...(i.replaces ? { was: i.replaces } : {}),
+      ...(i.remove ? { undo: i.remove } : {}),
+    },
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 export async function telegramActivity(
   ctx: UserCtx,
   i: { group_id: string; page_id?: string; before?: number; limit?: number },

@@ -103,6 +103,8 @@ import {
   PAY_BANK_MAX,
   type PayDetails,
   UPI_ID,
+  entryWords,
+  isRough,
   moneyKey,
   moneySum,
   moneyWords,
@@ -739,7 +741,37 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index pay_details_name_idx on pay_details (name_key);
   `,
+  // Amounts not confirmed yet (decision "Amounts not confirmed yet"): an entry may be a guess
+  // (`rough`), lie somewhere up to `max_paise`, and be for each one who shares (`each`).
+  `
+  alter table page_money add column rough integer not null default 0;
+  alter table page_money add column max_paise integer not null default 0;
+  alter table page_money add column each integer not null default 0;
+  `,
 ];
+
+/** One change to a page's money (`moneyPage`). */
+export type MoneyAsk = {
+  block: string;
+  id: string;
+  add?: {
+    kind: "in" | "out" | "pay";
+    what: string;
+    paise: number;
+    who: string;
+    to?: string;
+    /** Not confirmed yet; with `max_paise`, somewhere from `paise` up to it; `each`: for each one who shares. */
+    rough?: boolean;
+    max_paise?: number;
+    each?: boolean;
+  };
+  was?: string;
+  undo?: string;
+  people?: MoneyPerson[];
+  say?: boolean;
+  /** How they themselves like to be paid, for the whole group; both empty takes it away. */
+  details?: PayDetails;
+};
 
 /** How long a request to delete waits for its Approve before it runs out. */
 export const DELETE_REQUEST_MS = 30 * 60_000;
@@ -3874,11 +3906,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
             if (b.type !== "money") continue;
             const kept = this.moneyKept(r.id, blockKey(b)!, b.people ?? []);
             const sum = moneySum(kept.people, kept.rows);
-            money ??= { in: 0, got: 0, out: 0, left: 0 };
+            money ??= { in: 0, got: 0, out: 0, left: 0, in_to: 0, left_to: 0 };
             money.in += sum.in_paise;
             money.got += sum.got_paise;
             money.out += sum.out_paise;
             money.left += sum.left_paise;
+            money.in_to += sum.upto.in_paise;
+            money.left_to += sum.upto.left_paise;
+            if (sum.rough) money.rough = true;
           }
         listed.push({ ...plain, ...(events.length ? { events } : {}), ...(money ? { money } : {}) });
         return plain;
@@ -5623,8 +5658,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         to_who: string;
         by_name: string;
         at: string;
+        rough: number;
+        max_paise: number;
+        each: number;
       }>(
-        `select id, kind, what, paise, who, to_who, by_name, at from page_money
+        `select id, kind, what, paise, who, to_who, by_name, at, rough, max_paise, each from page_money
          where page_id = ? and block = ? order by at, id`,
         pageId,
         block,
@@ -5643,6 +5681,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
           to: r.to_who,
           by_name: r.by_name,
           at: r.at,
+          ...(r.rough ? { rough: true } : {}),
+          ...(r.max_paise > r.paise ? { max_paise: r.max_paise } : {}),
+          ...(r.each ? { each: true } : {}),
         })),
       people: set ? (JSON.parse(set.what) as MoneyPerson[]) : seeds,
     };
@@ -5715,22 +5756,102 @@ export class TelegramGroupObject extends DurableObject<Env> {
   async moneyPage(
     pageId: string,
     viewer: { tgId: string; name: string },
-    ask: {
-      block: string;
-      id: string;
-      add?: { kind: "in" | "out" | "pay"; what: string; paise: number; who: string; to?: string };
-      was?: string;
-      undo?: string;
-      people?: MoneyPerson[];
-      say?: boolean;
-      /** How they themselves like to be paid, for the whole group; both empty takes it away. */
-      details?: PayDetails;
-    },
+    ask: MoneyAsk,
   ): Promise<PageSeen | null> {
     const home = this.home();
     if (home) return home.stub.moneyPage(pageId, viewer, ask);
     if (!(await this.pageFor(pageId, viewer.tgId))) return null;
-    if (!this.mayEdit(viewer.tgId) || !/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    if (!this.mayEdit(viewer.tgId)) return null;
+    if (!(await this.moneyChange(pageId, viewer, ask, { userId: null, source: "link" }))) return null;
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * The same from outside Telegram, by whoever linked the group (an assistant of theirs, after
+   * they agreed: the operation asks first). Entries only: something that comes in or was
+   * spent, one in place of another, or one taken back; never a payment between two people,
+   * which is theirs to mark. The answer is the block in plain words as it now stands.
+   */
+  async moneyFrom(
+    actor: Actor,
+    pageId: string,
+    ask: Pick<MoneyAsk, "block" | "id" | "add" | "was" | "undo">,
+  ): Promise<{ changed: boolean } & Awaited<ReturnType<TelegramGroupObject["moneyRead"]>>> {
+    this.need(actor.userId ?? "");
+    const page = this.pageRow(pageId);
+    const block =
+      page &&
+      (JSON.parse(page.body) as PageBody).blocks?.find(
+        (b) => b.type === "money" && blockKey(b) === ask.block,
+      );
+    if (!block || block.type !== "money")
+      throw new ObjectError("not_found", "That page has no money part of that name");
+    if (ask.add?.kind === "pay")
+      throw new ObjectError(
+        "validation_failed",
+        "A payment between two people is theirs to mark on the page",
+      );
+    const went = await this.moneyChange(pageId, { tgId: "", name: "" }, ask, actor);
+    if (!went) throw new ObjectError("validation_failed", "That can't be written as it is");
+    return { changed: went === "done", ...(await this.moneyRead(actor.userId ?? "", pageId, ask.block)) };
+  }
+
+  /** A page's money part for whoever linked the group: its entries with their ids, and the whole in plain words. */
+  async moneyRead(
+    userId: string,
+    pageId: string,
+    key: string,
+  ): Promise<{
+    heading: string;
+    entries: {
+      id: string;
+      kind: "in" | "out" | "pay";
+      what: string;
+      amount_paise: number;
+      amount: string;
+      max_paise?: number;
+      not_confirmed?: boolean;
+      each?: boolean;
+      who: string;
+      to?: string;
+    }[];
+    lines: string[];
+  }> {
+    this.need(userId);
+    const page = this.pageRow(pageId);
+    const block =
+      page &&
+      (JSON.parse(page.body) as PageBody).blocks?.find((b) => b.type === "money" && blockKey(b) === key);
+    if (!block || block.type !== "money")
+      throw new ObjectError("not_found", "That page has no money part of that name");
+    const kept = this.moneyKept(pageId, key, block.people ?? []);
+    return {
+      heading: block.heading,
+      entries: standing(kept.rows).map((r) => ({
+        id: r.id,
+        kind: r.kind as "in" | "out" | "pay",
+        what: r.what,
+        amount_paise: r.paise,
+        amount: entryWords(r),
+        ...((r.max_paise ?? 0) > r.paise ? { max_paise: r.max_paise } : {}),
+        ...(r.kind !== "pay" && isRough(r) ? { not_confirmed: true } : {}),
+        ...(r.each ? { each: true } : {}),
+        who: r.who,
+        ...(r.kind === "pay" ? { to: r.to } : {}),
+      })),
+      lines: moneyWords(block.heading, kept.people, kept.rows),
+    };
+  }
+
+  /** What `moneyPage` and `moneyFrom` both do once the one asking is known to be allowed. */
+  private async moneyChange(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: MoneyAsk,
+    actor: Actor,
+  ): Promise<"done" | "same" | null> {
+    if (!/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    const someone = viewer.name || "Someone";
     const tidy = (v: string | undefined) => (v ?? "").trim().replace(/\s+/g, " ");
     const add = ask.add && {
       kind: ask.add.kind,
@@ -5738,6 +5859,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       paise: ask.add.paise,
       who: tidy(ask.add.who),
       to: ask.add.kind === "pay" ? tidy(ask.add.to) : "",
+      rough: ask.add.kind !== "pay" && !!ask.add.rough,
+      max_paise: ask.add.kind !== "pay" ? (ask.add.max_paise ?? 0) : 0,
+      each: ask.add.kind === "in" && !!ask.add.each,
     };
     if (add) {
       if (!Number.isSafeInteger(add.paise) || add.paise < 1 || add.paise > MONEY_PAISE_MAX) return null;
@@ -5746,6 +5870,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (add.kind !== "pay" && !add.what) return null;
       if (add.kind !== "in" && !add.who) return null;
       if (add.kind === "pay" && (!add.to || moneyKey(add.to) === moneyKey(add.who))) return null;
+      // From-to: the far end is more than the near one, and the whole is then a guess.
+      if (add.max_paise) {
+        if (!Number.isSafeInteger(add.max_paise) || add.max_paise <= add.paise) return null;
+        if (add.max_paise > MONEY_PAISE_MAX) return null;
+        add.rough = true;
+      }
+      // Money someone already holds is there to be counted: never a guess.
+      if (add.kind === "in" && add.who && add.rough) return null;
     }
     let people: MoneyPerson[] | null = null;
     if (ask.people) {
@@ -5819,12 +5951,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const keep = (
         id: string,
         kind: string,
-        e: { what?: string; paise?: number; who?: string; to?: string },
+        e: {
+          what?: string;
+          paise?: number;
+          who?: string;
+          to?: string;
+          rough?: boolean;
+          max_paise?: number;
+          each?: boolean;
+        },
         at: string,
       ) =>
         this.sql.exec(
-          `insert into page_money (id, page_id, block, kind, what, paise, who, to_who, by, by_name, at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `insert into page_money (id, page_id, block, kind, what, paise, who, to_who, by, by_name, at, rough, max_paise, each)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           pageId,
           ask.block,
@@ -5836,13 +5976,25 @@ export class TelegramGroupObject extends DurableObject<Env> {
           viewer.tgId,
           viewer.name.slice(0, 200),
           at,
+          e.rough ? 1 : 0,
+          e.max_paise ?? 0,
+          e.each ? 1 : 0,
         );
-      const words = (e: { kind: string; what: string; paise: number; who: string; to: string }) =>
+      const words = (e: {
+        kind: string;
+        what: string;
+        paise: number;
+        who: string;
+        to: string;
+        rough?: boolean;
+        max_paise?: number;
+        each?: boolean;
+      }) =>
         e.kind === "pay"
           ? `${e.who} sent ${e.to} ${formatINR(e.paise)}`
           : e.kind === "in"
-            ? `${e.what}, ${formatINR(e.paise)} coming in${e.who ? ` (with ${e.who})` : " (still to come)"}`
-            : `${e.what}, ${formatINR(e.paise)} paid by ${e.who}`;
+            ? `${e.what}, ${entryWords(e)} coming in${e.who ? ` (with ${e.who})` : " (still to come)"}`
+            : `${e.what}, ${entryWords(e)} paid by ${e.who}`;
       const now = nowIso();
       let change = "add";
       if (add) {
@@ -5860,7 +6012,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }
         if (old) {
           if (old.kind !== add.kind) return "closed";
-          if (old.what === add.what && old.paise === add.paise && old.who === add.who && old.to === add.to)
+          if (
+            old.what === add.what &&
+            old.paise === add.paise &&
+            old.who === add.who &&
+            old.to === add.to &&
+            !!old.rough === add.rough &&
+            (old.max_paise ?? 0) === add.max_paise &&
+            !!old.each === add.each
+          )
             return "same";
           keep(ulid(), "undo", { to: old.id }, now);
           change = "set";
@@ -5872,22 +6032,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
           body,
           by,
           old
-            ? `${viewer.name} changed ${words(old)} in ${block.heading}: now ${words(add)}`
-            : `${viewer.name} added to ${block.heading}: ${words(add)}`,
+            ? `${someone} changed ${words(old)} in ${block.heading}: now ${words(add)}`
+            : `${someone} added to ${block.heading}: ${words(add)}`,
         );
       } else if (ask.undo) {
         const old = live.find((r) => r.id === ask.undo);
         if (!old) return "same";
         keep(ask.id, "undo", { to: old.id }, now);
         change = "remove";
-        this.tell(pageId, body, by, `${viewer.name} took off ${block.heading}: ${words(old)}`);
+        this.tell(pageId, body, by, `${someone} took off ${block.heading}: ${words(old)}`);
       } else if (people) {
         const as = (all: MoneyPerson[]) =>
           JSON.stringify(all.map((p) => [moneyKey(p.name), p.fixed_paise ?? null, p.parts ?? 1]));
         if (as(people) === as(kept.people)) return "same";
         keep(ask.id, "who", { what: JSON.stringify(people) }, now);
         change = "people";
-        this.tell(pageId, body, by, `${viewer.name} changed who shares ${block.heading}`);
+        this.tell(pageId, body, by, `${someone} changed who shares ${block.heading}`);
       } else {
         if (!live.length) return "same";
         keep(ask.id, "said", {}, now);
@@ -5902,7 +6062,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.note(by, "money", { pageId }, { block: ask.block, change });
       audit(
         this.sql,
-        { userId: null, source: "link" },
+        actor,
         // Never the words or the amounts: only that the money changed.
         { action: "telegram.page_money", entityType: "telegram_page", entityId: pageId, after: {} },
       );
@@ -5928,7 +6088,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           said.topic,
         );
     }
-    return this.pageSeen(pageId, viewer.tgId);
+    return went;
   }
 
   // ---- Places the group knows by a name of its own (decision "Places the group knows"). ----

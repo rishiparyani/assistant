@@ -29,7 +29,23 @@ export interface MoneyRow {
   to: string;
   by_name: string;
   at: string;
+  /**
+   * Not settled yet (decision "Amounts not confirmed yet"): `rough` says the amount is a guess;
+   * `max_paise`, when more than `paise`, that it lies somewhere from `paise` up to it; `each`
+   * (money that comes in only) that it is for each one who shares, not for all of them.
+   */
+  rough?: boolean;
+  max_paise?: number;
+  each?: boolean;
 }
+
+/** Whether an entry's amount is still a guess: said so, or given as from-to. */
+export const isRough = (r: Pick<MoneyRow, "rough" | "max_paise" | "paise">) =>
+  !!r.rough || (r.max_paise ?? 0) > r.paise;
+
+/** "₹100", or "₹100 to ₹200" when the two ends differ (whichever way round they come). */
+export const span = (a: number, b: number) =>
+  a === b ? formatINR(a) : `${formatINR(Math.min(a, b))} to ${formatINR(Math.max(a, b))}`;
 
 export const moneyKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -73,11 +89,23 @@ export interface MoneySum {
     spent_paise: number;
     /** More than nothing: they have that much to send on. Less: that much is owed to them. */
     owes_paise: number;
+    /** Their share at the other end of amounts given as from-to (`upto`). */
+    share_upto_paise: number;
   }[];
   /** Who should send what to whom for all to be even; empty while that can't be said (`why`). */
   pay: { from: string; to: string; paise: number }[];
-  /** Why nobody is told to pay yet: nobody shares it, or money is still to come. Else "even" or "". */
-  why: "" | "nobody" | "waiting" | "even";
+  /**
+   * Why nobody is told to pay yet: nobody shares it, an amount is not confirmed, or money is
+   * still to come. Else "even" or "".
+   */
+  why: "" | "nobody" | "rough" | "waiting" | "even";
+  /** Some amount that stands is not confirmed: everything here is then an estimate. */
+  rough: boolean;
+  /**
+   * The other end of each figure when amounts are given as from-to. The figures above take
+   * the careful end (the least coming in, the most spent); these the other.
+   */
+  upto: { in_paise: number; out_paise: number; left_paise: number };
 }
 
 /**
@@ -88,8 +116,38 @@ export interface MoneySum {
  */
 export function moneySum(people: MoneyPerson[], rows: MoneyRow[]): MoneySum {
   const live = standing(rows);
+  const lo = moneyAt(people, live, false);
+  const hi = moneyAt(people, live, true);
+  const rough = live.some((r) => r.kind !== "pay" && isRough(r));
+  const why = lo.why === "nobody" ? "nobody" : rough ? "rough" : lo.why;
+  return {
+    ...lo,
+    people: lo.people.map((p, i) => ({ ...p, share_upto_paise: hi.people[i]!.share_paise })),
+    pay: why === "rough" ? [] : lo.pay,
+    why,
+    rough,
+    upto: { in_paise: hi.in_paise, out_paise: hi.out_paise, left_paise: hi.left_paise },
+  };
+}
+
+/** The sums at one end of the amounts given as from-to: the careful end, or (`best`) the other. */
+function moneyAt(
+  people: MoneyPerson[],
+  live: MoneyRow[],
+  best: boolean,
+): Omit<MoneySum, "rough" | "upto" | "people" | "why"> & {
+  people: Omit<MoneySum["people"][number], "share_upto_paise">[];
+  why: "" | "nobody" | "waiting" | "even";
+} {
+  const heads = Math.max(1, people.filter((p) => p.fixed_paise != null || (p.parts ?? 1) > 0).length);
+  // The careful end: the least that comes in, the most that is spent.
+  const of1 = (r: MoneyRow) => {
+    const top = Math.max(r.paise, r.max_paise ?? 0);
+    const one = r.kind === "pay" ? r.paise : (r.kind === "in") === best ? top : r.paise;
+    return one * (r.kind === "in" && r.each ? heads : 1);
+  };
   const sum = (k: MoneyKind, f: (r: MoneyRow) => boolean = () => true) =>
-    live.filter((r) => r.kind === k && f(r)).reduce((a, r) => a + r.paise, 0);
+    live.filter((r) => r.kind === k && f(r)).reduce((a, r) => a + of1(r), 0);
   const inAll = sum("in");
   const got = sum("in", (r) => r.who !== "");
   const out = sum("out");
@@ -154,6 +212,11 @@ export function moneySum(people: MoneyPerson[], rows: MoneyRow[]): MoneySum {
   };
 }
 
+/** One entry's amount in words: "₹100", "₹100 to ₹200", "each" and "not confirmed" as they hold. */
+export function entryWords(r: Pick<MoneyRow, "paise" | "max_paise" | "rough" | "each">): string {
+  return `${span(r.paise, Math.max(r.paise, r.max_paise ?? 0))}${r.each ? " each" : ""}${isRough(r) ? " (not confirmed)" : ""}`;
+}
+
 /** The whole of it in plain words: for the chat, and for the assistant asked there. */
 export function moneyWords(heading: string, people: MoneyPerson[], rows: MoneyRow[]): string[] {
   const s = moneySum(people, rows);
@@ -161,25 +224,38 @@ export function moneyWords(heading: string, people: MoneyPerson[], rows: MoneyRo
   const out: string[] = [];
   const ins = live.filter((r) => r.kind === "in");
   if (ins.length) {
-    out.push(`Coming in: ${formatINR(s.in_paise)}`);
+    out.push(`Coming in: ${span(s.in_paise, s.upto.in_paise)}`);
     for (const r of ins)
-      out.push(`- ${r.what}: ${formatINR(r.paise)}${r.who ? `, with ${r.who}` : ", still to come"}`);
+      out.push(`- ${r.what}: ${entryWords(r)}${r.who ? `, with ${r.who}` : ", still to come"}`);
   }
   const outs = live.filter((r) => r.kind === "out");
   if (outs.length) {
-    out.push(`Spent: ${formatINR(s.out_paise)}`);
-    for (const r of outs) out.push(`- ${r.what}: ${formatINR(r.paise)}, paid by ${r.who}`);
+    out.push(`Spent: ${span(s.out_paise, s.upto.out_paise)}`);
+    for (const r of outs) out.push(`- ${r.what}: ${entryWords(r)}, paid by ${r.who}`);
   }
   if (!ins.length && !outs.length) return [`${heading}: nothing yet`];
-  if (ins.length) out.push(`Left to share: ${formatINR(s.left_paise)}`);
+  if (ins.length) out.push(`Left to share: ${span(s.left_paise, s.upto.left_paise)}`);
   const sharers = s.people.filter((p) => p.parts > 0 || p.fixed_paise != null);
   if (sharers.length) {
     out.push(ins.length ? "Each one's share:" : "Each one's part of it:");
-    for (const p of sharers) out.push(`- ${p.name}: ${formatINR(Math.abs(p.share_paise))}`);
+    for (const p of sharers)
+      // One figure, or two on the same side of nothing, read without their sign (the line above
+      // says which it is); a range that runs from short to over keeps both signs.
+      out.push(
+        `- ${p.name}: ${
+          p.share_paise < 0 !== p.share_upto_paise < 0 && p.share_paise !== 0 && p.share_upto_paise !== 0
+            ? span(p.share_paise, p.share_upto_paise)
+            : span(Math.abs(p.share_paise), Math.abs(p.share_upto_paise))
+        }`,
+      );
   }
   for (const r of live.filter((r) => r.kind === "pay"))
     out.push(`Sent: ${r.who} to ${r.to}, ${formatINR(r.paise)}`);
-  if (s.why === "waiting")
+  if (s.why === "rough")
+    out.push(
+      "Some amounts are not confirmed yet, so this is an estimate; who pays whom is said once they are.",
+    );
+  else if (s.why === "waiting")
     out.push(`${formatINR(s.in_paise - s.got_paise)} is still to come; who pays whom is said once it is in.`);
   else if (s.why === "nobody") out.push("Nobody is set to share it yet.");
   else if (s.why === "even") out.push("Everyone is even.");
