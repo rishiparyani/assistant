@@ -46,6 +46,7 @@ ol.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction
 .step b { font-weight: 600; }
 .step b i { font-style: normal; font-weight: 500; opacity: 0.75; margin-left: 4px; }
 .step small { font-weight: 400; font-size: 11.5px; opacity: 0.85; }
+button.steps { min-height: 44px; align-items: center; align-content: center; cursor: pointer; }
 .steps.open { flex-direction: column; flex-wrap: nowrap; gap: 6px; }
 .steps.open .step { flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 10px; min-height: 40px; padding: 8px 12px; font-size: 16px; }
 .steps.open .step small { font-size: 14px; }
@@ -200,7 +201,7 @@ function PageList(h) {
       }
       box.appendChild(one);
     });
-    if (mode === "open") {
+    if (mode === "open" && !s.big) {
       var shut = btn("Close", "lnk", function () { s.steps = null; h.redraw(); });
       shut.setAttribute("aria-label", "Close the steps");
       box.appendChild(shut);
@@ -597,13 +598,13 @@ function PageList(h) {
       if (r.sub) what.appendChild(el("span", r.sub, "s"));
       if (r.parts && r.parts.length) {
         var parts = el("div", null, "parts");
-        r.parts.forEach(function (p) {
+        r.parts.forEach(function (p, pi) {
           var one = el("div", null, "part");
           var w = el("div", null, "what");
           w.appendChild(el("span", p.title, "t"));
           var under = [p.sub, p.note].filter(Boolean).join(" · ");
           if (under) w.appendChild(el("span", under, "s"));
-          if (p.steps && p.steps.length) w.appendChild(steps(p.steps, s.big && k === nowAt ? "open" : "", s, r.id));
+          if (p.steps && p.steps.length) w.appendChild(steps(p.steps, s.big ? (k === nowAt ? "open" : "") : s.steps === r.id + " " + pi ? "open" : "", s, r.id + " " + pi));
           var plinks = (p.url ? [{ text: "Open", url: p.url }] : []).concat(p.links || []);
           if (plinks.length) {
             var pm = el("div", null, "meta");

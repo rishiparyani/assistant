@@ -1172,7 +1172,11 @@ test("a row's steps: a line of marks, one to a line when opened, typed in the ro
           undo: null,
           rows: [
             { id: "a", title: "Test welcome", tag: "10m", steps },
-            { id: "b", title: "Test games", parts: [{ title: "Test race", steps: [{ name: "Line up" }] }] },
+            {
+              id: "b",
+              title: "Test games",
+              parts: [{ title: "Test race", steps: [{ name: "Line up" }, { name: "Line up" }] }],
+            },
             { id: "c", title: "Test lunch" },
           ],
         },
@@ -1199,7 +1203,7 @@ test("a row's steps: a line of marks, one to a line when opened, typed in the ro
   ]);
   await expect(page.locator(".row", { hasText: "Test lunch" }).locator(".steps")).toHaveCount(0);
   await expect(page.locator(".row", { hasText: "Test games" }).locator(".part .step")).toHaveText([
-    "Line up",
+    "Line up×2",
   ]);
   // The same name has the same colour wherever it is.
   const cls = await marks.nth(1).getAttribute("class");
@@ -1211,6 +1215,16 @@ test("a row's steps: a line of marks, one to a line when opened, typed in the ro
   await expectNoSideways(page);
   await row.getByRole("button", { name: "Close the steps" }).click();
   await expect(row.locator(".steps.open")).toHaveCount(0);
+  // The line is a button big enough for a thumb, even when its marks are one short line.
+  const games = page.locator(".row", { hasText: "Test games" });
+  const opener = games.getByRole("button", { name: /^Steps: Line up/ });
+  expect((await opener.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // A part's steps open on their own: the part's, not the row's.
+  await opener.click();
+  await expect(games.locator(".part .steps.open .step")).toHaveCount(2);
+  await expect(row.locator(".steps.open")).toHaveCount(0);
+  await games.getByRole("button", { name: "Close the steps" }).click();
+  await expect(games.locator(".steps.open")).toHaveCount(0);
   // In the compact view they are put away.
   await page.getByRole("button", { name: "Compact" }).click();
   await expect(row.locator(".steps")).toBeHidden();
