@@ -57,6 +57,19 @@ h1 { margin: 0; font-family: var(--display); font-weight: 800; font-size: clamp(
 h2 { margin: 0 0 12px; font-family: var(--display); font-weight: 700; font-size: 20px; line-height: 1.15; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 h2 .chip.save { flex: 0 0 auto; align-self: center; margin: -12px 0; padding: 0 14px; background: var(--soft); box-shadow: none; font: 600 13px var(--body); letter-spacing: 0; }
 h2 .chip.save .ic { width: 16px; height: 16px; }
+h2 .acts { flex: 0 0 auto; align-self: center; display: flex; gap: 8px; }
+.penb { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; background: var(--soft); color: var(--fg); }
+.penb .ic { width: 18px; height: 18px; }
+.lab { display: block; margin: 12px 0 0; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.lab input.clock { margin-top: 4px; }
+.sheet .noend { min-height: 44px; margin: 6px 0 0; padding: 0 14px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
+.ownsheet .go.alt.bad { margin-top: 10px; }
+.plan .k0 { --k: #5b3df5; } .plan .k1 { --k: #f0743a; } .plan .k2 { --k: #0f9960; } .plan .k3 { --k: #d6457a; } .plan .k4 { --k: #1389b0; } .plan .k5 { --k: #b8860b; }
+.plan .line .dot { border-color: var(--k, var(--muted)); background: var(--k, var(--card)); }
+.plan .line.k1 .dot, .plan .line.k4 .dot { border-radius: 3px; }
+.plan .line.k2 .dot, .plan .line.k5 .dot { border-radius: 2px; transform: rotate(45deg); }
+.plan .line .tx { padding: 8px 12px; border-left: 3px solid var(--k, var(--line)); border-radius: 4px 14px 14px 4px; background: var(--soft); background: color-mix(in srgb, var(--k, transparent) 9%, transparent); }
+.plan .line.past .tx { border-left-color: var(--line); background: none; }
 h2 em { flex: 0 0 auto; font: 500 13px var(--body); color: var(--muted); font-variant-numeric: tabular-nums; }
 h3 { margin: 0 0 12px; font-family: var(--display); font-weight: 700; font-size: 22px; line-height: 1.12; letter-spacing: -0.02em; }
 ul { list-style: none; margin: 0; padding: 0; }
@@ -92,8 +105,8 @@ button.fact.set .ic { margin-top: 0; }
 .plan .line.past { opacity: 1; }
 .plan .line.past .tx { opacity: 0.5; }
 .plan .dot { position: absolute; left: -22px; top: 13px; width: 12px; height: 12px; border-radius: 6px; background: var(--card); border: 2px solid var(--muted); box-sizing: border-box; }
-.plan .line.past .dot { background: var(--line); border-color: var(--line); }
-.plan .line.next .dot, .plan .line.now .dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 4px var(--tint); }
+.plan .rail .line.past .dot { background: var(--line); border-color: var(--line); }
+.plan .line.next .dot, .plan .line.now .dot { box-shadow: 0 0 0 4px var(--tint); box-shadow: 0 0 0 4px color-mix(in srgb, var(--k, var(--accent)) 24%, transparent); }
 .plan .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .plan .marks .tally { max-width: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 -4px; }
@@ -457,11 +470,6 @@ const SCRIPT = String.raw`
     return t.toLocaleDateString([], { day: "numeric", month: "short" });
   }
   function dayTime(at) { return at.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); }
-  function lasts(min) {
-    if (!min) return "";
-    var h = Math.floor(min / 60), m = min % 60;
-    return (h ? h + " h" : "") + (h && m ? " " : "") + (m ? m + " min" : "");
-  }
   function initials(name) {
     var bits = String(name).trim().split(/\s+/);
     return ((bits[0] || "?").charAt(0) + (bits.length > 1 ? bits[bits.length - 1].charAt(0) : "")).toUpperCase();
@@ -577,14 +585,99 @@ const SCRIPT = String.raw`
   // ---- The blocks, one drawing each.
   function lines(s) {
     var box = card(s.heading);
+    var key = "lines\n" + (s.tab || "") + "\n" + (s.heading || ""), on = !!s.can_edit && !!editing[key];
     // Saved as a sheet: this view's plain lines, all of them.
     if (s.pdf) {
       var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + (s.tab || "")); });
       save.insertBefore(icon("down"), save.firstChild);
-      (box.querySelector("h2") || box).appendChild(save);
+      acts(box).appendChild(save);
     }
-    s.items.forEach(function (item) { box.appendChild(row(item)); });
+    if (s.can_edit) acts(box).appendChild(editChip(key, s.heading || "these lines"));
+    s.items.forEach(function (item) {
+      var state = pend["#line\n" + item];
+      var r = row(item, state ? (state === "saved" ? "Saved" : "Saving…") : null);
+      if (on) r.appendChild(penBtn(item, function () { lineEdit(s, item); }));
+      box.appendChild(r);
+    });
+    if (on) {
+      var add = btn("Add a line", "go todoadd", function () { haptic("tap"); lineEdit(s, null); });
+      add.insertBefore(icon("plus"), add.firstChild);
+      box.appendChild(add);
+    }
     return box;
+  }
+  // Where a card's own buttons sit, beside its heading (made when first asked for).
+  function acts(box) {
+    var h = box.querySelector("h2");
+    if (!h) { h = el("h2"); h.appendChild(el("span", "")); box.insertBefore(h, box.firstChild); }
+    var a = h.querySelector(".acts");
+    if (!a) { a = el("span", null, "acts"); h.appendChild(a); }
+    return a;
+  }
+  // A card whose words can be changed from the page: "Edit" brings a way to change each, "Done" puts them away.
+  function editChip(key, heading) {
+    var on = !!editing[key];
+    var c = btn(on ? "Done" : "Edit", "chip save", function () { haptic("tap"); editing[key] = !on; if (shown) draw(shown); });
+    if (!on) c.insertBefore(icon("pen"), c.firstChild);
+    c.setAttribute("aria-label", (on ? "Done changing " : "Change ") + heading);
+    return c;
+  }
+  function penBtn(words, fn) {
+    var b = btn(null, "penb", function () { haptic("tap"); fn(); });
+    b.setAttribute("aria-label", "Change: " + words);
+    b.appendChild(icon("pen"));
+    return b;
+  }
+  // One plain line: written, changed, or (asked once more) taken off.
+  function lineEdit(s, item) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    var name = item === null ? "Add a line" : "Change the line";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", name);
+    box.appendChild(el("h3", name));
+    if (s.heading) box.appendChild(el("p", s.heading, "of"));
+    var words = el("textarea", null, "clock");
+    words.rows = 3; words.maxLength = 300;
+    words.value = item || "";
+    words.placeholder = "What it should say";
+    words.setAttribute("aria-label", "The line");
+    box.appendChild(words);
+    function send(was, now) {
+      var body = { block: s.heading || "", key: newId() };
+      if (typeof s.n === "number") body.n = s.n;
+      if (was !== null) body.was = was;
+      if (now !== null) { body.now = now; pend["#line\n" + now] = "saving"; }
+      pages(false);
+      haptic("tap");
+      change("/line", body);
+    }
+    box.appendChild(btn("Save", "go", function () {
+      var now = words.value.trim().replace(/\s+/g, " ");
+      if (!now) return oops("Write the line.");
+      if (now === item) return pages(false);
+      if (s.items.indexOf(now) >= 0) return oops("That line is already there.");
+      if (item === null) s.items.push(now);
+      else s.items[s.items.indexOf(item)] = now;
+      send(item, now);
+    }));
+    if (item !== null) {
+      var off = btn("Take off", "go alt bad", function () {
+        var sure = el("div", null, "sure");
+        sure.appendChild(btn("Take off", "cta ghost yes", function () {
+          s.items = s.items.filter(function (x) { return x !== item; });
+          send(item, null);
+        }));
+        sure.appendChild(btn("Keep", "cta ghost", function () { sure.replaceWith(off); }));
+        off.replaceWith(sure);
+      });
+      box.appendChild(off);
+    }
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
   }
   // What each person has to say for themselves: a part a person, under their name. Anyone
   // of the group may write, change or take off anyone's; a guest only reads.
@@ -623,7 +716,7 @@ const SCRIPT = String.raw`
       box.appendChild(add);
     }
     if (b.can_add) {
-      var other = btn("Add someone else's", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
+      var other = btn("Add", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
       other.insertBefore(icon("plus"), other.firstChild);
       box.appendChild(other);
     }
@@ -716,7 +809,7 @@ const SCRIPT = String.raw`
     document.body.appendChild(sheet);
     back();
   }
-  var pend = {}, labelNow = null, timeNow = null, remNow = {};
+  var pend = {}, labelNow = null, timeNow = null, remNow = {}, editing = {};
   function pick(cls, on, what, under, n, state, tap) {
     var li = el("li");
     var b = btn(null, "pick " + cls, tap);
@@ -1056,6 +1149,11 @@ const SCRIPT = String.raw`
   function events(b) {
     var box = card(b.heading);
     box.className += " plan";
+    var ekey = "events\n" + b.key, on = !!b.can_edit && !!editing[ekey];
+    if (b.can_edit) acts(box).appendChild(editChip(ekey, b.heading));
+    // Things of one name look alike, and unlike the others: the names offered first, then the rest by name.
+    var kinds = (b.titles || []).map(function (t) { return t.toLowerCase(); });
+    b.items.map(function (i) { return i.title.toLowerCase(); }).sort().forEach(function (t) { if (kinds.indexOf(t) < 0) kinds.push(t); });
     var now = Date.now(), flagged = false, day = "";
     var rail = el("div", null, "rail");
     b.items.forEach(function (i) {
@@ -1066,7 +1164,7 @@ const SCRIPT = String.raw`
         day = key;
         rail.appendChild(el("div", at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }), "day"));
       }
-      var r = el("div", null, "line");
+      var r = el("div", null, "line k" + (kinds.indexOf(i.title.toLowerCase()) % 6));
       var past = at.getTime() + (i.minutes || 0) * 60000 < now;
       var next = !past && !flagged && at.getTime() > now;
       if (past) r.className += " past";
@@ -1075,8 +1173,8 @@ const SCRIPT = String.raw`
       r.appendChild(el("i", null, "dot"));
       var t = el("div", null, "tx");
       t.appendChild(el("b", i.title));
-      var bits = [at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), lasts(i.minutes)].filter(Boolean);
-      t.appendChild(el("small", bits.join(" · ")));
+      // From when to when, where it has a length.
+      t.appendChild(el("small", clockOf(at) + (i.minutes ? " – " + clockOf(new Date(at.getTime() + i.minutes * 60000)) : "")));
       if (i.place) t.appendChild(placeBtn(i.place, i.place_url, "where", i.place_find));
       var marks = el("div", null, "marks");
       var left = next ? until(at) : null;
@@ -1086,11 +1184,7 @@ const SCRIPT = String.raw`
       if (pend["#event\n" + i.id]) marks.appendChild(el("span", pend["#event\n" + i.id] === "saved" ? "Saved" : "Saving…", "state"));
       if (marks.childNodes.length) t.appendChild(marks);
       r.appendChild(t);
-      if (i.can_remove && i.id) r.appendChild(offBtn(i.title, function () {
-        b.items = b.items.filter(function (x) { return x !== i; });
-        pend["#event\n" + i.id] = "saving";
-        change("/event", { block: b.key, id: i.id });
-      }));
+      if (on) r.appendChild(penBtn(i.title + ", " + dayTime(at), function () { eventAdd(b, i); }));
       rail.appendChild(r);
     });
     box.appendChild(rail);
@@ -1102,6 +1196,7 @@ const SCRIPT = String.raw`
     }
     return box;
   }
+  function clockOf(d) { return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
   // A name for a thing that only this phone could have given, so one sent again is the same thing.
   function newId() {
     var a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ", out = "", r = new Uint8Array(20);
@@ -1109,31 +1204,48 @@ const SCRIPT = String.raw`
     for (var k = 0; k < 20; k++) out += a[r[k] % 32];
     return out;
   }
-  // A dated thing added to a block of them: what, the day, when it starts, how long, where,
-  // and (where the block can) whether the chat is asked about it.
-  function eventAdd(b) {
+  // A dated thing added to a block of them, or one of them changed (it): what, the day, when
+  // it starts and ends, where, and (for a new one, where the block can) whether the chat is
+  // asked about it. One being changed can also be taken off, asked once more.
+  function eventAdd(b, it) {
     if (sheet) { sheet.remove(); sheet = null; }
     sheet = el("div", null, "veil");
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
+    var name = it ? "Change " + it.title : "Add to " + b.heading;
     box.setAttribute("role", "dialog");
-    box.setAttribute("aria-label", "Add to " + b.heading);
-    box.appendChild(el("h3", "Add to " + b.heading));
+    box.setAttribute("aria-label", name);
+    box.appendChild(el("h3", name));
     var what = el("input", null, "clock");
     what.type = "text"; what.maxLength = 80;
     what.placeholder = "What it is";
     what.setAttribute("aria-label", "What it is");
-    var day = el("input", null, "clock"), time = el("input", null, "clock"), span = el("select", null, "clock"), where = el("input", null, "clock");
-    var next = new Date(Date.now() + 86400000);
-    day.type = "date"; day.value = next.getFullYear() + "-" + two(next.getMonth() + 1) + "-" + two(next.getDate());
+    var day = el("input", null, "clock"), time = el("input", null, "clock"), ends = el("input", null, "clock"), where = el("input", null, "clock");
+    var first = it ? new Date(it.at) : new Date(Date.now() + 86400000);
+    day.type = "date"; day.value = first.getFullYear() + "-" + two(first.getMonth() + 1) + "-" + two(first.getDate());
     day.setAttribute("aria-label", "Day");
-    time.type = "time"; time.value = "18:00";
+    time.type = "time"; time.value = it ? two(first.getHours()) + ":" + two(first.getMinutes()) : "18:00";
     time.setAttribute("aria-label", "Starts");
-    [["", "No set length"], ["30", "30 min"], ["60", "1 hour"], ["90", "1 h 30 min"], ["120", "2 hours"], ["180", "3 hours"], ["240", "4 hours"]].forEach(function (o) { var x = el("option", o[1]); x.value = o[0]; span.appendChild(x); });
-    span.setAttribute("aria-label", "How long");
+    ends.type = "time";
+    ends.setAttribute("aria-label", "Ends");
     where.type = "text"; where.maxLength = 120;
     where.placeholder = "Where (if it matters)";
     where.setAttribute("aria-label", "Where");
+    // How long it lasts, in minutes (0: no set end). The end follows the start when that moves.
+    var len = 0;
+    function mins(v) { var m = /^(\d{2}):(\d{2})/.exec(v); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+    function showEnd() {
+      var st = mins(time.value);
+      ends.value = len && st !== null ? two(Math.floor(((st + len) % 1440) / 60)) + ":" + two((st + len) % 60) : "";
+      noend.hidden = !len;
+    }
+    var noend = btn("No end time", "noend", function () { len = 0; showEnd(); });
+    time.addEventListener("change", showEnd);
+    ends.addEventListener("change", function () {
+      var st = mins(time.value), en = mins(ends.value);
+      len = st === null || en === null ? 0 : (en - st + 1440) % 1440;
+      noend.hidden = !len;
+    });
     // A name offered: tapped, it brings the time, length and place of the last thing of that name.
     function like(name) {
       what.value = name;
@@ -1141,28 +1253,40 @@ const SCRIPT = String.raw`
       if (!last) return;
       var at = new Date(last.at);
       if (!isNaN(at)) time.value = two(at.getHours()) + ":" + two(at.getMinutes());
-      span.value = [].some.call(span.options, function (o) { return o.value === String(last.minutes || ""); }) ? String(last.minutes || "") : "";
+      len = last.minutes || 0;
+      showEnd();
       where.value = last.place || "";
     }
-    if ((b.titles || []).length) {
+    if (!it && (b.titles || []).length) {
       var chips = el("div", null, "chips");
       b.titles.forEach(function (name) { chips.appendChild(btn(name, "chipb", function () { haptic("tap"); like(name); })); });
       box.appendChild(chips);
     }
+    if (it) { what.value = it.title; len = it.minutes || 0; where.value = it.place || ""; }
+    showEnd();
+    function lab(text, input) { var l = el("label", text, "lab"); l.appendChild(input); return l; }
     box.appendChild(what);
+    box.appendChild(lab("Day", day));
     var pair = el("div", null, "pair");
-    pair.appendChild(day); pair.appendChild(time);
+    pair.appendChild(lab("Starts", time)); pair.appendChild(lab("Ends", ends));
     box.appendChild(pair);
-    box.appendChild(span);
+    box.appendChild(noend);
     box.appendChild(where);
     var asks = null;
-    if (b.asks) {
-      var lab = el("label", null, "askrow");
+    if (!it && b.asks) {
+      var asklab = el("label", null, "askrow");
       asks = el("input");
       asks.type = "checkbox"; asks.checked = true;
-      lab.appendChild(asks);
-      lab.appendChild(el("span", "Ask in the chat who is coming"));
-      box.appendChild(lab);
+      asklab.appendChild(asks);
+      asklab.appendChild(el("span", "Ask in the chat who is coming"));
+      box.appendChild(asklab);
+    }
+    // One the page was written with has no id of its own: it is named by how it stood, and takes one now.
+    function named(body) {
+      if (it.id) body.id = it.id;
+      else { body.id = newId(); body.was = { title: it.title, at: it.at }; }
+      body.key = newId();
+      return body;
     }
     function go() {
       var title = what.value.trim().replace(/\s+/g, " ");
@@ -1172,25 +1296,59 @@ const SCRIPT = String.raw`
       if (!t) return oops("Give a time.");
       // On this phone's clock, written with how far it is from the world's.
       var when = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]), Number(t[2]));
-      if (!(when.getTime() > Date.now())) return oops("That time has passed.");
+      if (!it && !(when.getTime() > Date.now())) return oops("That time has passed.");
       var off = -when.getTimezoneOffset(), a = Math.abs(off);
       var at = d[0] + "T" + t[1] + ":" + t[2] + ":00" + (off < 0 ? "-" : "+") + two(Math.floor(a / 60)) + ":" + two(a % 60);
-      if (b.items.some(function (i) { return i.title === title && Date.parse(i.at) === when.getTime(); })) return oops("That is already there.");
-      var id = newId(), place = where.value.trim().replace(/\s+/g, " ");
+      // The same moment as before keeps the words it was written with.
+      if (it && Date.parse(it.at) === when.getTime()) at = it.at;
+      if (b.items.some(function (i) { return i !== it && i.title === title && Date.parse(i.at) === when.getTime(); })) return oops("That is already there.");
+      var place = where.value.trim().replace(/\s+/g, " ");
+      var sent = { title: title, at: at };
+      if (len) sent.minutes = len;
+      if (place) sent.place = place;
+      var id;
+      if (it) {
+        if (it.title === title && it.at === at && (it.minutes || 0) === len && (it.place || "") === place) return pages(false);
+        var body = named({ block: b.key, set: sent });
+        id = it.id = body.id;
+        if ((it.place || "") !== place) { delete it.place_url; delete it.place_find; }
+        it.title = title; it.at = at;
+        if (len) it.minutes = len; else delete it.minutes;
+        if (place) it.place = place; else delete it.place;
+        pend["#event\n" + id] = "saving";
+        b.items.sort(function (x, y) { return Date.parse(x.at) - Date.parse(y.at); });
+        pages(false);
+        haptic("tap");
+        return change("/event", body);
+      }
+      id = newId();
       var item = { title: title, at: at, id: id, added_by: me() || "You", can_remove: true };
-      var add = { title: title, at: at };
-      if (span.value) { item.minutes = add.minutes = Number(span.value); }
-      if (place) { item.place = add.place = place; }
-      if (asks && asks.checked) add.ask = true;
+      if (len) item.minutes = len;
+      if (place) item.place = place;
+      if (asks && asks.checked) sent.ask = true;
       b.items.push(item);
       b.items.sort(function (x, y) { return Date.parse(x.at) - Date.parse(y.at); });
       pages(false);
       haptic("tap");
       pend["#event\n" + id] = "saving";
-      change("/event", { block: b.key, id: id, add: add });
+      change("/event", { block: b.key, id: id, key: newId(), add: sent });
     }
     what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
-    box.appendChild(btn("Add", "go", go));
+    box.appendChild(btn(it ? "Save" : "Add", "go", go));
+    if (it) {
+      var offb = btn("Take off", "go alt bad", function () {
+        var sure = el("div", null, "sure");
+        sure.appendChild(btn("Take off", "cta ghost yes", function () {
+          b.items = b.items.filter(function (x) { return x !== it; });
+          pages(false);
+          haptic("tap");
+          change("/event", named({ block: b.key }));
+        }));
+        sure.appendChild(btn("Keep", "cta ghost", function () { sure.replaceWith(offb); }));
+        offb.replaceWith(sure);
+      });
+      box.appendChild(offb);
+    }
     sheet.appendChild(box);
     document.body.appendChild(sheet);
     back();
@@ -2224,7 +2382,7 @@ const SCRIPT = String.raw`
   // behind it are owed together, in that order.
   // (So do changes to a list of things to do: a thing moved twice must be moved in that order.)
   var line = [], sending = false;
-  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event" || path === "/place"; }
+  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event" || path === "/place" || path === "/line"; }
   function change(path, body) {
     // A change belongs to the page it was made on, wherever the person is by the time it is sent again.
     if (cur) body.page = cur;

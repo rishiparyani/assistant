@@ -106,6 +106,7 @@ import {
   readReminder,
   readTodoReminder,
   momentWords,
+  stretchWords,
   TODO_SLOT,
   OWN_SLOT,
   ADD_SLOT,
@@ -4925,10 +4926,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   /**
    * Someone in the group adds a dated thing to a block of them on a page, where the block takes
-   * them (`add`), or takes off one that was added from the page: their own, or anyone's for the
-   * group's linker (decision "Dated things added from the page"). Never a guest; the same check
+   * them (`add`), changes any thing on one (`set`) or takes any off (decisions "Dated things
+   * added from the page", "A page's words, changed on the page"). Never a guest; the same check
    * as reading the page. A thing carries the id its phone gave it, so one sent again is the
-   * same thing. With `ask`, where the block has answers for it, the thing is also posted in the
+   * same thing; one the page was written with is named by `was`, its words and moment as they
+   * stood, and takes the id when it is changed. With `ask`, where the block has answers for it, the thing is also posted in the
    * page's topic with those answers to tap, and that post is the thing's. Null is every "no".
    */
   async eventPage(
@@ -4937,22 +4939,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ask: {
       block: string;
       id: string;
+      key?: string;
+      was?: { title: string; at: string };
       add?: { title: string; at: string; minutes?: number; place?: string; ask?: boolean };
+      set?: { title: string; at: string; minutes?: number; place?: string };
     },
   ): Promise<PageSeen | null> {
     const home = this.home();
     if (home) return home.stub.eventPage(pageId, viewer, ask);
     if (!(await this.pageFor(pageId, viewer.tgId))) return null;
     if (!this.mayEdit(viewer.tgId) || !/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    if (ask.key !== undefined && !/^[0-9A-Za-z]{10,40}$/.test(ask.key)) return null;
     const add = ask.add;
-    const title = add?.title.trim().replace(/\s+/g, " ") ?? "";
-    const place = add?.place?.trim().replace(/\s+/g, " ") ?? "";
-    if (add) {
+    const set = add ? undefined : ask.set;
+    const sent = add ?? set;
+    const title = sent?.title.trim().replace(/\s+/g, " ") ?? "";
+    const place = sent?.place?.trim().replace(/\s+/g, " ") ?? "";
+    if (sent) {
       if (!title || title.length > 80 || place.length > 120) return null;
-      if (!dayOf(add.at) || Number.isNaN(Date.parse(add.at))) return null;
+      if (!dayOf(sent.at) || Number.isNaN(Date.parse(sent.at))) return null;
       if (
-        add.minutes !== undefined &&
-        !(Number.isInteger(add.minutes) && add.minutes >= 1 && add.minutes <= 6000)
+        sent.minutes !== undefined &&
+        !(Number.isInteger(sent.minutes) && sent.minutes >= 1 && sent.minutes <= 6000)
       )
         return null;
     }
@@ -4962,8 +4970,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "events" && eventsKey(b) === ask.block);
       if (!block || block.type !== "events") return "closed";
-      const had = block.items.find((i) => i.id === ask.id);
+      if (this.keyed(pageId, ask.key)) return "same";
+      // By the id its phone gave it; a thing the page was written with, by how it stood.
+      const was = ask.was;
+      const had =
+        block.items.find((i) => i.id === ask.id) ??
+        (was && !add
+          ? block.items.find((i) => !i.id && i.title === was.title && i.at === was.at)
+          : undefined);
       const by = { id: viewer.tgId, name: viewer.name };
+      let change = "add";
       if (add) {
         // Sent again, or the same thing at the same moment already there: nothing more.
         if (had || block.items.some((i) => i.title === title && i.at === add.at)) return "same";
@@ -4977,25 +4993,47 @@ export class TelegramGroupObject extends DurableObject<Env> {
           who: viewer.tgId,
           by: viewer.name.slice(0, 200),
         });
-        const words = `${title}, ${momentWords(add.at)}${place ? `, ${place}` : ""}`;
+        const words = `${title}, ${stretchWords(add.at, add.minutes)}${place ? `, ${place}` : ""}`;
         // Asked about in the chat, the post itself tells of it; otherwise a line does.
         if (add.ask && block.ask?.length)
           post = { text: words.slice(0, 1000), answers: block.ask, topic: page.topic };
         else this.tell(pageId, body, by, `${viewer.name} added ${words} to ${block.heading}`);
+      } else if (set) {
+        // Gone, or changed meanwhile by someone else: nothing is guessed at.
+        if (!had) return "same";
+        const lasts = set.minutes || undefined;
+        if (had.title === title && had.at === set.at && had.minutes === lasts && (had.place ?? "") === place)
+          return "same";
+        if (block.items.some((i) => i !== had && i.title === title && i.at === set.at)) return "same";
+        const old = `${had.title}, ${stretchWords(had.at, had.minutes)}`;
+        if ((had.place ?? "") !== place) delete had.place_url;
+        had.title = title;
+        had.at = set.at;
+        if (lasts) had.minutes = lasts;
+        else delete had.minutes;
+        if (place) had.place = place;
+        else delete had.place;
+        had.id ??= ask.id;
+        change = "set";
+        this.tell(
+          pageId,
+          body,
+          by,
+          `${viewer.name} changed ${old} in ${block.heading}: now ${title}, ${stretchWords(set.at, lasts)}${place ? `, ${place}` : ""}`,
+        );
       } else {
         if (!had) return "same";
-        if (!had.who || (had.who !== viewer.tgId && !this.listRights(pageId, viewer.tgId).owner))
-          return "closed";
+        change = "remove";
         block.items = block.items.filter((i) => i !== had);
         this.tell(
           pageId,
           body,
           by,
-          `${viewer.name} took ${had.title}, ${momentWords(had.at)} off ${block.heading}`,
+          `${viewer.name} took ${had.title}, ${stretchWords(had.at, had.minutes)} off ${block.heading}`,
         );
       }
       this.sql.exec(`update pages set body = ? where id = ?`, JSON.stringify(body), pageId);
-      this.note(by, "event", { pageId }, { block: ask.block, change: add ? "add" : "remove" });
+      this.note(by, "event", { pageId }, { block: ask.block, change });
       audit(
         this.sql,
         { userId: null, source: "link" },
@@ -5054,6 +5092,102 @@ export class TelegramGroupObject extends DurableObject<Env> {
         // Left without its post.
       }
     }
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * Whether a change a phone named with a key of its own was already dealt with on this page;
+   * if not, it is from now on (for a day). A change sent again long after others changed the
+   * same thing must not be made twice (rule 8).
+   */
+  private keyed(pageId: string, key: string | undefined): boolean {
+    if (!key) return false;
+    if (
+      this.sql.exec(`select 1 from page_edit_keys where page_id = ? and key = ?`, pageId, key).toArray()
+        .length
+    )
+      return true;
+    this.sql.exec(`delete from page_edit_keys where at < ?`, new Date(Date.now() - 86_400_000).toISOString());
+    this.sql.exec(`insert into page_edit_keys (page_id, key, at) values (?, ?, ?)`, pageId, key, nowIso());
+    return false;
+  }
+
+  /**
+   * Someone in the group changes a plain line of a page from the page itself: another put in
+   * its place (`was` and `now`), a new one added (`now`), or one taken off (`was`) (decision
+   * "A page's words, changed on the page"). Never a guest; the same check as reading the page.
+   * `block` is the part's heading ("" for one with none); `was` is the line as it stands,
+   * whole. A change sent again, or to a line no longer there, changes nothing: the page comes
+   * back as it stands. Null is every "no".
+   */
+  async linePage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: { block: string; n?: number; key?: string; was?: string; now?: string },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.linePage(pageId, viewer, ask);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.mayEdit(viewer.tgId)) return null;
+    const now = ask.now?.trim().replace(/\s+/g, " ") ?? "";
+    const was = ask.was ?? "";
+    if ((!now && !was) || now.length > LINE_MAX || (ask.now !== undefined && !now)) return null;
+    if (ask.key !== undefined && !/^[0-9A-Za-z]{10,40}$/.test(ask.key)) return null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      // The part the page named by its place among the parts of plain lines, when it is still
+      // of that heading; else the only one of that heading, or the only one that holds the
+      // line. Never the first of several.
+      const every = (body.blocks ?? []).flatMap((b) => (b.type === "lines" ? [b] : []));
+      const all = every.filter((b) => (b.heading ?? "") === ask.block);
+      const placed = ask.n === undefined ? undefined : every[ask.n];
+      const holding = was ? all.filter((b) => b.items.includes(was)) : [];
+      const block =
+        placed && all.includes(placed)
+          ? placed
+          : all.length === 1
+            ? all[0]
+            : holding.length === 1
+              ? holding[0]
+              : undefined;
+      if (!block) return "closed";
+      if (this.keyed(pageId, ask.key)) return "same";
+      const heading = block.heading ?? page.title;
+      const by = { id: viewer.tgId, name: viewer.name };
+      const at = was ? block.items.indexOf(was) : -1;
+      let said: string;
+      if (was && now) {
+        if (at < 0 || was === now || block.items.includes(now)) return "same";
+        block.items[at] = now;
+        said = `${viewer.name} changed a line in ${heading}: "${was}" is now "${now}"`;
+      } else if (now) {
+        if (block.items.includes(now)) return "same";
+        if (block.items.length >= LINES_MAX) return "closed";
+        block.items.push(now);
+        said = `${viewer.name} added a line to ${heading}: ${now}`;
+      } else {
+        if (at < 0) return "same";
+        block.items.splice(at, 1);
+        said = `${viewer.name} took a line off ${heading}: ${was}`;
+      }
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      this.note(by, "line", { pageId }, { block: heading, from: was || null, to: now || null, in: "page" });
+      this.tell(pageId, body, by, said);
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_line", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+    if (went === "closed") return null;
+    if (went === "done") this.tellSoon();
     return this.pageSeen(pageId, viewer.tgId);
   }
 

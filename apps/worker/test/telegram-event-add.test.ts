@@ -112,7 +112,7 @@ describe("Telegram groups: dated things added from the page", () => {
     expect(posts[0]!.text).toContain("Set-up, ");
     const postTg = fakeLastMessageId();
     const setUp = (await list(ANU)).items.find((i) => i.title === "Set-up")!;
-    expect(setUp).toMatchObject({ added_by: "Test Cara", can_remove: false, answer: { n: 0, answered: 0 } });
+    expect(setUp).toMatchObject({ added_by: "Test Cara", can_remove: true, answer: { n: 0, answered: 0 } });
     await tap(chat, postTg, ANU, "c:0", "event-tap-1");
     expect((await list(ANU)).items.find((i) => i.title === "Set-up")!.answer).toMatchObject({
       text: "Coming",
@@ -144,7 +144,7 @@ describe("Telegram groups: dated things added from the page", () => {
     expect(again.status).toBe(200);
     const kept = (await list(CARA)).items;
     expect(kept.map((i) => [i.title, i.added_by, i.can_remove])).toEqual([
-      ["Tidy-up", "Test Anu", false],
+      ["Tidy-up", "Test Anu", true],
       ["Set-up", "Test Cara", true],
       ["Street party", undefined, undefined],
     ]);
@@ -154,11 +154,11 @@ describe("Telegram groups: dated things added from the page", () => {
     );
     expect(read.page.blocks[1]!.items.map((i) => i.added_by)).toEqual(["Test Anu", "Test Cara", undefined]);
 
-    // Taken off: not someone else's, not by a guest, not a thing the page was written with.
-    expect((await event(CARA, ID(1))).status).toBe(404);
+    // Taken off by anyone of the group (decision "A page's words, changed on the page"), never by a guest.
     expect((await event(BIJU, ID(1))).status).toBe(404);
+    expect((await list(ANU)).items).toHaveLength(3);
     expect((await event(ANU, ID(1))).status).toBe(200);
-    // Again, or one never there: nothing more. Anyone's by the linker.
+    // Again, or one never there: nothing more. Someone else's too.
     expect((await event(ANU, ID(1))).status).toBe(200);
     expect((await event(LINKER, ID(3))).status).toBe(200);
     expect((await list(ANU)).items.map((i) => i.title)).toEqual(["Street party"]);
