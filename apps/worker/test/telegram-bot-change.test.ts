@@ -75,9 +75,11 @@ async function setUp(name: string, more: Record<string, unknown>[] = []) {
   });
   let n = 1000;
   const mention = [{ type: "mention", offset: 0, length: 14 }];
-  const ask = async (who: { id: number; first_name: string }, args: Record<string, unknown>) => {
+  const ask = async (who: { id: number; first_name: string }, args: Record<string, unknown>) =>
+    look(who, `change_page ${JSON.stringify({ page: page.id, ...args })}`);
+  const look = async (who: { id: number; first_name: string }, tool: string) => {
     const before = fakeSent.length;
-    const words = `Test look up change_page ${JSON.stringify({ page: page.id, ...args })}`;
+    const words = `Test look up ${tool}`;
     await hook(said(chat, ++n, `@fake_test_bot ${words}`, { from: who, entities: mention }));
     expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
     await vi.waitFor(() => expect(fakeSent.length).toBeGreaterThan(before));
@@ -109,7 +111,7 @@ async function setUp(name: string, more: Record<string, unknown>[] = []) {
   const todo = async () => ((await blocks())[3]!.items as Item[]).map((i) => [i.text, i.done, i.for, i.due]);
   const rows = async () => (await blocks())[4]!.rows!.map((r) => r.title ?? `(${r.divider})`);
 
-  return { chat, soon, ask, blocks, things, todo, rows };
+  return { chat, soon, ask, blocks, things, todo, rows, look, pageId: page.id };
 }
 
 describe("Telegram groups: the bot changes what a page says", () => {
@@ -292,6 +294,53 @@ describe("Telegram groups: the bot changes what a page says", () => {
     await ask(ANU, { do: "remove", part: "To do", was: "China plates" });
     await tap(chat, fakeLastMessageId() - 1, ANU, "c:0");
     expect((await todo()).map((t) => t[0])).toEqual(["Cups", "Bunting"]);
+  });
+
+  it("sets a row's steps from words, reads them back, and refuses what can't be kept", async () => {
+    const { ask, blocks, look, pageId } = await setUp("Steps");
+    const steps = async (title: string) =>
+      ((await blocks())[4]!.rows as { title?: string; steps?: { name: string; note?: string }[] }[]).find(
+        (r) => r.title === title,
+      )!.steps;
+    // On a row there already: every step in its order, a note from the brackets, "x2" twice.
+    expect(
+      await ask(ANU, {
+        do: "change",
+        part: "Order",
+        was: "quiz",
+        steps: "Start x2, Middle / Close (everyone)",
+      }),
+    ).toContain("Done");
+    expect(await steps("Quiz")).toEqual([
+      { name: "Start" },
+      { name: "Start" },
+      { name: "Middle" },
+      { name: "Close", note: "everyone" },
+    ]);
+    // Its other words stay as they were.
+    expect(
+      ((await blocks())[4]!.rows as { title?: string; tag?: string }[]).find((r) => r.title === "Quiz")!.tag,
+    ).toBe("20 min");
+    // On a row as it is added.
+    expect(await ask(ANU, { do: "add", part: "Order", now: "Raffle", steps: "Draw, Prizes" })).toContain(
+      "Done",
+    );
+    expect(await steps("Raffle")).toEqual([{ name: "Draw" }, { name: "Prizes" }]);
+    // What can't be kept changes nothing, and says why.
+    expect(await ask(ANU, { do: "change", part: "Order", was: "Quiz", steps: "x".repeat(30) })).toContain(
+      "`steps` is at most",
+    );
+    expect(
+      await ask(ANU, { do: "change", part: "Order", was: "Quiz", steps: Array(30).fill("Start").join(", ") }),
+    ).toContain("`steps` is at most");
+    expect(await steps("Quiz")).toHaveLength(4);
+    // The bot reads them with the page in full.
+    expect(await look(ANU, `read_page {"id":"${pageId}"}`)).toContain(
+      "steps: Start ×2, Middle, Close (everyone)",
+    );
+    // Taken off again.
+    expect(await ask(ANU, { do: "change", part: "Order", was: "Quiz", steps: "none" })).toContain("Done");
+    expect(await steps("Quiz")).toBeUndefined();
   });
 
   it("never picks the first of two parts of one name that both hold the thing", async () => {

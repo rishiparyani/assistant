@@ -198,8 +198,69 @@ const Https = z
 const RowId = z.string().regex(/^[A-Za-z0-9_-]{1,32}$/, "A row's id is letters, digits, - and _");
 
 /**
+ * What a row runs through, in order (decision "Steps on a row"): each a short name and, when
+ * it helps, a word or two about it. One line each; a name holds no " - ", which is how the
+ * page's form tells a name from its note.
+ */
+export const STEPS_MAX = 24;
+export const StepSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(24)
+      .regex(/^(?!.* - )[^\r\n]*$/, 'one line, with no " - " in it'),
+    note: z
+      .string()
+      .trim()
+      .min(1)
+      .max(40)
+      .regex(/^[^\r\n]*$/, "one line")
+      .optional(),
+  })
+  .strict();
+export type Step = z.infer<typeof StepSchema>;
+const Steps = z.array(StepSchema).max(STEPS_MAX).optional();
+
+/** Steps as words: "Verse ×2, Chorus (all), End". */
+export function stepWords(steps: readonly Step[]): string {
+  const out: string[] = [];
+  let n = 0;
+  steps.forEach((s, i) => {
+    n++;
+    const next = steps[i + 1];
+    if (next && next.name === s.name && (next.note ?? "") === (s.note ?? "")) return;
+    out.push(`${s.name}${n > 1 ? ` ×${n}` : ""}${s.note ? ` (${s.note})` : ""}`);
+    n = 0;
+  });
+  return out.join(", ");
+}
+
+/**
+ * Steps from one line of words, as an assistant gives them: names apart by commas, slashes or
+ * new lines, a note in brackets after a name, "x2" or "×2" after a name for one that comes
+ * twice running. Null when a name or note is too long or there are too many.
+ */
+export function stepsFrom(words: string): Step[] | null {
+  const out: Step[] = [];
+  for (const raw of words.split(/[,/\n]+/)) {
+    const bit = raw.trim();
+    if (!bit) continue;
+    const m = /^(.*?)(?:\s*[x×]\s*(\d{1,2}))?\s*(?:\(([^()]*)\))?$/i.exec(bit);
+    const name = (m?.[1] ?? bit).trim();
+    const note = m?.[3]?.trim();
+    const step = StepSchema.safeParse({ name, ...(note ? { note } : {}) });
+    if (!step.success) return null;
+    for (let k = 0; k < Math.max(1, Number(m?.[2] ?? 1)); k++) out.push(step.data);
+    if (out.length > STEPS_MAX) return null;
+  }
+  return out;
+}
+
+/**
  * A row of a numbered list: a title with a small line under it, a boxed `tag` at the right
- * (and a word beside the box), who does what on it, a note, links, and the `parts` it is made
+ * (and a word beside the box), who does what on it, a note, its `steps`, links, and the `parts` it is made
  * of when it is several things run together. A `spare` row sits in its own group at the end.
  * A row with only `divider` is a pause between rows.
  */
@@ -217,6 +278,8 @@ export const ListRowSchema = z.union([
         .max(4)
         .optional(),
       note: z.string().trim().max(200).optional(),
+      /** What it runs through, in order: shown as a line of marks, and large on the large view. */
+      steps: Steps,
       links: z
         .array(z.object({ text: z.string().trim().min(1).max(30), url: Https }))
         .max(3)
@@ -235,6 +298,7 @@ export const ListRowSchema = z.union([
               .regex(/^[^|\r\n]*$/, "no bar or new line")
               .optional(),
             note: z.string().trim().max(200).optional(),
+            steps: Steps,
             url: Https.optional(),
             links: z
               .array(z.object({ text: z.string().trim().min(1).max(30), url: Https }))
@@ -1432,6 +1496,7 @@ export function plainSections(
                         p.sub,
                         p.tag,
                         p.note,
+                        p.steps?.length ? `steps: ${stepWords(p.steps)}` : "",
                         p.url,
                         ...(p.links ?? []).map((l) => `${l.text}: ${l.url}`),
                       ]
@@ -1440,6 +1505,7 @@ export function plainSections(
                     : p.title,
                 ),
                 ...(full && r.note ? [`note: ${r.note}`] : []),
+                ...(full && r.steps?.length ? [`steps: ${stepWords(r.steps)}`] : []),
                 ...(full ? (r.links ?? []).map((l) => `${l.text}: ${l.url}`) : []),
               ]
                 .filter(Boolean)
