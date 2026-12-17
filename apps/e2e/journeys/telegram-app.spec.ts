@@ -1143,6 +1143,134 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   expect(errors).toEqual([]);
 });
 
+test("a row's steps: a line of marks, one to a line when opened, typed in the row's form, and followed on the large view", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  type Step = { name: string; note?: string };
+  let steps: Step[] = [
+    { name: "Start" },
+    { name: "Middle" },
+    { name: "Middle" },
+    { name: "Close", note: "everyone joins in" },
+    { name: "Averyveryverylongstepname" },
+  ];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test fair",
+      group: "Test group",
+      updated_at: at(0),
+      blocks: [
+        {
+          type: "list",
+          key: "order",
+          heading: "Order",
+          can_edit: true,
+          undo: null,
+          rows: [
+            { id: "a", title: "Test welcome", tag: "10m", steps },
+            { id: "b", title: "Test games", parts: [{ title: "Test race", steps: [{ name: "Line up" }] }] },
+            { id: "c", title: "Test lunch" },
+          ],
+        },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  const sent: { edit: { kind: string; row: { id: string; steps?: Step[]; tag?: string } } }[] = [];
+  await page.route("**/api/telegram/app/edit", async (route) => {
+    const got = route.request().postDataJSON() as (typeof sent)[number];
+    sent.push(got);
+    steps = got.edit.row.steps ?? [];
+    await route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+  const row = page.locator(".row", { hasText: "Test welcome" });
+  // In order, the same one twice running as one mark with how many; a row with none has no line.
+  const marks = row.locator(".steps .step");
+  await expect(marks).toHaveText([
+    "Start",
+    "Middle×2",
+    "Closeeveryone joins in",
+    "Averyveryverylongstepname",
+  ]);
+  await expect(page.locator(".row", { hasText: "Test lunch" }).locator(".steps")).toHaveCount(0);
+  await expect(page.locator(".row", { hasText: "Test games" }).locator(".part .step")).toHaveText([
+    "Line up",
+  ]);
+  // The same name has the same colour wherever it is.
+  const cls = await marks.nth(1).getAttribute("class");
+  expect(cls).toMatch(/k\d/);
+  await expectNoSideways(page);
+  // Opened: every step on a line of its own; closed again.
+  await row.getByRole("button", { name: /^Steps: Start, Middle, Middle, Close/ }).click();
+  await expect(row.locator(".steps.open .step")).toHaveCount(5);
+  await expectNoSideways(page);
+  await row.getByRole("button", { name: "Close the steps" }).click();
+  await expect(row.locator(".steps.open")).toHaveCount(0);
+  // In the compact view they are put away.
+  await page.getByRole("button", { name: "Compact" }).click();
+  await expect(row.locator(".steps")).toBeHidden();
+  await page.getByRole("button", { name: "Compact" }).click();
+
+  // The row's form shows them a line each, and what is typed is what is sent: the note after
+  // " - ", empty lines dropped, the row's other words as they were.
+  await row.getByRole("button", { name: "Edit" }).click();
+  const box = page.getByLabel(/^Steps, one per line/);
+  await expect(box).toHaveValue(
+    "Start\nMiddle\nMiddle\nClose - everyone joins in\nAveryveryverylongstepname",
+  );
+  await box.fill("Start\n\n  Middle - twice as fast  \nClose - with - dashes\n");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]!.edit.kind).toBe("set");
+  expect(sent[0]!.edit.row.tag).toBe("10m");
+  expect(sent[0]!.edit.row.steps).toEqual([
+    { name: "Start" },
+    { name: "Middle", note: "twice as fast" },
+    { name: "Close", note: "with - dashes" },
+  ]);
+  await expect(marks).toHaveText(["Start", "Middletwice as fast", "Closewith - dashes"]);
+  // Emptied: the row goes back to having none.
+  await row.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel(/^Steps, one per line/).fill("");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]!.edit.row.steps).toBeUndefined();
+  await expect(row.locator(".steps")).toHaveCount(0);
+
+  // The large view: a line of marks on each row; the row that is on has them one to a line,
+  // and a tap on one says where it has got to (the ones before it step back). A tap on a
+  // step is not a tap on the row.
+  steps = [{ name: "Start" }, { name: "Middle" }, { name: "Close" }];
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(marks).toHaveCount(3);
+  await page.getByRole("button", { name: "Big view" }).click();
+  const bigRow = page.locator(".bigview .row", { hasText: "Test welcome" });
+  await expect(bigRow.locator(".steps.open")).toHaveCount(0);
+  await bigRow.locator(".steps").click();
+  await expect(bigRow).toHaveClass(/now/);
+  const play = bigRow.locator(".steps.open .step");
+  await expect(play).toHaveCount(3);
+  const size = (await play.nth(1).boundingBox())!;
+  expect(size.height).toBeGreaterThanOrEqual(44);
+  await play.nth(1).click();
+  await expect(bigRow).toHaveClass(/now/);
+  await expect(play.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(play.nth(0)).toHaveClass(/gone/);
+  // Still so after the page is read again; another row tapped starts afresh.
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(play.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await page.locator(".bigview .row", { hasText: "Test lunch" }).click();
+  await bigRow.click();
+  await expect(play.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await expectNoSideways(page);
+  expect(errors).toEqual([]);
+});
+
 test("reminders: shown on the first view, taken off and added by those who may, as many as they like", async ({
   page,
 }) => {

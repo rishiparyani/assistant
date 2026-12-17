@@ -198,6 +198,11 @@ export const REPLY_TOOLS: ToolSpec[] = [
           },
           sub: { type: "string", description: "The smaller line under a row's title." },
           tag: { type: "string", description: "The short mark beside a row (at most 12 letters)." },
+          steps: {
+            type: "string",
+            description:
+              "What a row runs through, in order, when someone gives it: short names apart by commas, a word or two about one in brackets after it, like `Start, Middle, Middle, Close (everyone)`. All of them, as they should stand; `none` takes them off.",
+          },
           after: {
             type: "string",
             description:

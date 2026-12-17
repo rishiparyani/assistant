@@ -3224,8 +3224,9 @@ const SCRIPT = String.raw`
       return { name: name, mine: mine, kind: kind, n: badge(mine), at: at };
     });
     var strip = null;
-    if (sel && sel !== SET) {
+    if (sel && sel !== SET && !lists.busy()) {
       // The way back to the tiles: one button at the foot of the screen, under the thumb.
+      // (Not while a row's form is open: it would sit on the form's own buttons.)
       strip = el("div", null, "tabs");
       var home = btn(null, "tab", function () { pickTab(""); });
       home.appendChild(icon("home"));

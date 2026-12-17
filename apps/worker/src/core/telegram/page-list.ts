@@ -40,6 +40,23 @@ ol.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction
 .what { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .t { font-weight: 600; font-size: 17px; line-height: 1.22; letter-spacing: -0.01em; }
 .s { font-size: 13px; color: var(--muted); }
+/* What a row runs through: a line of marks in order, each name its own colour. */
+.steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; padding: 0; border: 0; background: none; text-align: left; font: inherit; color: inherit; }
+.step { display: inline-flex; flex-direction: column; justify-content: center; min-height: 30px; padding: 3px 10px; border-radius: 10px; background: var(--kb, var(--soft)); color: var(--kf, var(--fg)); font-weight: 600; font-size: 13px; line-height: 1.2; }
+.step b { font-weight: 600; }
+.step b i { font-style: normal; font-weight: 500; opacity: 0.75; margin-left: 4px; }
+.step small { font-weight: 400; font-size: 11.5px; opacity: 0.85; }
+.steps.open { flex-direction: column; flex-wrap: nowrap; gap: 6px; }
+.steps.open .step { flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 10px; min-height: 40px; padding: 8px 12px; font-size: 16px; }
+.steps.open .step small { font-size: 14px; }
+.part .steps { margin: 4px 0 0; }
+.bigview .steps { gap: 8px; margin: 10px 0 2px; }
+.bigview .step { min-height: 0; padding: 6px 12px; border-radius: 12px; font-size: clamp(15px, 4vw, 22px); }
+.bigview .step small { font-size: clamp(12px, 3.2vw, 16px); }
+.bigview .steps.open .step { min-height: 52px; padding: 10px 14px; border: 0; font-size: clamp(22px, 6vw, 36px); cursor: pointer; text-align: left; }
+.bigview .steps.open .step small { font-size: clamp(15px, 4vw, 22px); }
+.bigview .steps.open .step.at { box-shadow: 0 0 0 3px #fff; }
+.bigview .steps.open .step.gone { opacity: 0.4; }
 .nt { margin-top: 4px; padding: 7px 10px; border-radius: 12px; background: var(--soft); font-size: 13px; color: var(--muted); }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; }
 .role { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
@@ -85,7 +102,7 @@ input.tag { width: 76px; outline: 2px solid var(--accent); }
 /* Compact: one line a row, nothing but the number, the name and the tag. */
 .compact ol.rows { gap: 0; padding: 4px 0; border-radius: 22px; background: var(--card); box-shadow: var(--shadow); }
 .compact .row { padding: 3px 12px 3px 4px; border-radius: 0; background: none; box-shadow: none; border: 0; }
-.compact .s, .compact .nt, .compact .meta, .compact .parts, .compact .mark { display: none; }
+.compact .s, .compact .nt, .compact .meta, .compact .parts, .compact .mark, .compact .steps { display: none; }
 .tags { display: none; }
 .compact .tags { display: block; max-width: 44vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact .t { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -130,7 +147,7 @@ function PageList(h) {
   var tipOff = false;
   try { tipOff = localStorage.getItem("list-tip-off") === "1"; } catch (e) {}
   function tipDone() { tipOff = true; try { localStorage.setItem("list-tip-off", "1"); } catch (e) {} }
-  function st(key) { return ui[key] || (ui[key] = { filter: "all", big: false, editing: null, tag: null, sure: false, at: null }); }
+  function st(key) { return ui[key] || (ui[key] = { filter: "all", big: false, editing: null, tag: null, sure: false, at: null, steps: null, step: null }); }
   // A button that is a small drawing, with its name for whoever can't see it; or a drawing and words.
   function tool(name, label, cls, tap) {
     var b = btn(label, cls, tap);
@@ -138,6 +155,72 @@ function PageList(h) {
     if (h.icon) b.insertBefore(h.icon(name.icon), b.firstChild);
     else if (!label) b.textContent = name.label;
     return b;
+  }
+  // The steps of a row as a line of marks; the same step several times running is one mark
+  // with how many. "mode": "" a line of small marks (a tap opens them), "open" one to a line,
+  // "play" one to a line where a tap says which is on now (the large view's row that is on).
+  function stepKey(x) { return x.name + "\n" + (x.note || ""); }
+  function stepHue(name) {
+    var t = String(name).trim().toLowerCase(), i = 0;
+    for (var k = 0; k < t.length; k++) i = (i * 31 + t.charCodeAt(k)) % 7;
+    return " k" + i;
+  }
+  function steps(list, mode, s, id) {
+    var whole = mode === "open" || mode === "play";
+    var tap = mode === "" && !s.big;
+    var box = el(tap ? "button" : "div", null, "steps" + (whole ? " open" : ""));
+    if (tap) {
+      box.type = "button";
+      box.setAttribute("aria-label", "Steps: " + list.map(function (x) { return x.name; }).join(", ") + ". Show them large");
+      box.addEventListener("click", function () { s.steps = id; h.redraw(); });
+    }
+    var runs = [];
+    list.forEach(function (x, i) {
+      var last = runs[runs.length - 1];
+      if (!whole && last && stepKey(last.x) === stepKey(x)) last.n++;
+      else runs.push({ x: x, n: 1, i: i });
+    });
+    runs.forEach(function (r) {
+      var one = el(mode === "play" ? "button" : "span", null, "step" + stepHue(r.x.name));
+      var name = el("b", r.x.name);
+      if (r.n > 1) name.appendChild(el("i", "\u00d7" + r.n));
+      one.appendChild(name);
+      if (r.x.note) one.appendChild(el("small", r.x.note));
+      if (mode === "play") {
+        one.type = "button";
+        if (s.step === r.i) one.className += " at";
+        else if (s.step !== null && s.step !== undefined && r.i < s.step) one.className += " gone";
+        one.setAttribute("aria-pressed", s.step === r.i ? "true" : "false");
+        one.addEventListener("click", function (e) {
+          e.stopPropagation();
+          s.step = s.step === r.i ? null : r.i;
+          if (h.haptic) h.haptic("tap");
+          h.redraw();
+        });
+      }
+      box.appendChild(one);
+    });
+    if (mode === "open") {
+      var shut = btn("Close", "lnk", function () { s.steps = null; h.redraw(); });
+      shut.setAttribute("aria-label", "Close the steps");
+      box.appendChild(shut);
+    }
+    return box;
+  }
+  // A row's steps as the form shows them, a line each ("Name - note"), and back.
+  function stepLines(list) { return (list || []).map(function (x) { return x.name + (x.note ? " - " + x.note : ""); }).join("\n"); }
+  function stepsRead(text) {
+    var out = [];
+    String(text).split("\n").forEach(function (line) {
+      var at = line.indexOf(" - ");
+      var name = (at < 0 ? line : line.slice(0, at)).trim().slice(0, 24).trim();
+      var note = at < 0 ? "" : line.slice(at + 3).trim().slice(0, 40).trim();
+      if (!name || out.length >= 24) return;
+      var x = { name: name };
+      if (note) x.note = note;
+      out.push(x);
+    });
+    return out;
   }
   // A tag's colour goes by its first letter, so the same tags look the same down the list.
   function hue(tag) {
@@ -250,6 +333,7 @@ function PageList(h) {
           who.push({ role: role, input: field(box, role, cur[j] ? cur[j].name : "", "f-role" + k + (j ? "-" + j : "")) });
       });
       var note = field(box, "Note", r.note, "f-note", "area");
+      var run = field(box, "Steps, one per line; a few words about one after \" - \" (Start - everyone)", stepLines(r.steps), "f-steps", "area");
       var link = field(box, "Link (https)", r.links && r.links[0] ? r.links[0].url : "", "f-link", "url");
       var parts = field(box, "Parts, one per line as Title | Tag (leave empty for a single row)", (r.parts || []).map(function (p) { return p.title + " | " + (p.tag || ""); }).join("\n"), "f-parts", "area");
       var chk = el("label", null, "chk");
@@ -271,6 +355,7 @@ function PageList(h) {
         (r.people || []).forEach(function (p) { if (roles.indexOf(p.role) < 0) people.push(p); });
         if (people.length) row.people = people.slice(0, 4);
         v = got(note, 200); if (v) row.note = v;
+        var st2 = stepsRead(run.value); if (st2.length) row.steps = st2;
         var links = (r.links || []).slice();
         v = link.value.trim();
         if (v.indexOf("https://") === 0 && v.length <= 500 && v.indexOf(" ") < 0) links[0] = { text: links[0] ? links[0].text : "Open", url: v };
@@ -297,7 +382,7 @@ function PageList(h) {
           if (!old && there && !given[at] && typed.indexOf(there.title) < 0) old = there;
           var p = { title: pt };
           if (pk) p.tag = pk;
-          if (old) { if (old.sub) p.sub = old.sub; if (old.note) p.note = old.note; if (old.url) p.url = old.url; if (old.links) p.links = old.links; }
+          if (old) { if (old.sub) p.sub = old.sub; if (old.note) p.note = old.note; if (old.steps) p.steps = old.steps; if (old.url) p.url = old.url; if (old.links) p.links = old.links; }
           return p;
         }).filter(Boolean).slice(0, 12);
         if (ps.length) row.parts = ps;
@@ -489,7 +574,7 @@ function PageList(h) {
         // On the large view a tap says "we are here": what came before steps back.
         if (k === nowAt) li.className += " now";
         else if (k < nowAt) li.className += " was";
-        li.addEventListener("click", function () { s.at = s.at === r.id ? null : r.id; if (h.haptic) h.haptic("tap"); h.redraw(); });
+        li.addEventListener("click", function () { s.at = s.at === r.id ? null : r.id; s.step = null; if (h.haptic) h.haptic("tap"); h.redraw(); });
       }
       if (!s.big) {
         if (edits && s.filter === "all") {
@@ -518,6 +603,7 @@ function PageList(h) {
           w.appendChild(el("span", p.title, "t"));
           var under = [p.sub, p.note].filter(Boolean).join(" · ");
           if (under) w.appendChild(el("span", under, "s"));
+          if (p.steps && p.steps.length) w.appendChild(steps(p.steps, s.big && k === nowAt ? "open" : "", s, r.id));
           var plinks = (p.url ? [{ text: "Open", url: p.url }] : []).concat(p.links || []);
           if (plinks.length) {
             var pm = el("div", null, "meta");
@@ -545,6 +631,9 @@ function PageList(h) {
       });
       if (edits) meta.appendChild(btn("Edit", "lnk", function () { s.editing = r.id; s.sure = false; h.redraw(); }));
       if (meta.childNodes.length) what.appendChild(meta);
+      // Its steps: a line of marks; one to a line when tapped open, and on the large view's
+      // row that is on, where a tap says which step it has got to.
+      if (r.steps && r.steps.length) what.appendChild(steps(r.steps, s.big ? (k === nowAt ? "play" : "") : s.steps === r.id ? "open" : "", s, r.id));
       if (r.note) what.appendChild(el("span", r.note, "nt"));
       li.appendChild(what);
       var side = el("div", null, "side");

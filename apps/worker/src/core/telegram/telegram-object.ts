@@ -117,6 +117,8 @@ import {
   blockItems,
   blockKey,
   applyListEdit,
+  stepsFrom,
+  STEPS_MAX,
   listDiff,
   diffWords,
   LABEL_SLOT,
@@ -1033,6 +1035,8 @@ export interface PageSeen {
 const CHANGES_KEPT = 20;
 /** Changes to lists a group may make from its pages in a day (each leaves an audit line). */
 const EDITS_A_DAY = 500;
+/** What the bot is told when the steps it gave for a row cannot be kept. */
+const STEPS_NO = `\`steps\` is at most ${STEPS_MAX} short names apart by commas (24 letters each), a few words about one in brackets after it (40).`;
 /** The kinds of thing people do that are kept (decision "Everything is kept"). */
 export type ActivityKind =
   | "list"
@@ -7445,6 +7449,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           return no(`no one row of ${heading} is exactly "${str(a.after)}" to put it after.`);
         const sub = str(a.sub, 80);
         const tag = str(a.tag, 12);
+        const run = has("steps") && low(str(a.steps)) !== "none" ? stepsFrom(str(a.steps, 2000)) : [];
+        if (!run) return no(STEPS_NO);
         return edit(
           {
             kind: "add",
@@ -7453,6 +7459,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
               title: now.slice(0, 80),
               ...(sub ? { sub } : {}),
               ...(tag ? { tag } : {}),
+              ...(run.length ? { steps: run } : {}),
             },
             after: put,
           },
@@ -7497,6 +7504,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
           if (v) next[k] = v;
           else delete next[k];
         }
+      if (has("steps")) {
+        const run = low(str(a.steps)) === "none" ? [] : stepsFrom(str(a.steps, 2000));
+        if (!run) return no(STEPS_NO);
+        if (run.length) next.steps = run;
+        else delete next.steps;
+      }
       return edit({ kind: "set", row: next }, `"${words}" was changed in ${heading} of "${title}"`);
     }
 

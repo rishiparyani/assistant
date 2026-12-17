@@ -2126,3 +2126,13 @@ The owner, through another session, on the bar at the foot of a page being out o
 - A list with rows opens large straight from its tile; closing it leaves its ordinary view.
 - In a view one button at the foot ("All sections") and Telegram's back button go back to the tiles.
 - The limit of five tab names on a page stays; headings make the other views.
+
+## 2026-12-17: Steps on a row
+
+The owner, through another session: "let's find a way to have arrangements like this attached to a song", "We should represent it nicely in the ui", and to the plan "Yes, everyone edits".
+
+- A row of a list, and a part of a row, may carry `steps`: what it runs through, in order, each a short name (24 letters) and, when it helps, a few words about it (40); at most 24. Free words, not a fixed set: it is a generic part of a list, for any kind of list.
+- On the page: a line of marks in order, the same step several times running as one mark with how many, each name its own colour. A tap opens them one to a line. On the large view the row that is on shows them one to a line, and a tap says which step it has got to. The compact view puts them away.
+- Changed by whoever may change the list (everyone in the group but its guests): in the row's form, a line each, a note after " - ". By `telegram_page_update` on the row. By the bot's `change_page` with `steps` as words (`stepsFrom`), all of them at once, `none` to take them off; it reads them with the page in full.
+- A part's steps are kept by the form but set only by `telegram_page_update` for now.
+- They live on the row. When a group has one list of its things to draw rows from (not built yet), the steps move onto the thing and a row may keep its own.

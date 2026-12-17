@@ -565,6 +565,38 @@ describe("Telegram groups: pages", () => {
     expect(order(await json<Listed>(await edit(await anu(), { kind: "move", id: "zz", after: null })))).toBe(
       "baced",
     );
+    // A row's steps (decision "Steps on a row"): kept in their order, a part's too, by
+    // anyone who may change the list; too many, or one that is not a short line, is refused.
+    const stepped = await json<{
+      page: { blocks: { rows: { id: string; steps?: unknown; parts?: { steps?: unknown }[] }[] }[] };
+    }>(
+      await edit(await anu(), {
+        kind: "set",
+        row: {
+          id: "a",
+          title: "Welcome",
+          tag: "7m",
+          steps: [{ name: "Start" }, { name: "Start" }, { name: "Close", note: "everyone" }],
+          parts: [{ title: "Test part", steps: [{ name: "Hello" }] }],
+        },
+      }),
+    );
+    const rowA = stepped.page.blocks[0]!.rows.find((r) => r.id === "a")!;
+    expect(rowA.steps).toEqual([{ name: "Start" }, { name: "Start" }, { name: "Close", note: "everyone" }]);
+    expect(rowA.parts![0]!.steps).toEqual([{ name: "Hello" }]);
+    const step = (steps: unknown) => ({ kind: "set", row: { id: "a", title: "Welcome", tag: "7m", steps } });
+    expect((await edit(await biju(), step([{ name: "Start" }]))).status).toBe(404);
+    for (const bad of [
+      Array.from({ length: 25 }, () => ({ name: "Start" })),
+      [{ name: "" }],
+      [{ name: "x".repeat(25) }],
+      [{ name: "Start - again" }],
+      [{ name: "Two\nlines" }],
+      [{ name: "Start", note: "y".repeat(41) }],
+      [{ name: "Start", html: "<b>" }],
+    ])
+      expect((await edit(await anu(), step(bad))).status).toBe(400);
+    await edit(await anu(), { kind: "set", row: { id: "a", title: "Welcome", tag: "7m" } });
     // What can't be drawn is never kept.
     expect((await edit(await anu(), { kind: "set", row: { id: "a", title: "" } })).status).toBe(400);
     expect(
