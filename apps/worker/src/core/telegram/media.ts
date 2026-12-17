@@ -31,6 +31,8 @@ export interface MediaFile {
 export interface MediaStore {
   /** The folder with that name inside `parent` (the top of the Drive when null), made if missing. */
   folder(name: string, parent: string | null): Promise<string>;
+  /** A file the Worker itself holds, put in `folderId`: Drive's id for it. */
+  put(o: { folderId: string; name: string; mime: string; bytes: Uint8Array }): Promise<string>;
   /** An address one file can be sent to from a browser at `origin`, landing in `folderId`. */
   startUpload(o: { folderId: string; name: string; mime: string; origin: string }): Promise<string>;
   stat(fileId: string): Promise<MediaFile | null>;
@@ -60,6 +62,8 @@ export const fakeMedia = {
   on: true,
   folders: new Map<string, { name: string; parent: string | null }>(),
   files: new Map<string, MediaFile & { bytes: Uint8Array }>(),
+  /** Names "Drive" will not take when the Worker puts them itself. */
+  refuse: new Set<string>(),
   /** Upload addresses handed out: where each would land. */
   uploads: new Map<string, { folderId: string; name: string; mime: string; origin: string }>(),
   n: 0,
@@ -86,6 +90,20 @@ const fakeStore: MediaStore = {
       if (f.name === name && f.parent === parent) return Promise.resolve(id);
     const id = `fake-folder-${++fakeMedia.n}`;
     fakeMedia.folders.set(id, { name, parent });
+    return Promise.resolve(id);
+  },
+  put: (o) => {
+    if (fakeMedia.refuse.has(o.name)) return Promise.reject(new Error("Drive upload failed (500)"));
+    const id = `fake-file-${++fakeMedia.n}`;
+    fakeMedia.files.set(id, {
+      id,
+      name: o.name,
+      mime: o.mime,
+      size: o.bytes.length,
+      parents: [o.folderId],
+      trashed: false,
+      bytes: o.bytes,
+    });
     return Promise.resolve(id);
   },
   startUpload: (o) => {
@@ -173,6 +191,26 @@ export async function openMedia(env: MediaEnv, f: typeof fetch = fetch): Promise
         }),
         "create folder",
       ).json()) as { id: string };
+      return made.id;
+    },
+    async put(o) {
+      // One request: what the file is, then its bytes (Drive's "multipart" upload).
+      const edge = `gs${crypto.randomUUID().replaceAll("-", "")}`;
+      const about = JSON.stringify({ name: o.name, mimeType: o.mime, parents: [o.folderId] });
+      const body = new Blob([
+        `--${edge}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${about}\r\n--${edge}\r\ncontent-type: ${o.mime}\r\n\r\n`,
+        o.bytes,
+        `\r\n--${edge}--`,
+      ]);
+      const made = (await need(
+        await f("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+          method: "POST",
+          headers: { ...(await auth()), "content-type": `multipart/related; boundary=${edge}` },
+          body,
+        }),
+        "upload",
+      ).json()) as { id?: string };
+      if (!made.id) throw new Error("Drive gave no file");
       return made.id;
     },
     async startUpload(o) {

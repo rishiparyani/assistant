@@ -1987,3 +1987,15 @@ The owner, through another session, after the bot refused three times to change 
 - **No name.** `voiced` puts nothing before an answer and takes off a name the model wrote there itself. The line that follows `/persona` still says which voice answers from now on.
 - **Its own earlier words.** One sentence in the principles: what was said earlier in the chat, by the bot as well, is no guide to what it can do; its tools are. (Its earlier refusals were among the last things said that it is handed, and it repeated them word for word.) Not tried on the real model here.
 - **Connecting Drive says why it failed.** `GET /api/admin/drive/connect` (admins only) answers with the error's own words when it can't start, where it gave a reference to look up in the logs: the owner got "Something went wrong (ref …)" on the live app and sessions can't read its logs. The same request passes in tests, so the cause is in the live setup.
+
+## 2026-12-17: The bot saves photos and videos from the chat
+
+The owner, through another session: "Let's say that I upload a bunch of photos and videos first in the chat and then I mention the bot and ask it to save them, will it be able to?", then: "the bot should do whatever it can and whatever it can't, it should tell the user with the reason".
+
+- **What is kept of a message**: Telegram's id for the photo or video it carries, what it is, and what Telegram says of its name and size (`mediaOf` in routes.ts, column `messages.media`). Never the file.
+- **Reply tool `save_media {page, part, from}`** → `botSaveMedia` in the group's object, as the person who asked (never a guest). Which ones, in this order: those with the message that asks; else those in the message it replies to, with all sent together with it (Telegram's group mark); else those the asker (or the person named in `from`, by exact name) sent in that part of the chat in the last six hours. The model never sees them.
+- **Each goes from Telegram through the Worker to the app's Drive** (`MediaStore.put`, one request), into the page's own folder, and is on the page like one added from it: same activity, same line in the topic, the asker as who added it. Same rule as from the page: only a group linked to one of the app team's accounts, and only with Drive connected.
+- **The answer names what was saved and each one that was not, with its reason**: over 20 MB (the most Telegram hands a bot; added from the page instead), Telegram did not hand it over, Drive did not take it, Drive not connected.
+- **Once**: a saved one carries the message it came from (`page_media.tg_id`), so asking again saves only what is not there yet.
+- **Eight in one go**: each file is three requests and one answer has about fifty to spend on the Free plan (its typing, the model's turns and Drive's folders come out of the same); the answer says how many wait, and asking again saves the next ones.
+- Not tried against the real Telegram or Drive.

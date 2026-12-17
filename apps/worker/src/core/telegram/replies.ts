@@ -210,6 +210,30 @@ export const REPLY_TOOLS: ToolSpec[] = [
   {
     type: "function",
     function: {
+      name: "save_media",
+      description:
+        "Save photos and videos sent in this part of the chat to a page's part for photos and videos, when someone asks for that. You cannot see them and need not: the app finds them. It takes the ones sent with the message that asks; else the ones in the message that one replies to (and those sent together with it); else the ones that person sent here in the last six hours (or the person named in `from`). It answers with what was saved and, for each one that was not, why. Tell them all of it: which were saved, which were not and the reason for each, and when more wait, that asking again saves those.",
+      parameters: {
+        type: "object",
+        properties: {
+          page: { type: "string", description: "The page's id, from the notes." },
+          part: {
+            type: "string",
+            description: "The heading of the page's part for photos and videos, when it has more than one.",
+          },
+          from: {
+            type: "string",
+            description:
+              "Whose photos and videos, by their name exactly as it stands in the chat, when they are someone else's than the asker's and no message was replied to.",
+          },
+        },
+        required: ["page"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "set_backdrop",
       description:
         "Put a picture behind the top of a page of this part of the chat (only for looks: it is shown soft and dark behind the title), or take it away. The picture is the one the person sent with their message to you, or the one in the message they replied to; you cannot see it and need not: the app finds it. Only the person who linked the group to the app may; the app checks and answers with what happened, so say that, kindly, to anyone else.",

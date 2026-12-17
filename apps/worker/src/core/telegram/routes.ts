@@ -127,6 +127,51 @@ function pictureOf(m: TgMessage): string | null {
     : null;
 }
 
+/**
+ * The photo or video a message carries, as the little that is kept of it: Telegram's id for
+ * the file (never the file), what it is, and what Telegram says of its name and size. A photo
+ * is its largest size. `group` is Telegram's mark for several sent together.
+ */
+export function mediaOf(m: TgMessage): string | null {
+  type File = { file_id?: unknown; mime_type?: unknown; file_name?: unknown; file_size?: unknown };
+  type Size = File & { width?: number; height?: number };
+  const ok = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 300;
+  const size = (f: File) => (typeof f.file_size === "number" && f.file_size > 0 ? f.file_size : 0);
+  const group = typeof m.media_group_id === "string" ? { group: m.media_group_id.slice(0, 40) } : {};
+  const photo = (Array.isArray(m.photo) ? (m.photo as Size[]) : [])
+    .filter((s) => ok(s?.file_id))
+    .sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0))[0];
+  if (photo)
+    return JSON.stringify({
+      file: photo.file_id,
+      kind: "photo",
+      mime: "image/jpeg",
+      name: `photo-${m.message_id}.jpg`,
+      size: size(photo),
+      ...group,
+    });
+  for (const k of ["video", "animation", "video_note", "document"] as const) {
+    const f = m[k] as File | undefined;
+    if (!f || !ok(f.file_id)) continue;
+    const said = typeof f.mime_type === "string" ? f.mime_type.slice(0, 100) : "";
+    const mime = said || (k === "document" ? "" : "video/mp4");
+    const kind = mediaKind(mime);
+    if (!kind) continue;
+    return JSON.stringify({
+      file: f.file_id,
+      kind,
+      mime,
+      name: mediaName(
+        typeof f.file_name === "string" ? f.file_name : "",
+        `${kind}-${m.message_id}.${kind === "photo" ? "jpg" : "mp4"}`,
+      ),
+      size: size(f),
+      ...group,
+    });
+  }
+  return null;
+}
+
 /** A delivered message reduced to what is kept; null for one with nothing to keep. */
 export function toIncoming(m: TgMessage): IncomingMessage | null {
   const kind = typeof m.text === "string" ? "text" : (KINDS.find((k) => m[k] !== undefined) ?? null);
@@ -147,6 +192,7 @@ export function toIncoming(m: TgMessage): IncomingMessage | null {
     topic,
     topicName: topic === null ? null : (m.reply_to_message?.forum_topic_created?.name ?? null),
     picture: pictureOf(m),
+    media: mediaOf(m),
   };
 }
 
