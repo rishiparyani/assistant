@@ -2067,3 +2067,12 @@ The owner, through another session: "people should be able to put their upi/bank
 - **Handed only to the one who owes** (`payTo`, `/app/money/pay`): asked for at the tap on "Pay", and answered only for someone of the group (never a guest) whom the page's money, as it stands, tells to send that person something, with how much. The page itself only says that the person can be paid (`payable`). Two people of one name who both wrote theirs are nobody: nothing is guessed. Someone of the group who took another's name in Telegram would be answered; they are people of the group all the same.
 - **Pay opens the phone's browser** (pay-html.ts, `/app/pay`): Telegram's own window does not open a payment app. The page reads who, the id, how much and a note from the part of its address after the #, which never reaches the app, and shows a link a payment app answers (`upi://pay`), the id to copy, and nothing else. The sheet in the app also shows the id and the bank details to copy.
 - **Paying marks nothing by itself:** the person says "I've sent it", which is the same payment entry as "Sent".
+
+## 2026-12-17: What is next, a calendar and the numbers on the page that lists the others
+
+The owner, through another session: "The home app in general should have gig stats/projections and other numbers" and "Telegram home should also have a calendar view and upcoming gig/rehearsal".
+
+- **Three things a `pages` block can ask for** (pages.ts, operations.ts), each off unless asked: `next` (the three soonest of the other pages' own moments and the dated things on them, with how long is left), `calendar` (a month, a mark on each day that has one, a tap listing the day), `numbers` (how many pages are coming and how many went by in the last twelve months; with money, what was left in those months, what comes in on the coming pages, what is still to come in, and what was left month by month).
+- **Worked out from the pages as they stand**, on the phone, by its own clock and calendar: the group's object only hands each other page's dated things and what its `money` parts add up to (`OtherPage.events`, `.money`), and only to the page that asks. Nothing is kept. Twelve months back, not the calendar year: a year's cut would empty the numbers each January.
+- **The sums are never handed to a guest** (the same rule as the money itself): a guest sees the counts only.
+- Nothing here knows what the pages are for: the dated things and the money parts are the pages' own.

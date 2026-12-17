@@ -419,3 +419,104 @@ describe("Telegram groups: money on a page", () => {
     expect((await post("/money/pay", BIJU, { to: "Test Anu" })).status).toBe(200);
   });
 });
+
+describe("Telegram groups: the page that lists the others, with what is next and the numbers", () => {
+  it("hands the dated things and the money sums of the other pages only where asked, and no sums to a guest", async () => {
+    const me = await signUp("Test Tele Numbers");
+    const { chat, group } = await link(me, newChat("Test Numbers Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    await hook(said(chat, 991, "Me too", { from: BIJU }));
+    const post = async (key: string, title: string, blocks: unknown[]) =>
+      (
+        await json<{ page: { id: string; link: string } }>(
+          await call(`/api/telegram/groups/${group.id}/pages`, {
+            cookie: me.cookie,
+            body: { title, blocks },
+            idempotencyKey: key,
+          }),
+        )
+      ).page;
+    const trip = await post("tele-num-1", "Hill trip", [
+      { type: "header", at: "2031-03-01T10:00:00+05:30", place: "Test Hill" },
+      {
+        type: "events",
+        heading: "Plan",
+        items: [{ title: "Packing", at: "2031-02-27T18:00:00+05:30", minutes: 90, place: "Test Hall" }],
+      },
+      {
+        type: "money",
+        id: "pot",
+        heading: "Trip money",
+        people: [{ name: "Test Anu" }, { name: "Test Biju" }],
+      },
+    ]);
+    await post("tele-num-2", "Notes", [{ type: "lines", heading: "Notes", items: ["Soon"] }]);
+    // A page with many dated things, the coming ones last: none is dropped.
+    const day = (n: number) =>
+      `20${n < 70 ? "29" : "31"}-01-${String((n % 28) + 1).padStart(2, "0")}T10:00:00+05:30`;
+    const many = await post("tele-num-many", "Long plan", [
+      ...[0, 1, 2].map((k) => ({
+        type: "events",
+        heading: `Part ${k + 1}`,
+        items: Array.from({ length: 30 }, (_, i) => ({ title: `Thing ${k * 30 + i}`, at: day(k * 30 + i) })),
+      })),
+    ]);
+    const home = await post("tele-num-3", "Our street", [
+      { type: "pages", heading: "Coming up", next: true, calendar: true, numbers: true },
+    ]);
+    const plain = await post("tele-num-4", "Plain list", [
+      { type: "lines", heading: "About", items: ["Us"] },
+    ]);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const param = (p: { link: string }) => new URL(p.link).searchParams.get("startapp")!;
+    for (const [id, add] of [
+      ["NUMIN0000001", { kind: "in", what: "Deposit", paise: 500000, who: "Test Anu" }],
+      ["NUMIN0000002", { kind: "in", what: "The rest", paise: 300000, who: "" }],
+      ["NUMOUT000001", { kind: "out", what: "Cab", paise: 120000, who: "Test Biju" }],
+    ] as const)
+      expect(
+        (
+          await call(`${APP}/money`, {
+            body: { init_data: await initData(ANU.id, param(trip), ANU.first_name), block: "pot", id, add },
+          })
+        ).status,
+      ).toBe(200);
+    type Listed = { id: string; events?: unknown[]; money?: unknown };
+    type Seen = { page: { others: Listed[]; blocks: { type: string; next?: boolean; pages?: Listed[] }[] } };
+    const seen = async (who: typeof ANU, p: { link: string }) =>
+      (
+        await json<Seen>(
+          await call(`${APP}/page`, {
+            body: { init_data: await initData(who.id, param(p), who.first_name) },
+          }),
+        )
+      ).page;
+
+    const mine = await seen(ANU, home);
+    expect(mine.blocks[0]).toMatchObject({ type: "pages", next: true, calendar: true, numbers: true });
+    const listed = mine.blocks[0]!.pages!.find((p) => p.id === trip.id)!;
+    expect(listed).toMatchObject({
+      events: [{ title: "Packing", at: "2031-02-27T18:00:00+05:30", minutes: 90, place: "Test Hall" }],
+      money: { in: 800000, got: 500000, out: 120000, left: 680000 },
+    });
+    const long = mine.blocks[0]!.pages!.find((p) => p.id === many.id)!;
+    expect(long.events).toHaveLength(90);
+    expect(long.events!.at(-1)).toMatchObject({ title: "Thing 89" });
+    // The sheet that moves between pages carries none of it; nor does a page that lists nothing.
+    expect(JSON.stringify(mine.others)).not.toContain("Packing");
+    expect(JSON.stringify(mine.others)).not.toContain("680000");
+    expect(JSON.stringify(await seen(ANU, plain))).not.toContain("680000");
+
+    // A guest sees what is next, never the sums.
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: "tele-num-guests",
+    });
+    const guest = (await seen(BIJU, home)).blocks[0]!.pages!.find((p) => p.id === trip.id)!;
+    expect(guest.events).toHaveLength(1);
+    expect(guest.money).toBeUndefined();
+  });
+});

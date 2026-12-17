@@ -3826,6 +3826,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const body = this.bodied(pageId, JSON.parse(page.body) as PageBody);
     const blocks = body.blocks ?? [];
     const added = this.addedRows(pageId);
+    const lister = blocks.find((b) => b.type === "pages");
+    const wants = lister?.type === "pages" ? lister : null;
+    // What their money adds up to: only where the page shows numbers, and never for a guest.
+    const sums = !!wants?.numbers && (moneyOpen || (viewer !== null && this.mayEdit(viewer)));
+    const dated = !!wants && (wants.next === true || wants.calendar === true);
+    const listed: OtherPage[] = [];
     const others: OtherPage[] = this.sql
       .exec<{
         id: string;
@@ -3836,19 +3842,46 @@ export class TelegramGroupObject extends DurableObject<Env> {
         // page only offers the newest to move to.
         `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit ?`,
         pageId,
-        blocks.some((b) => b.type === "pages") ? PAGES_LISTED : 30,
+        wants ? PAGES_LISTED : 30,
       )
       .toArray()
       .map((r) => {
-        const head = ((JSON.parse(r.body) as PageBody).blocks ?? []).find((b) => b.type === "header");
+        const all = (JSON.parse(r.body) as PageBody).blocks ?? [];
+        const head = all.find((b) => b.type === "header");
         const top = head?.type === "header" ? head : null;
-        return {
+        const plain = {
           id: r.id,
           title: r.title,
           at: top?.at || null,
           ...(top?.place ? { place: top.place } : {}),
           ...(top?.label ? { label: top.label } : {}),
         };
+        if (!wants) return plain;
+        const events = dated
+          ? all
+              // Every one of them: which are next, and which days they fall on, is worked out on the phone.
+              .flatMap((b) => (b.type === "events" ? b.items : []))
+              .map((i) => ({
+                title: i.title,
+                at: i.at,
+                ...(i.minutes ? { minutes: i.minutes } : {}),
+                ...(i.place ? { place: i.place } : {}),
+              }))
+          : [];
+        let money: OtherPage["money"];
+        if (sums)
+          for (const b of all) {
+            if (b.type !== "money") continue;
+            const kept = this.moneyKept(r.id, blockKey(b)!, b.people ?? []);
+            const sum = moneySum(kept.people, kept.rows);
+            money ??= { in: 0, got: 0, out: 0, left: 0 };
+            money.in += sum.in_paise;
+            money.got += sum.got_paise;
+            money.out += sum.out_paise;
+            money.left += sum.left_paise;
+          }
+        listed.push({ ...plain, ...(events.length ? { events } : {}), ...(money ? { money } : {}) });
+        return plain;
       });
     return {
       id: pageId,
@@ -3879,7 +3912,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         added: (block) => added.filter((r) => r.block === block),
         people: () => this.people(),
         places: () => this.placeRows(),
-        pages: () => others,
+        pages: () => listed,
       }),
       ...this.backdropSeen(pageId, viewer),
       ...(viewer === null ? {} : { places: { items: this.placeRows(), can_set: this.mayEdit(viewer) } }),

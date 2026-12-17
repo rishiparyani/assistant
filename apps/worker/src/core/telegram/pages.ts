@@ -86,8 +86,13 @@ export type PageBlock =
     } & Tab)
   /** Telegram's own polls posted in the page's topic through here, with who voted for what, as they stand. */
   | ({ type: "polls"; heading?: string } & Tab)
-  /** The group's other pages, listed by themselves: the coming ones first, each a tap away. */
-  | ({ type: "pages"; heading?: string } & Tab)
+  /**
+   * The group's other pages, listed by themselves: the coming ones first, each a tap away.
+   * `next`: what comes next, of the pages and the dated things on them, at the top.
+   * `calendar`: a month to look through, with a mark on each day that has one.
+   * `numbers`: how many pages are coming and gone by, and what their money adds up to.
+   */
+  | ({ type: "pages"; heading?: string; next?: boolean; calendar?: boolean; numbers?: boolean } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
   | ({ type: "media"; id?: string; heading: string } & Tab)
   /**
@@ -728,6 +733,10 @@ export interface OtherPage {
   at: string | null;
   place?: string;
   label?: string;
+  /** The dated things on it, where the page that lists it shows what is next or a calendar. */
+  events?: { title: string; at: string; minutes?: number; place?: string }[];
+  /** What its money adds up to, in paise, where the page that lists it shows numbers; never for a guest. */
+  money?: { in: number; got: number; out: number; left: number };
 }
 
 /** What a page shows that lives beside it in the group: the polls of its topic, and any poll by its message's id. */
@@ -863,7 +872,14 @@ export type BlockView =
       }[];
     } & Tab)
   | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
-  | ({ type: "pages"; heading?: string; pages: OtherPage[] } & Tab)
+  | ({
+      type: "pages";
+      heading?: string;
+      next?: true;
+      calendar?: true;
+      numbers?: true;
+      pages: OtherPage[];
+    } & Tab)
   | ({
       type: "events";
       heading: string;
@@ -964,6 +980,9 @@ export function blocksView(
       return {
         type: "pages",
         ...(b.heading ? { heading: b.heading } : {}),
+        ...(b.next ? { next: true as const } : {}),
+        ...(b.calendar ? { calendar: true as const } : {}),
+        ...(b.numbers ? { numbers: true as const } : {}),
         ...tab(b),
         pages: live.pages?.() ?? [],
       };
