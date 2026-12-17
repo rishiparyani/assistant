@@ -2136,3 +2136,14 @@ The owner, through another session: "let's find a way to have arrangements like 
 - Changed by whoever may change the list (everyone in the group but its guests): in the row's form, a line each, a note after " - ". By `telegram_page_update` on the row. By the bot's `change_page` with `steps` as words (`stepsFrom`), all of them at once, `none` to take them off; it reads them with the page in full.
 - A part's steps are kept by the form but set only by `telegram_page_update` for now.
 - They live on the row. When a group has one list of its things to draw rows from (not built yet), the steps move onto the thing and a row may keep its own.
+
+## 2026-12-17: Quicker checks
+
+The owner (2026-12-17, through another session): "make dev work in the assistant repo as fast as possible … Don't weaken checks that catch real bugs." Measured on recent runs: a full pull request's CI took 12 minutes and a full `main` deploy 11; a Telegram-only one 3 and 4.
+
+- **The whole worker suite ran a second time.** The `check` job's "other packages' tests" (`pnpm -r --filter '!@assistant/worker' test`) also matched the repo root, whose own `test` script runs every package's tests, the worker's included, in one part: 8 to 9.5 of that job's minutes, on every full run, in CI and on `main`. The root is now left out (`--filter '!assistant'`); the worker's tests still run, in their parts.
+- **Four worker-test parts instead of three**, in CI and on `main` (about 3.5 minutes became about 2.5 in a full run).
+- **The journeys run in three parts at once** (`playwright --shard`), each job with its own built site and local server, so they stay independent (one at a time they took 6.5 minutes). A Telegram-only change runs its journeys in the first part; the other two do nothing.
+- **`main` doesn't check again what its pull request already passed.** When a push to `main` is a merged pull request whose head held all of `main` before it (so CI tested that head itself), whose CI passed, and whose files are exactly the merged commit's, the deploy skips its checks and only deploys. Anything else (main moved on, a commit pushed straight to main, any doubt) runs them all. The `scope` job reads the pull request for that (`pull-requests: read`, that job only, no secrets).
+
+No check was dropped or loosened: each test still runs on every change it ran on before, once.
