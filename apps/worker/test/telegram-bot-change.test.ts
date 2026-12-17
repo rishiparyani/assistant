@@ -99,7 +99,7 @@ async function setUp(name: string, more: Record<string, unknown>[] = []) {
     due?: string;
   };
   type Row = { id: string; title?: string; divider?: string; tag?: string; sub?: string };
-  type Block = { type: string; place?: string; items?: (Item | string)[]; rows?: Row[] };
+  type Block = { type: string; heading?: string; place?: string; items?: (Item | string)[]; rows?: Row[] };
   const blocks = async () =>
     (
       await json<{ page: { blocks: Block[] } }>(
@@ -341,6 +341,34 @@ describe("Telegram groups: the bot changes what a page says", () => {
     // Taken off again.
     expect(await ask(ANU, { do: "change", part: "Order", was: "Quiz", steps: "none" })).toContain("Done");
     expect(await steps("Quiz")).toBeUndefined();
+  });
+
+  it("keeps which entry of the shared list a row is while its title stays, and drops it with the title", async () => {
+    const { ask, blocks } = await setUp("Entry", [
+      {
+        type: "list",
+        id: "plan",
+        heading: "Route",
+        rows: [{ id: "p1", title: "Test walk", song_id: "testentry01" }],
+      },
+    ]);
+    const row = async () =>
+      (
+        (await blocks()).find((b) => b.heading === "Route")!.rows as { title?: string; song_id?: string }[]
+      )[0]!;
+    expect(await ask(ANU, { do: "change", part: "Route", was: "Test walk", sub: "by the river" })).toContain(
+      "Done",
+    );
+    expect((await row()).song_id).toBe("testentry01");
+    expect(
+      await ask(ANU, { do: "change", part: "Route", was: "Test walk", now: "Test walk", sub: "by the sea" }),
+    ).toContain("Done");
+    expect((await row()).song_id).toBe("testentry01");
+    expect(await ask(ANU, { do: "change", part: "Route", was: "Test walk", now: "Test swim" })).toContain(
+      "Done",
+    );
+    expect(await row()).toMatchObject({ title: "Test swim" });
+    expect((await row()).song_id).toBeUndefined();
   });
 
   it("never picks the first of two parts of one name that both hold the thing", async () => {

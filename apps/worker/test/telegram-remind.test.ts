@@ -299,8 +299,9 @@ describe("Telegram groups: reminders", () => {
   it("is still owed when the page is saved after its time came and before it could be said", async () => {
     const me = await signUp("Test Tele Remind Owed");
     const { chat, group } = await link(me, newChat("Test Remind Owed Lane"));
-    // A moment a few hours off: its night before has already come.
-    const at = `${new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 16)}:00+00:00`;
+    // A moment an hour off: its night before has already come, whatever the time of day
+    // (three hours off, it had not yet come between 21:00 and 23:00 UTC, and this failed then).
+    const at = `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 16)}:00+00:00`;
     const owed = remindAt(at, "d1@23:00")!;
     expect(owed < new Date().toISOString()).toBe(true);
     const body = { title: "Street party", blocks: [{ type: "header", at }], reminders: ["d1@23:00"] };

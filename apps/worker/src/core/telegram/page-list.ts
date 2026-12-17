@@ -383,11 +383,13 @@ function PageList(h) {
           if (!old && there && !given[at] && typed.indexOf(there.title) < 0) old = there;
           var p = { title: pt };
           if (pk) p.tag = pk;
-          if (old) { if (old.sub) p.sub = old.sub; if (old.note) p.note = old.note; if (old.steps) p.steps = old.steps; if (old.url) p.url = old.url; if (old.links) p.links = old.links; }
+          if (old) { if (old.sub) p.sub = old.sub; if (old.note) p.note = old.note; if (old.steps) p.steps = old.steps; if (old.song_id && old.title === pt) p.song_id = old.song_id; if (old.url) p.url = old.url; if (old.links) p.links = old.links; }
           return p;
         }).filter(Boolean).slice(0, 12);
         if (ps.length) row.parts = ps;
         if (spare.checked) row.spare = true;
+        // Which entry of the shared list it is stays while the title is as it was.
+        if (r.song_id && t === r.title) row.song_id = r.song_id;
         return row;
       };
     }

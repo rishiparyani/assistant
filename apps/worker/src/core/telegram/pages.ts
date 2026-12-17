@@ -259,6 +259,13 @@ export function stepsFrom(words: string): Step[] | null {
 }
 
 /**
+ * The entry of the group's shared list that a row or a part is (decision "A row knows its
+ * entry"): made on a device, so letters, digits, - and _. The page shows nothing of it and
+ * keeps it while the title stays as it was.
+ */
+export const SongId = z.string().regex(/^[A-Za-z0-9_-]{8,40}$/, "8 to 40 letters, digits, - and _");
+
+/**
  * A row of a numbered list: a title with a small line under it, a boxed `tag` at the right
  * (and a word beside the box), who does what on it, a note, its `steps`, links, and the `parts` it is made
  * of when it is several things run together. A `spare` row sits in its own group at the end.
@@ -299,6 +306,7 @@ export const ListRowSchema = z.union([
               .optional(),
             note: z.string().trim().max(200).optional(),
             steps: Steps,
+            song_id: SongId.optional(),
             url: Https.optional(),
             links: z
               .array(z.object({ text: z.string().trim().min(1).max(30), url: Https }))
@@ -309,6 +317,7 @@ export const ListRowSchema = z.union([
         .max(12)
         .optional(),
       spare: z.boolean().optional(),
+      song_id: SongId.optional(),
     })
     .strict(),
 ]);
