@@ -19,6 +19,7 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError, toAppError } from "../objects/errors.ts";
+import { type FeatureSeen, featuresOf } from "./features.ts";
 import { isAdmin } from "../admin/service.ts";
 import { MEDIA_ROOT, type MediaEnv, type MediaStore, mediaKind, mediaName, openMedia } from "./media.ts";
 import {
@@ -773,6 +774,8 @@ export type MoneyAsk = {
   details?: PayDetails;
 };
 
+/** How many of the things the pages offer "/help" tells (a message has a length). */
+const HELP_FEATURES_MAX = 12;
 /** How long a request to delete waits for its Approve before it runs out. */
 export const DELETE_REQUEST_MS = 30 * 60_000;
 /** How long a request that is over is still told. */
@@ -989,7 +992,9 @@ export const TELEGRAM_APP_PATH = "/api/telegram/app";
  */
 export const pageParam = (key: string, pageId: string) => `${key.replace("-", "n")}_${pageId}`;
 export function readPageParam(param: string | null): { key: string; pageId: string } | null {
-  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})$/.exec(param ?? "");
+  // "_t" and a number after the page's id names one of its views to open on (features.ts);
+  // the page itself reads that, and here it is only let through.
+  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})(?:_t\d{1,2})?$/.exec(param ?? "");
   return m ? { key: `${m[1] ? "-" : ""}${m[2]}`, pageId: m[3]! } : null;
 }
 
@@ -9046,14 +9051,63 @@ export class TelegramGroupObject extends DurableObject<Env> {
       "/help: this list.",
     ];
     const user = getMeta(this.sql, "reply_user");
+    // What the group's pages offer as they stand, from the one list of it (features.ts).
+    const can = this.featuresNow().slice(0, HELP_FEATURES_MAX);
     return [
       "Here is what you can send here:",
       "",
       ...lines,
+      ...(can.length
+        ? ["", "On this group's pages you can:", ...can.map((f) => `- ${f.name}. ${f.how}`)]
+        : []),
       ...(user && this.owners().includes(user)
         ? ["", "To ask me something, write to me with @ and my name, or reply to one of my messages."]
         : []),
     ].join("\n");
+  }
+
+  /** What the group's pages offer now (features.ts), newest page first. */
+  private featuresNow(): FeatureSeen[] {
+    const rows = this.sql
+      .exec<{
+        id: string;
+        title: string;
+        body: string;
+      }>(`select id, title, body from pages where deleted_at is null order by id desc limit 200`)
+      .toArray();
+    return featuresOf(
+      rows.map((r) => ({ id: r.id, title: r.title, blocks: (JSON.parse(r.body) as PageBody).blocks ?? [] })),
+    );
+  }
+
+  /**
+   * The same for whoever linked the group (an assistant of theirs, to explain a thing or post
+   * a tip): each thing the pages offer, how it is done, and a link that opens a page that has
+   * it on the right view. Never a link put together by hand.
+   */
+  async features(
+    userId: string,
+    groupKey: string,
+  ): Promise<{
+    features: {
+      id: string;
+      name: string;
+      how: string;
+      pages: { id: string; title: string; link: string }[];
+    }[];
+  }> {
+    this.need(userId);
+    const base = this.linkBase(groupKey);
+    return {
+      features: this.featuresNow().map((f) => ({
+        id: f.id,
+        name: f.name,
+        how: f.how,
+        pages: f.pages
+          .slice(0, 5)
+          .map((p) => ({ id: p.id, title: p.title, link: `${base}${p.id}${p.tab ? `_t${p.tab}` : ""}` })),
+      })),
+    };
   }
 
   /** What the bot says once a group was set up from another: that it is ready, and what can be sent. */
