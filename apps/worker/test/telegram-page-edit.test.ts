@@ -63,8 +63,9 @@ describe("Telegram groups: a page's words changed from the page", () => {
       { type: "lines", heading: "Twice", items: ["One"] },
       { type: "lines", heading: "Twice", items: ["Two"] },
     ]);
-    const line = (who: Who, block: string, was?: string, now?: string) =>
+    const line = (who: Who, block: string, was?: string, now?: string, more: Record<string, unknown> = {}) =>
       post("/line", who, {
+        ...more,
         block,
         ...(was !== undefined ? { was } : {}),
         ...(now !== undefined ? { now } : {}),
@@ -110,14 +111,32 @@ describe("Telegram groups: a page's words changed from the page", () => {
     expect(await items(1)).toEqual([]);
     expect((await line(ANU, "", undefined, "Back again")).status).toBe(200);
     expect(await items(1)).toEqual(["Back again"]);
-    // Two parts of one name: the one that holds the line.
+    // Two parts of one name: the one that holds the line; a new line goes to the one the page
+    // names by its place, and with none named it is not guessed.
     expect((await line(ANU, "Twice", "Two", "Second")).status).toBe(200);
     expect([await items(2), await items(3)]).toEqual([["One"], ["Second"]]);
+    expect((await seen(ANU)).map((b) => (b as { n?: number }).n)).toEqual([0, 1, 2, 3]);
+    expect((await line(ANU, "Twice", undefined, "Third")).status).toBe(404);
+    expect((await line(ANU, "Twice", undefined, "Third", { n: 3 })).status).toBe(200);
+    expect((await line(ANU, "Twice", "Second", undefined, { n: 2 })).status).toBe(200);
+    expect([await items(2), await items(3)]).toEqual([["One"], ["Second", "Third"]]);
+    // The place it names is another part now: by the heading, when only one has it.
+    expect((await line(ANU, "Plan", undefined, "By heading", { n: 3 })).status).toBe(200);
+    expect((await items()).at(-1)).toBe("By heading");
+    expect((await line(ANU, "Plan", "By heading", undefined, { n: 0 })).status).toBe(200);
+    // A change whose answer was lost is sent again after someone else changed the line back:
+    // it is the same change (its key), and is not made twice.
+    const KEY = "TESTLINEKEY0001";
+    expect((await line(ANU, "Twice", "One", "First", { key: KEY })).status).toBe(200);
+    expect((await line(CARA, "Twice", "First", "One")).status).toBe(200);
+    expect((await line(ANU, "Twice", "One", "First", { key: KEY })).status).toBe(200);
+    expect(await items(2)).toEqual(["One"]);
+    expect((await line(ANU, "Twice", "One", "First", { key: "bad key" })).status).toBe(404);
     const kept = await activity("line");
     expect(kept.map((a) => [a.by, a.what.block, a.what.in])).toEqual(
-      ["Anu", "Anu", "Anu", "Anu", "Cara", "Anu"].map((n, k) => [
+      ["Cara", "Anu", "Anu", "Anu", "Anu", "Anu", "Anu", "Anu", "Anu", "Cara", "Anu"].map((n, k) => [
         `Test ${n}`,
-        k === 0 ? "Twice" : k < 3 ? "Street party" : "Plan",
+        k < 2 ? "Twice" : k < 4 ? "Plan" : k < 6 ? "Twice" : k < 8 ? "Street party" : "Plan",
         "page",
       ]),
     );
@@ -176,6 +195,15 @@ describe("Telegram groups: a page's words changed from the page", () => {
     // Onto another thing's name and moment: nothing.
     expect((await event(ANU, ID(1), { set: { title: second.title, at: second.at } })).status).toBe(200);
     expect((await items()).map((i) => i.title)).toEqual(["Big tidy-up", "Street party"]);
+    // A change whose answer was lost, sent again after someone else's newer change: the same
+    // change (its key), not made twice over theirs.
+    const KEY = "TESTEVENTKEY001";
+    const mine = { title: "Big tidy-up", at: later.at, minutes: 60, place: "Test Yard" };
+    expect((await event(ANU, ID(1), { key: KEY, set: mine })).status).toBe(200);
+    expect((await event(CARA, ID(1), { set: later })).status).toBe(200);
+    expect((await event(ANU, ID(1), { key: KEY, set: mine })).status).toBe(200);
+    expect((await items())[0]!.minutes).toBe(180);
+    expect((await event(ANU, ID(1), { key: "bad key", set: mine })).status).toBe(404);
     // No end and another place: the length goes, and so does the link to the old place.
     expect(
       (await event(CARA, ID(1), { set: { title: "Big tidy-up", at: later.at, place: "Test Hall" } })).status,
@@ -203,6 +231,8 @@ describe("Telegram groups: a page's words changed from the page", () => {
     expect((await activity("event")).map((a) => [a.by, a.what.change])).toEqual([
       ["Test Cara", "remove"],
       ["Test Cara", "set"],
+      ["Test Cara", "set"],
+      ["Test Anu", "set"],
       ["Test Anu", "set"],
     ]);
   });

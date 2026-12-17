@@ -646,7 +646,8 @@ const SCRIPT = String.raw`
     words.setAttribute("aria-label", "The line");
     box.appendChild(words);
     function send(was, now) {
-      var body = { block: s.heading || "" };
+      var body = { block: s.heading || "", key: newId() };
+      if (typeof s.n === "number") body.n = s.n;
       if (was !== null) body.was = was;
       if (now !== null) { body.now = now; pend["#line\n" + now] = "saving"; }
       pages(false);
@@ -1284,6 +1285,7 @@ const SCRIPT = String.raw`
     function named(body) {
       if (it.id) body.id = it.id;
       else { body.id = newId(); body.was = { title: it.title, at: it.at }; }
+      body.key = newId();
       return body;
     }
     function go() {
@@ -1329,7 +1331,7 @@ const SCRIPT = String.raw`
       pages(false);
       haptic("tap");
       pend["#event\n" + id] = "saving";
-      change("/event", { block: b.key, id: id, add: sent });
+      change("/event", { block: b.key, id: id, key: newId(), add: sent });
     }
     what.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
     box.appendChild(btn(it ? "Save" : "Add", "go", go));

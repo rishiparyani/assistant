@@ -2107,6 +2107,8 @@ test("plain lines: changed, added and taken off from the page, not twice, kept t
   let can = true;
   let fail = false;
   const sent: { block: string; was?: string; now?: string }[] = [];
+  // Each change names its part by its place too, and carries a key of its own.
+  const named: { n?: number; key?: string }[] = [];
   const body = () => ({
     page: {
       id: "p1",
@@ -2114,15 +2116,28 @@ test("plain lines: changed, added and taken off from the page, not twice, kept t
       group: "Test group",
       updated_at: new Date(Date.UTC(2030, 0, 1) + sent.length * 1000).toISOString(),
       blocks: [
-        { type: "lines", heading: "Notes", items: [...lines], pdf: true, ...(can ? { can_edit: true } : {}) },
-        { type: "lines", items: ["Test a line with no heading"], ...(can ? { can_edit: true } : {}) },
+        {
+          type: "lines",
+          heading: "Notes",
+          items: [...lines],
+          pdf: true,
+          ...(can ? { can_edit: true, n: 0 } : {}),
+        },
+        { type: "lines", items: ["Test a line with no heading"], ...(can ? { can_edit: true, n: 1 } : {}) },
       ],
     },
   });
   await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
   await page.route("**/api/telegram/app/line", (route) => {
-    const b = route.request().postDataJSON() as { block: string; was?: string; now?: string };
+    const b = route.request().postDataJSON() as {
+      block: string;
+      was?: string;
+      now?: string;
+      n?: number;
+      key?: string;
+    };
     if (fail) return route.abort();
+    named.push({ n: b.n, key: b.key });
     sent.push({
       block: b.block,
       ...(b.was !== undefined ? { was: b.was } : {}),
@@ -2201,6 +2216,9 @@ test("plain lines: changed, added and taken off from the page, not twice, kept t
   await sheet.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => sent.length).toBe(4);
   expect(sent[3]).toEqual({ block: "", was: "Test a line with no heading", now: "Test another line" });
+  expect(named.map((x) => x.n)).toEqual([0, 0, 0, 1]);
+  expect(new Set(named.map((x) => x.key)).size).toBe(4);
+  expect(named.every((x) => /^[0-9A-Z]{20}$/.test(x.key ?? ""))).toBe(true);
 
   // Someone who only reads: the lines, and no way to change them.
   can = false;

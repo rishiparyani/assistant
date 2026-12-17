@@ -716,11 +716,13 @@ export const telegramRoutes = new Hono<AppEnv>()
     const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
     const where = pageAsked(who?.startParam ?? null, body?.page);
     const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
-    const { block, was, now } = body ?? {};
+    const { block, was, now, n, key } = body ?? {};
     if (
       !who ||
       !where ||
       !short(block, 200) ||
+      (n !== undefined && !(typeof n === "number" && Number.isInteger(n) && n >= 0 && n < 100)) ||
+      (key !== undefined && !short(key, 40)) ||
       (was !== undefined && !short(was, 2000)) ||
       (now !== undefined && !short(now, 2000)) ||
       (was === undefined && now === undefined)
@@ -731,7 +733,13 @@ export const telegramRoutes = new Hono<AppEnv>()
       page = await telegramGroupOf(c.env, where.key).linePage(
         where.pageId,
         { tgId: who.userId, name: who.name },
-        { block, ...(was !== undefined ? { was } : {}), ...(now !== undefined ? { now } : {}) },
+        {
+          block,
+          ...(n !== undefined ? { n: n as number } : {}),
+          ...(key !== undefined ? { key } : {}),
+          ...(was !== undefined ? { was } : {}),
+          ...(now !== undefined ? { now } : {}),
+        },
       );
     } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
@@ -752,7 +760,7 @@ export const telegramRoutes = new Hono<AppEnv>()
     const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
     const where = pageAsked(who?.startParam ?? null, body?.page);
     const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
-    const { block, id } = body ?? {};
+    const { block, id, key } = body ?? {};
     // A thing added (`add`) or changed (`set`), in the same shape; `was`: how one the page was written with stood.
     const a = (body?.add ?? body?.set) as Record<string, unknown> | null | undefined;
     const w = body?.was as Record<string, unknown> | null | undefined;
@@ -761,6 +769,7 @@ export const telegramRoutes = new Hono<AppEnv>()
       !where ||
       !short(block, 200) ||
       !short(id, 40) ||
+      (key !== undefined && !short(key, 40)) ||
       (a != null &&
         (typeof a !== "object" ||
           !short(a.title, 300) ||
@@ -785,6 +794,7 @@ export const telegramRoutes = new Hono<AppEnv>()
         {
           block,
           id,
+          ...(key !== undefined ? { key } : {}),
           ...(w != null ? { was: { title: w.title as string, at: w.at as string } } : {}),
           ...(a == null
             ? {}

@@ -617,8 +617,8 @@ export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 export type BlockView =
   /** `can_set`: the person looking may change the label to another of its `labels`; `can_time`: its time of day. */
   | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean; place_find?: string })
-  /** `can_edit`: the person looking may change, add and take off its lines from the page. */
-  | (Extract<PageBlock, { type: "lines" }> & { can_edit?: true })
+  /** `can_edit`: the person looking may change, add and take off its lines from the page; `n`: its place among the parts of plain lines, to name it by. */
+  | (Extract<PageBlock, { type: "lines" }> & { can_edit?: true; n?: number })
   | Exclude<
       PageBlock,
       | { type: "lines" }
@@ -923,7 +923,12 @@ export function blocksView(
       };
     }
     if (b.type === "lines")
-      return { ...b, ...(viewer !== null && rights.canEdit ? { can_edit: true as const } : {}) };
+      return {
+        ...b,
+        ...(viewer !== null && rights.canEdit
+          ? { can_edit: true as const, n: blocks.filter((o) => o.type === "lines").indexOf(b) }
+          : {}),
+      };
     return b;
   });
 }

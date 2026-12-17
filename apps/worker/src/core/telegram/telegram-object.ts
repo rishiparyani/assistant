@@ -4939,6 +4939,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ask: {
       block: string;
       id: string;
+      key?: string;
       was?: { title: string; at: string };
       add?: { title: string; at: string; minutes?: number; place?: string; ask?: boolean };
       set?: { title: string; at: string; minutes?: number; place?: string };
@@ -4948,6 +4949,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.eventPage(pageId, viewer, ask);
     if (!(await this.pageFor(pageId, viewer.tgId))) return null;
     if (!this.mayEdit(viewer.tgId) || !/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    if (ask.key !== undefined && !/^[0-9A-Za-z]{10,40}$/.test(ask.key)) return null;
     const add = ask.add;
     const set = add ? undefined : ask.set;
     const sent = add ?? set;
@@ -4968,6 +4970,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "events" && eventsKey(b) === ask.block);
       if (!block || block.type !== "events") return "closed";
+      if (this.keyed(pageId, ask.key)) return "same";
       // By the id its phone gave it; a thing the page was written with, by how it stood.
       const was = ask.was;
       const had =
@@ -5093,6 +5096,23 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * Whether a change a phone named with a key of its own was already dealt with on this page;
+   * if not, it is from now on (for a day). A change sent again long after others changed the
+   * same thing must not be made twice (rule 8).
+   */
+  private keyed(pageId: string, key: string | undefined): boolean {
+    if (!key) return false;
+    if (
+      this.sql.exec(`select 1 from page_edit_keys where page_id = ? and key = ?`, pageId, key).toArray()
+        .length
+    )
+      return true;
+    this.sql.exec(`delete from page_edit_keys where at < ?`, new Date(Date.now() - 86_400_000).toISOString());
+    this.sql.exec(`insert into page_edit_keys (page_id, key, at) values (?, ?, ?)`, pageId, key, nowIso());
+    return false;
+  }
+
+  /**
    * Someone in the group changes a plain line of a page from the page itself: another put in
    * its place (`was` and `now`), a new one added (`now`), or one taken off (`was`) (decision
    * "A page's words, changed on the page"). Never a guest; the same check as reading the page.
@@ -5103,7 +5123,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   async linePage(
     pageId: string,
     viewer: { tgId: string; name: string },
-    ask: { block: string; was?: string; now?: string },
+    ask: { block: string; n?: number; key?: string; was?: string; now?: string },
   ): Promise<PageSeen | null> {
     const home = this.home();
     if (home) return home.stub.linePage(pageId, viewer, ask);
@@ -5112,14 +5132,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const now = ask.now?.trim().replace(/\s+/g, " ") ?? "";
     const was = ask.was ?? "";
     if ((!now && !was) || now.length > LINE_MAX || (ask.now !== undefined && !now)) return null;
+    if (ask.key !== undefined && !/^[0-9A-Za-z]{10,40}$/.test(ask.key)) return null;
     const went = this.ctx.storage.transactionSync(() => {
       const page = this.pageRow(pageId)!;
       const body = JSON.parse(page.body) as PageBody;
-      const all = (body.blocks ?? []).flatMap((b) =>
-        b.type === "lines" && (b.heading ?? "") === ask.block ? [b] : [],
-      );
-      const block = (was ? all.find((b) => b.items.includes(was)) : undefined) ?? all[0];
+      // The part the page named by its place among the parts of plain lines, when it is still
+      // of that heading; else the only one of that heading, or the only one that holds the
+      // line. Never the first of several.
+      const every = (body.blocks ?? []).flatMap((b) => (b.type === "lines" ? [b] : []));
+      const all = every.filter((b) => (b.heading ?? "") === ask.block);
+      const placed = ask.n === undefined ? undefined : every[ask.n];
+      const holding = was ? all.filter((b) => b.items.includes(was)) : [];
+      const block =
+        placed && all.includes(placed)
+          ? placed
+          : all.length === 1
+            ? all[0]
+            : holding.length === 1
+              ? holding[0]
+              : undefined;
       if (!block) return "closed";
+      if (this.keyed(pageId, ask.key)) return "same";
       const heading = block.heading ?? page.title;
       const by = { id: viewer.tgId, name: viewer.name };
       const at = was ? block.items.indexOf(was) : -1;
