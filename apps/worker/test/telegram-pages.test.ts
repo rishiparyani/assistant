@@ -1312,6 +1312,52 @@ describe("Telegram groups: pages", () => {
     ).toEqual(["Test street", "Test later", "Test picnic"]);
   });
 
+  it("lists every other page however many there are, and offers each part of the chat its own page of that kind", async () => {
+    const me = await signUp("Test Tele Page Lists Many");
+    const { chat, group } = await link(me, newChat("Test Lists Many"));
+    await hook(topicNotice(chat, 60, 60, { forum_topic_created: { name: "Street" } }));
+    await hook(topicNotice(chat, 61, 61, { forum_topic_created: { name: "Garden" } }));
+    const topics = await topicsOf(me.cookie, group.id);
+    const street = topics.find((t) => t.name === "Street")!;
+    const garden = topics.find((t) => t.name === "Garden")!;
+    const post = async (n: number, title: string, blocks: Record<string, unknown>[], topic_id?: string) =>
+      (
+        await json<{ page: Page }>(
+          await postPage(me.cookie, group.id, `tele-many-${n}`, {
+            title,
+            sections: undefined,
+            blocks,
+            ...(topic_id ? { topic_id } : {}),
+          }),
+        )
+      ).page;
+    const home = await post(0, "Test street", [{ type: "pages" }], street.id);
+    await post(1, "Test garden", [{ type: "pages" }], garden.id);
+    // The oldest of many is the one that comes soonest: it is still listed.
+    await post(2, "Test first", [{ type: "header", at: "2030-01-05T10:00:00+05:30" }], street.id);
+    for (let n = 3; n < 36; n++) await post(n, `Test day ${n}`, [{ type: "lines", items: ["x"] }], street.id);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const seen = await json<Seen>(
+      await call(`${APP}/page`, {
+        body: { init_data: await initData(ANU.id, paramOf(home.link), { name: "Test Anu" }) },
+      }),
+    );
+    const listed = (
+      seen.page.blocks.find((b) => b.type === "pages") as unknown as { pages: { title: string }[] }
+    ).pages.map((p) => p.title);
+    expect(listed).toHaveLength(35);
+    expect(listed).toContain("Test first");
+    // "/app" in a part of the chat with many newer pages and another part's page of the kind newer still.
+    await hook(said(chat, 700, "/app", { from: ANU, message_thread_id: 60, is_topic_message: true }));
+    const offered = fakeSent
+      .at(-1)!
+      .keyboard?.flat()
+      .map((k) => k.text);
+    expect(offered).toHaveLength(6);
+    expect(offered![0]).toBe("Test street");
+    expect(offered).not.toContain("Test garden");
+  });
+
   it("makes a view's plain lines into a sheet when one of them says so, every word of them", async () => {
     const me = await signUp("Test Tele Page Lines Sheet");
     const { chat, group } = await link(me);

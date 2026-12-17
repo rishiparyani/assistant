@@ -777,6 +777,8 @@ const TYPING_EVERY_MS = 4000;
 /** How many topics can have an answer waiting at once; more are not answered. */
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
+/** How many other pages a page that lists them reads at most. */
+const PAGES_LISTED = 1000;
 const HELP_GAP_MS = 10_000;
 const REPLY_DOWN = "I can't answer just now. Please try again in a while.";
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
@@ -3708,8 +3710,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         title: string;
         body: string;
       }>(
-        `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit 30`,
+        // A page that lists the others lists them all, soonest first on the screen; any other
+        // page only offers the newest to move to.
+        `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit ?`,
         pageId,
+        blocks.some((b) => b.type === "pages") ? PAGES_LISTED : 30,
       )
       .toArray()
       .map((r) => {
@@ -9690,13 +9695,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
         .toArray();
     const here = pages("and topic is ?", m.topic ?? null);
     // The page that lists the others comes first: where it is, and where nothing else is up.
-    const lists = this.sql
-      .exec<{ id: string; title: string; topic: number | null }>(
-        `select id, title, topic from pages where deleted_at is null and body like '%"type":"pages"%' order by id desc limit 1`,
-      )
-      .toArray()
-      .filter((p) => !here.length || p.topic === (m.topic ?? null))
-      .map((p) => ({ id: p.id, title: p.title }));
+    const listing = (where: string, ...args: (number | null)[]) =>
+      this.sql
+        .exec<{ id: string; title: string }>(
+          `select id, title from pages where deleted_at is null and body like '%"type":"pages"%' ${where} order by id desc limit 1`,
+          ...args,
+        )
+        .toArray();
+    const mine = listing("and topic is ?", m.topic ?? null);
+    const lists = mine.length || here.length ? mine : listing("");
     const shown = [...lists, ...(here.length ? here : pages("")).filter((p) => p.id !== lists[0]?.id)].slice(
       0,
       6,
