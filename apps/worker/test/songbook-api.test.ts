@@ -421,3 +421,212 @@ describe("the phone songbook app: reading", () => {
     expect(await (await get("/nothing", token)).json()).toMatchObject({ error: "not_found" });
   });
 });
+
+describe("the phone songbook app: writing", () => {
+  beforeEach(() => forgetTries());
+  const write = (method: string, path: string, token: string, body: unknown, key: string | null) =>
+    call(`${V1}${path}`, {
+      method,
+      bearer: token,
+      ...(body === undefined ? {} : { body: body as Record<string, unknown> }),
+      headers: key ? { "idempotency-key": key } : { "idempotency-key": "" },
+    });
+  type Edited = {
+    setlist: { id: string; rev: number; rows: { id: string; title?: string }[] };
+    applied: boolean[];
+  };
+
+  it("changes a list by row, says which changes did anything, and the page shows the same", async () => {
+    const { me, group, anu, signIn, post, band } = await setUp("Edit");
+    const page = await post("Outing", [list("Running order", ROWS)]);
+    const token = await signIn(anu);
+    const snap = await json<Snapshot>(await get(`/bands/${band}/snapshot`, token));
+    const id = encodeURIComponent(snap.setlists[0]!.id);
+    const edits = [
+      { kind: "add", row: { id: "c", title: "Repairs", song_id: "testbook0100" }, after: "a" },
+      { kind: "move", id: "b", after: null },
+      { kind: "remove", id: "zzz" },
+      { kind: "set", row: { id: "a", title: "Welcome all" } },
+    ];
+    const res = await write(
+      "POST",
+      `/bands/${band}/setlists/${id}/edits`,
+      token,
+      { edits, base_rev: 1 },
+      "book-edit-key-1",
+    );
+    expect(res.status).toBe(200);
+    const done = await json<Edited>(res);
+    expect(done.applied).toEqual([true, true, false, true]);
+    expect(done.setlist.rows.map((r) => r.id).join("")).toBe("bac");
+    expect(done.setlist.rows[1]!.title).toBe("Welcome all");
+    expect(done.setlist.rows[2]).toMatchObject({ song_id: "testbook0100" });
+    expect(done.setlist.rev).toBe(2);
+    // Sent again with the same key: the first answer, nothing done twice.
+    const again = await json<Edited>(
+      await write(
+        "POST",
+        `/bands/${band}/setlists/${id}/edits`,
+        token,
+        { edits, base_rev: 1 },
+        "book-edit-key-1",
+      ),
+    );
+    expect(again.applied).toEqual([true, true, false, true]);
+    expect(again.setlist.rev).toBe(2);
+    // The same key for something else is refused.
+    const other = await write(
+      "POST",
+      `/bands/${band}/setlists/${id}/edits`,
+      token,
+      { edits: [{ kind: "remove", id: "a" }], base_rev: 2 },
+      "book-edit-key-1",
+    );
+    expect(other.status).toBe(422);
+    expect(await other.json()).toMatchObject({ error: "idempotency_mismatch" });
+    // The page's own record has it, under the person's name.
+    const read = await json<{ page: { blocks: { rows?: { id: string }[] }[] } }>(
+      await call(`/api/telegram/groups/${group.id}/pages/${page}`, { cookie: me.cookie }),
+    );
+    expect(JSON.stringify(read)).toContain("Welcome all");
+    const activity = await json<{ activity: { name?: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/activity?page_id=${page}`, { cookie: me.cookie }),
+    );
+    expect(JSON.stringify(activity)).toContain("Test Anu");
+    // And it is what "changed since" tells the other phones.
+    const since = await json<Changes>(await get(`/bands/${band}/changes?since=${snap.cursor}`, token));
+    expect(since.changes.map((c) => c.kind)).toEqual(["setlist"]);
+  });
+
+  it("refuses a guest, a stranger's group, a list that isn't there, and anything malformed", async () => {
+    const { me, group, anu, biju, signIn, post, band, key } = await setUp("EditNo");
+    await post("Outing", [list("Running order", ROWS)]);
+    const token = await signIn(anu);
+    const guest = await signIn(biju);
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: key(),
+    });
+    const snap = await json<Snapshot>(await get(`/bands/${band}/snapshot`, token));
+    const id = encodeURIComponent(snap.setlists[0]!.id);
+    const one = { edits: [{ kind: "remove", id: "a" }], base_rev: 1 };
+    const path = `/bands/${band}/setlists/${id}/edits`;
+    const no = await write("POST", path, guest, one, "book-editno-1");
+    expect(no.status).toBe(403);
+    expect(await no.json()).toMatchObject({ error: "read_only" });
+    expect(
+      (
+        await write(
+          "POST",
+          `/bands/${band}/setlists/${encodeURIComponent("nope:Running order")}/edits`,
+          token,
+          one,
+          "book-editno-2",
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await write("POST", `/bands/${band}/setlists/nocolon/edits`, token, one, "book-editno-3")).status,
+    ).toBe(404);
+    expect(
+      (await write("POST", `/bands/-1009999999999/setlists/${id}/edits`, token, one, "book-editno-4")).status,
+    ).toBe(404);
+    expect((await write("POST", path, token, one, null)).status).toBe(400);
+    expect((await write("POST", path, token, { edits: [] }, "book-editno-5")).status).toBe(400);
+    expect((await write("POST", path, token, { edits: [{ kind: "undo" }] }, "book-editno-6")).status).toBe(
+      400,
+    );
+    expect(
+      (await write("POST", path, token, { edits: [{ kind: "set", row: { id: "a" } }] }, "book-editno-7"))
+        .status,
+    ).toBe(400);
+    expect(
+      (await call(`${V1}${path}`, { body: one, headers: { "idempotency-key": "book-editno-8" } })).status,
+    ).toBe(401);
+    // Nothing of all that changed the list.
+    const after = await json<Snapshot>(await get(`/bands/${band}/snapshot`, token));
+    expect(after.setlists[0]!.rev).toBe(1);
+    expect(after.setlists[0]!.rows.map((r) => r.id).join("")).toBe("ab");
+  });
+
+  it("saves, changes and removes a song, safely when sent twice", async () => {
+    const { me, group, anu, biju, signIn, band, key } = await setUp("Song");
+    const token = await signIn(anu);
+    const guest = await signIn(biju);
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: key(),
+    });
+    const path = `/bands/${band}/songs/testbook0201`;
+    const made = await write(
+      "PUT",
+      path,
+      token,
+      { fields: { title: "Test Tune", key: "G", chart: "[G]la la" } },
+      "book-song-key-1",
+    );
+    expect(made.status).toBe(200);
+    expect(await made.json()).toMatchObject({
+      song: { id: "testbook0201", version: 1, updated_by: "Test Anu" },
+      overwrote: [],
+    });
+    // The same again: the same answer, still version 1.
+    const again = await write(
+      "PUT",
+      path,
+      token,
+      { fields: { title: "Test Tune", key: "G", chart: "[G]la la" } },
+      "book-song-key-1",
+    );
+    expect(await again.json()).toMatchObject({ song: { version: 1 } });
+    // The key for something else: refused.
+    const clash = await write("PUT", path, token, { fields: { title: "Other" } }, "book-song-key-1");
+    expect(clash.status).toBe(422);
+    const next = await write(
+      "PUT",
+      path,
+      token,
+      { fields: { key: "A", chart: null }, base_version: 1 },
+      "book-song-key-2",
+    );
+    const changed = await json<{ song: Record<string, unknown> }>(next);
+    expect(changed.song).toMatchObject({ key: "A", version: 2, title: "Test Tune" });
+    expect("chart" in changed.song).toBe(false);
+    // A guest reads and can't write; malformed things are refused as such.
+    const no = await write("PUT", path, guest, { fields: { key: "C" } }, "book-song-key-3");
+    expect(no.status).toBe(403);
+    expect(await no.json()).toMatchObject({ error: "read_only" });
+    expect((await write("PUT", path, token, { fields: { tempo_bpm: 5 } }, "book-song-key-4")).status).toBe(
+      400,
+    );
+    expect((await write("PUT", path, token, { fields: { nope: 1 } }, "book-song-key-5")).status).toBe(400);
+    expect(
+      (await write("PUT", `/bands/${band}/songs/x`, token, { fields: { title: "T" } }, "book-song-key-6"))
+        .status,
+    ).toBe(400);
+    expect((await write("PUT", path, token, { fields: { key: "D" } }, null)).status).toBe(400);
+    expect(
+      (
+        await write(
+          "PUT",
+          `/bands/-1009999999999/songs/testbook0201`,
+          token,
+          { fields: { title: "T" } },
+          "book-song-key-7",
+        )
+      ).status,
+    ).toBe(404);
+    expect((await write("DELETE", path, guest, undefined, "book-song-key-8")).status).toBe(403);
+    // Removed; again is the same; the id stays taken.
+    expect((await write("DELETE", path, token, undefined, "book-song-key-9")).status).toBe(204);
+    expect((await write("DELETE", path, token, undefined, "book-song-key-9")).status).toBe(204);
+    const back = await write("PUT", path, token, { fields: { title: "Back" } }, "book-song-key-10");
+    expect(back.status).toBe(409);
+    expect(await back.json()).toMatchObject({ error: "id_taken" });
+    expect((await json<Snapshot>(await get(`/bands/${band}/snapshot`, token))).songs).toEqual([]);
+  });
+});

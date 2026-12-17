@@ -16,6 +16,8 @@ import {
   type Member,
 } from "../../core/telegram/member-keys.ts";
 import { telegramGroupOf, type ListSeen } from "../../core/telegram/telegram-object.ts";
+import { ListEditSchema, type ListEdit } from "../../core/telegram/pages.ts";
+import { GroupSongId, GroupSongPatchSchema } from "./group-songs.ts";
 import { groupLibraryName } from "./objects/names.ts";
 import { songbookLinkHtml } from "./songbook-link-html.ts";
 
@@ -37,6 +39,20 @@ const LinkRequest = z.object({
   code: z.string().min(6).max(64),
   device_name: z.string().trim().min(1).max(60),
 });
+
+const EditsRequest = z.object({
+  edits: z
+    .array(ListEditSchema)
+    .min(1)
+    .max(50)
+    .refine((all) => all.every((e) => e.kind !== "undo"), "undo is the page's own"),
+  base_rev: z.number().int().nonnegative().optional(),
+});
+/** The device's own name for a write, so sending it again is safe. */
+const keyOf = (c: C) => {
+  const key = c.req.header("idempotency-key")?.trim() ?? "";
+  return /^[\x21-\x7e]{8,100}$/.test(key) ? key : null;
+};
 
 async function who(c: C): Promise<{ member: Member; token: string } | null> {
   const token = bearerOf(c.req.header("authorization"));
@@ -169,11 +185,83 @@ export const songbookRoutes = new Hono<AppEnv>()
       changes.push({ kind: "band", band: { id: band, title: seen.title || "Group", role: seen.role } });
     return ok(c, { cursor: cursorOf(songs.cursor, seen.cursor, seen.role), changes, more: false });
   })
+  // Changes to a list on one of the group's pages: the page's own kinds of change, by row id,
+  // applied one after another to the list as it is now, the way a change on the page goes.
+  .post("/v1/bands/:band/setlists/:setlist/edits", async (c) => {
+    const me = await who(c);
+    if (!me) return fail(c, 401, "unauthorized", "Sign in again.");
+    const band = c.req.param("band");
+    const key = keyOf(c);
+    if (!BandId.test(band)) return none(c);
+    const body = EditsRequest.safeParse(await c.req.json().catch(() => null));
+    if (!key || !body.success)
+      return fail(
+        c,
+        400,
+        "validation_failed",
+        key ? "Those changes can't be read." : "Send an Idempotency-Key.",
+      );
+    const done = await telegramGroupOf(c.env, band).editListSeen(
+      { tgId: me.member.id, name: me.member.name },
+      c.req.param("setlist"),
+      key,
+      body.data.edits as Exclude<ListEdit, { kind: "undo" }>[],
+    );
+    if (done === null) return none(c);
+    if (done === "read_only") return fail(c, 403, "read_only", "You can read this, not change it.");
+    if (done === "full") return fail(c, 429, "rate_limited", "That's enough changes for one day.");
+    return ok(c, { setlist: setlist(done.list), applied: done.applied });
+  })
+  .put("/v1/bands/:band/songs/:song", async (c) => {
+    const me = await who(c);
+    if (!me) return fail(c, 401, "unauthorized", "Sign in again.");
+    const band = c.req.param("band");
+    const key = keyOf(c);
+    if (!BandId.test(band)) return none(c);
+    const song = GroupSongId.safeParse(c.req.param("song"));
+    const body = GroupSongPatchSchema.safeParse(await c.req.json().catch(() => null));
+    if (!key || !song.success || !body.success)
+      return fail(c, 400, "validation_failed", key ? "That song can't be read." : "Send an Idempotency-Key.");
+    const group = `tg:${band}`;
+    return ok(
+      c,
+      await c.env.LIBRARIES.getByName(groupLibraryName(group)).putGroupSong(
+        { group, id: me.member.id, name: me.member.name },
+        key,
+        song.data,
+        body.data,
+      ),
+    );
+  })
+  .delete("/v1/bands/:band/songs/:song", async (c) => {
+    const me = await who(c);
+    if (!me) return fail(c, 401, "unauthorized", "Sign in again.");
+    const band = c.req.param("band");
+    const key = keyOf(c);
+    if (!BandId.test(band)) return none(c);
+    const song = GroupSongId.safeParse(c.req.param("song"));
+    if (!key || !song.success)
+      return fail(c, 400, "validation_failed", key ? "No such song." : "Send an Idempotency-Key.");
+    const group = `tg:${band}`;
+    await c.env.LIBRARIES.getByName(groupLibraryName(group)).removeGroupSong(
+      { group, id: me.member.id, name: me.member.name },
+      key,
+      song.data,
+    );
+    return c.body(null, 204);
+  })
   .all("/*", (c) => none(c));
 
 // This app's own shape for an error (`{error, message}`), whatever went wrong.
 songbookRoutes.onError((err, c) => {
   const known = toAppError(err);
+  const reason = (known?.details as { reason?: string } | undefined)?.reason;
+  if (reason === "idempotency_key_reused")
+    return fail(c, 422, "idempotency_mismatch", "That key was used for a different change.");
+  if (reason === "id_taken") return fail(c, 409, "id_taken", "That id was a song that has been removed.");
+  if (reason === "limit_reached") return fail(c, 400, "limit_reached", known!.message);
+  // A write made for a list that has since been let go: there is nothing to apply it to.
+  if (reason === "list_restarted") return none(c);
   if (known?.code === "not_found") return none(c);
   if (known?.code === "forbidden") return fail(c, 403, "read_only", "You can read this, not change it.");
   if (known?.code === "validation_failed") return fail(c, 400, "validation_failed", known.message);

@@ -8568,6 +8568,76 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return { role, title: getMeta(this.sql, "title") ?? "", cursor, lists, removed };
   }
 
+  /**
+   * Changes to one list from another app, by someone in the group (decision "A member's own
+   * key"): each goes the way a change made on the page goes (`editPage`: the same check, the
+   * record of changes, the group told, the log), one after another on the list as it is.
+   * Says which of them changed anything, and gives the list as it now stands. The same key
+   * again gives the first answer; the same key for other changes is refused. Null: nothing
+   * to this person; `read_only`: a guest; `full`: enough changes for one day.
+   */
+  async editListSeen(
+    viewer: { tgId: string; name: string },
+    listId: string,
+    key: string,
+    edits: Exclude<ListEdit, { kind: "undo" }>[],
+  ): Promise<{ list: ListSeen; applied: boolean[] } | "read_only" | "full" | null> {
+    const role = await this.roleOf(viewer.tgId);
+    if (role === null) return null;
+    const cut = listId.indexOf(":");
+    const pageId = cut === -1 ? "" : listId.slice(0, cut);
+    const block = cut === -1 ? "" : listId.slice(cut + 1);
+    const rowsNow = () => {
+      const row = this.pageRow(pageId);
+      const b = row
+        ? ((JSON.parse(row.body) as PageBody).blocks ?? []).find(
+            (x) => x.type === "list" && blockKey(x) === block,
+          )
+        : undefined;
+      return b && b.type === "list" ? digestOf(JSON.stringify(b.rows)) : null;
+    };
+    if (rowsNow() === null) return null;
+    if (role !== "member") return "read_only";
+    const hash = await hashOf(["list_edits", viewer.tgId, listId, edits]);
+    const slot = `list-edits:${key}`;
+    const before = this.sql
+      .exec<{
+        request_hash: string;
+        response_json: string;
+      }>(`select request_hash, response_json from _idempotency where key = ?`, slot)
+      .toArray()[0];
+    if (before && before.request_hash !== hash)
+      throw new ObjectError("conflict", "This Idempotency-Key was already used for a different request", {
+        reason: "idempotency_key_reused",
+      });
+    let applied: boolean[] = [];
+    if (before) applied = JSON.parse(before.response_json) as boolean[];
+    else {
+      for (const [i, edit] of edits.entries()) {
+        const was = rowsNow();
+        const done = await this.editPage(pageId, viewer, { block, key: `${key}:${i}`.slice(0, 200), edit });
+        if (done === null) return null;
+        if (done === "full") {
+          // Nothing of this request is remembered as done: what did land stays (each change
+          // has its own key, so sending it again repeats none of them).
+          return "full";
+        }
+        applied.push(rowsNow() !== was);
+      }
+      this.sql.exec(
+        `insert into _idempotency (key, request_hash, response_json, created_at) values (?, ?, ?, ?)
+         on conflict (key) do nothing`,
+        slot,
+        hash,
+        JSON.stringify(applied),
+        nowIso(),
+      );
+    }
+    const seen = await this.listsSeen(viewer.tgId, null);
+    const list = seen && seen !== "expired" ? seen.lists.find((l) => l.id === listId) : undefined;
+    return list ? { list, applied } : null;
+  }
+
   private mayEdit(tgId: string): boolean {
     return this.sql.exec(`select 1 from guests where who = ?`, tgId).toArray().length === 0;
   }

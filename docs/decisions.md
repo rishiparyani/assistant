@@ -2188,7 +2188,8 @@ Step 3b of "A row knows its entry": the phone songbook app signs in and reads. *
 - Core stays general (rule 15): a module names its phone app (`memberApp`: the command, the name, the page) and its own addresses (`routes`); the bot's part and the keys are core's (`member-keys.ts`), the songbook's addresses are the music module's.
 - The page the button opens is served at `/api/songbook/link` (not `/songbook/link` as the phone app's contract first said: that would need the site's config changed; the bot makes the link, so nothing depends on the address). It has no script, is never stored, and shows nothing but a well-formed code.
 - Not in the nightly backup: codes, keys, and who asked from where. After a restore people sign in again.
-- Not yet: writing from the phone (step 4); the bot's command in Telegram's menu; a group's admin taking back someone else's keys (removing them from the group does it within a minute).
+- Writing (step 4, in the same change): `POST …/setlists/:setlist/edits` takes the page's own kinds of change (not undo), by row id, each applied through the page's own path (`editPage`: the record of changes, the group told, the log, the day's cap), and answers the list as it stands and which changes did anything; `PUT` and `DELETE …/songs/:song` go to the group's song list. Every write needs an `Idempotency-Key`: the same key again gives the first answer, the same key for something else is 422. A guest gets 403 `read_only`. Known gap: if a batch of list changes is cut short (the day's cap, or the request dying midway), sending it again repeats nothing but reports the ones already made as "did nothing".
+- Not yet: the bot's command in Telegram's menu; a group's admin taking back someone else's keys (removing them from the group does it within a minute).
 
 ## 2026-12-17: Quicker checks
 
