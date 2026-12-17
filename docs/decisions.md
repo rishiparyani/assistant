@@ -2076,3 +2076,11 @@ The owner, through another session: "The home app in general should have gig sta
 - **Worked out from the pages as they stand**, on the phone, by its own clock and calendar: the group's object only hands each other page's dated things and what its `money` parts add up to (`OtherPage.events`, `.money`), and only to the page that asks. Nothing is kept. Twelve months back, not the calendar year: a year's cut would empty the numbers each January.
 - **The sums are never handed to a guest** (the same rule as the money itself): a guest sees the counts only.
 - Nothing here knows what the pages are for: the dated things and the money parts are the pages' own.
+
+## 2026-12-17: A form's page from a pattern
+
+The owner, through another session (2026-12-16), to a page being posted from a pattern when a form's entry comes in: "Yes".
+
+- **`page: {title, template, place, facts}` on a form**, instead of `blocks` (never both): the page is made from the group's pattern of that name **as it stands when the form is finished**, so a pattern saved again changes every page made after, and the form only holds a name. The moment is the form's ({when}, a guess where only a choice gave the time), `place` and each of `facts` may hold {Label}; a fact that comes to nothing reads as the pattern has it.
+- **No pattern of that name then: no page**, and what the form makes stands without it (the same as a page that can't be posted).
+- The page the form writes ahead in `blocks` stays as it was.

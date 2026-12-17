@@ -66,7 +66,16 @@ export interface FormSpec {
      */
     page?: {
       title: string | null;
+      /** The page written ahead; empty where it is made from a pattern instead. */
       blocks: PageBlock[];
+      /**
+       * A pattern of the group, by name: the page is made from it as it stands when the form is
+       * finished, at the form's moment, at `place`, with the `facts` named here reading what
+       * they are given (each may hold {Label}; one that comes to nothing reads as the pattern has it).
+       */
+      template?: string;
+      place?: string;
+      facts?: { label: string; text: string }[];
       pin: boolean;
       notify?: boolean;
       remind?: boolean;
