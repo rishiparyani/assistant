@@ -99,7 +99,7 @@ async function setUp(name: string, more: Record<string, unknown>[] = []) {
     due?: string;
   };
   type Row = { id: string; title?: string; divider?: string; tag?: string; sub?: string };
-  type Block = { type: string; place?: string; items?: (Item | string)[]; rows?: Row[] };
+  type Block = { type: string; heading?: string; place?: string; items?: (Item | string)[]; rows?: Row[] };
   const blocks = async () =>
     (
       await json<{ page: { blocks: Block[] } }>(
