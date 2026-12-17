@@ -7,7 +7,15 @@
 
 import { z } from "zod";
 import { formatINR } from "@assistant/shared";
-import { type MoneyPerson, type MoneyRow, moneyKey, moneySum, moneyWords, standing } from "./money.ts";
+import {
+  type MoneyPerson,
+  type MoneyRow,
+  type PayDetails,
+  moneyKey,
+  moneySum,
+  moneyWords,
+  standing,
+} from "./money.ts";
 
 /**
  * Every block may name a `tab`: blocks with the same name are shown together under it, and a
@@ -743,7 +751,16 @@ export interface PageLive {
   /** The group's other pages that are up. */
   pages?: () => OtherPage[];
   /** The money entries of the block kept under that name, oldest first, and who shares it now. */
-  money?: (block: string, seeds: MoneyPerson[]) => { rows: MoneyRow[]; people: MoneyPerson[] };
+  money?: (
+    block: string,
+    seeds: MoneyPerson[],
+  ) => {
+    rows: MoneyRow[];
+    people: MoneyPerson[];
+    /** How the person looking likes to be paid, and whether one person of that name said how they do. */
+    mine?: PayDetails | null;
+    payable?: (name: string) => boolean;
+  };
   /** The money is shown though nobody of the group is looking: to someone who has the group linked. */
   moneyOpen?: boolean;
 }
@@ -913,8 +930,11 @@ export type MoneyView = {
           share: Amount;
           owes: Amount;
         }[];
-        pay: { from: string; to: string; amount: Amount }[];
+        /** `payable`: the one to be paid has said how; the details are handed only to the one who owes (`payTo`). */
+        pay: { from: string; to: string; amount: Amount; payable?: boolean }[];
         why: "" | "nobody" | "waiting" | "even";
+        /** How the person looking likes to be paid, as they wrote it; null when they wrote nothing. */
+        mine?: PayDetails | null;
       }
   );
 
@@ -1065,8 +1085,14 @@ export function blocksView(
           share: amount(p.share_paise),
           owes: amount(p.owes_paise),
         })),
-        pay: s.pay.map((x) => ({ from: x.from, to: x.to, amount: amount(x.paise) })),
+        pay: s.pay.map((x) => ({
+          from: x.from,
+          to: x.to,
+          amount: amount(x.paise),
+          ...(kept.payable?.(x.to) ? { payable: true } : {}),
+        })),
         why: s.why,
+        ...(kept.mine !== undefined ? { mine: kept.mine } : {}),
       };
     }
     if (b.type === "own") {

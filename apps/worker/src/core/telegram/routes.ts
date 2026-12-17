@@ -22,6 +22,7 @@ import {
 import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "./service.ts";
 import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
+import { payHtml } from "./pay-html.ts";
 import { linesPdf, listPdf } from "./page-pdf.ts";
 import { LINES_SHEET, ListEditSchema, type BlockView, type OwnTo } from "./pages.ts";
 import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
@@ -527,6 +528,24 @@ export const telegramRoutes = new Hono<AppEnv>()
   // What a page says, for the person who opened it inside Telegram. No session: Telegram's
   // signature over the init data says who they are and which link they opened; the group's
   // object decides whether they may read it. Every "no" is the same 404.
+  // The page a "Pay" button opens in the phone's browser (pay-html.ts): the same for everyone,
+  // it reads who and how much from its own address and asks nothing of the app.
+  .get(`${TELEGRAM_APP_PATH}/pay`, (c) => {
+    const nonce = crypto.randomUUID().replaceAll("-", "");
+    return c.html(payHtml(nonce), 200, {
+      "content-security-policy": [
+        "default-src 'none'",
+        `script-src 'nonce-${nonce}'`,
+        `style-src 'nonce-${nonce}'`,
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+      ].join("; "),
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    });
+  })
   // The page's letters, from here and nowhere else. They never change under a name.
   .get(`${TELEGRAM_APP_PATH}/font/:name`, (c) => {
     const font = PAGE_FONTS[c.req.param("name").replace(/\.woff2$/, "")];
@@ -670,6 +689,7 @@ export const telegramRoutes = new Hono<AppEnv>()
     const where = pageAsked(who?.startParam ?? null, body?.page);
     const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
     const { block, id, was, undo, say } = body ?? {};
+    const d = body?.details as Record<string, unknown> | null | undefined;
     const a = body?.add as Record<string, unknown> | null | undefined;
     const people = body?.people as unknown;
     if (
@@ -680,6 +700,7 @@ export const telegramRoutes = new Hono<AppEnv>()
       (was !== undefined && !short(was, 40)) ||
       (undo !== undefined && !short(undo, 40)) ||
       (say !== undefined && say !== true) ||
+      (d != null && (typeof d !== "object" || !short(d.upi, 400) || !short(d.bank, 2000))) ||
       (a != null &&
         (typeof a !== "object" ||
           (a.kind !== "in" && a.kind !== "out" && a.kind !== "pay") ||
@@ -733,12 +754,35 @@ export const telegramRoutes = new Hono<AppEnv>()
               }
             : {}),
           ...(say ? { say: true } : {}),
+          ...(d != null ? { details: { upi: d.upi as string, bank: d.bank as string } } : {}),
         },
       );
     } catch {
       return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // How the person someone owes likes to be paid (`payTo`): only for the one the page tells to
+  // send them something. Every "no" is the same 404.
+  .post(`${TELEGRAM_APP_PATH}/money/pay`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const { block, to } = body ?? {};
+    if (!who || !where || typeof block !== "string" || block.length > 200) return none();
+    if (typeof to !== "string" || to.length > 300) return none();
+    const pay = await telegramGroupOf(c.env, where.key).payTo(
+      where.pageId,
+      { tgId: who.userId, name: who.name },
+      { block, to },
+    );
+    return pay ? c.json({ pay }, 200, { "cache-control": "no-store" }) : none();
   })
   // Someone adds a thing to a list of things to do on the page, or takes off one that was added
   // there. The same proof and check as reading the page; the answer is the page as it now stands.

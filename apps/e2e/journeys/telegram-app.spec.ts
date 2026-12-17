@@ -2954,3 +2954,140 @@ test("money on a page: what was spent and by whom, each one's part, who sends wh
   await expect(card).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("Test trip money");
 });
+
+test("paying from the page: how to pay me, written once; Pay only for the one who owes, with the id and a button", async ({
+  page,
+}) => {
+  await telegram(page);
+  const amt = (paise: number, text: string) => ({ paise, text });
+  const block = (mine: { upi: string; bank: string } | null) => ({
+    type: "money",
+    key: "pot",
+    heading: "Test trip money",
+    can_set: true,
+    names: [],
+    entries: [
+      {
+        id: "E1",
+        kind: "out",
+        what: "Test cab",
+        amount: amt(90000, "₹900"),
+        who: "Test Bela",
+        to: "",
+        by: "Test Bela",
+        at: at(-2),
+      },
+    ],
+    in: amt(0, "₹0"),
+    got: amt(0, "₹0"),
+    out: amt(90000, "₹900"),
+    left: amt(-90000, "-₹900"),
+    people: ["Test Ada", "Test Bela", "Test Chandra"].map((name) => ({
+      name,
+      shares: true,
+      parts: 1,
+      fixed: null,
+      share: amt(-30000, "-₹300"),
+      owes: amt(0, ""),
+    })),
+    pay: [
+      { from: "Test Ada", to: "Test Bela", amount: amt(30000, "₹300"), payable: true },
+      { from: "Test Chandra", to: "Test Bela", amount: amt(30000, "₹300"), payable: true },
+    ],
+    why: "",
+    mine,
+  });
+  let mine: { upi: string; bank: string } | null = null;
+  const whole = () => ({
+    page: {
+      id: "p1",
+      title: "Test hill trip",
+      group: "Test group",
+      updated_at: at(0),
+      blocks: [block(mine)],
+    },
+  });
+  const sent: Record<string, unknown>[] = [];
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: whole() }));
+  await page.route("**/api/telegram/app/money", async (route) => {
+    const body = route.request().postDataJSON() as { details?: { upi: string; bank: string } };
+    sent.push(body);
+    if (body.details) mine = body.details.upi || body.details.bank ? body.details : null;
+    await route.fulfill({ json: whole() });
+  });
+  const long = "test.a-very-long-id-with-no-spaces-at-all-that-must-still-wrap@testbank";
+  let asked = 0;
+  await page.route("**/api/telegram/app/money/pay", async (route) => {
+    asked++;
+    await route.fulfill({
+      json: {
+        pay: {
+          name: "Test Bela",
+          upi: long,
+          bank: "Test Bank\nAcct 000111",
+          paise: 30050,
+          text: "₹300.50",
+          note: "Test hill trip",
+        },
+      },
+    });
+  });
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".money");
+
+  // How to pay me: a UPI id that reads like one, kept; then offered to change.
+  await card.getByRole("button", { name: "Add how to pay me" }).click();
+  const how = page.getByRole("dialog", { name: "How to pay me" });
+  await how.getByLabel("UPI ID").fill("not an id");
+  await how.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("That doesn't look like a UPI ID");
+  await how.getByLabel("UPI ID").fill(" test.ada@testbank ");
+  await how.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ block: "pot", details: { upi: "test.ada@testbank", bank: "" } });
+  await expect(card.getByRole("button", { name: "How to pay me: change" })).toBeVisible();
+
+  // Pay is offered only on what the person looking owes, never on someone else's.
+  await expect(card.getByRole("button", { name: /^Pay / })).toHaveCount(1);
+  const pay = card.getByRole("button", { name: "Pay Test Bela ₹300" });
+  expect((await pay.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await pay.click();
+  const sheet = page.getByRole("dialog", { name: "Pay Test Bela" });
+  await expect(sheet).toContainText("₹300.50");
+  await expect(sheet).toContainText(long);
+  await expect(sheet).toContainText("Acct 000111");
+  await expectNoSideways(page);
+  expect(asked).toBe(1);
+  // The button opens the paying page in the phone's browser, with who, the id and how much after the #.
+  await sheet.getByRole("button", { name: "Open a UPI app" }).click();
+  const links = await page.evaluate(() => (window as unknown as { __tg: { links: string[] } }).__tg.links);
+  expect(links).toHaveLength(1);
+  const url = new URL(links[0]!);
+  expect(url.pathname).toBe("/api/telegram/app/pay");
+  expect(url.search).toBe("");
+  expect(Object.fromEntries(new URLSearchParams(url.hash.slice(1)))).toEqual({
+    pa: long,
+    pn: "Test Bela",
+    am: "300.50",
+    tn: "Test hill trip",
+  });
+  // Marked as sent from there: a payment entry for what was owed.
+  await sheet.getByRole("button", { name: "I've sent it" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ add: { kind: "pay", paise: 30050, who: "Test Ada", to: "Test Bela" } });
+
+  // The paying page itself: the amount, the id, a link a payment app answers; and nothing from a broken address.
+  await page.goto(links[0]!);
+  await expect(page.locator("h1")).toHaveText("Pay Test Bela");
+  await expect(page.locator("#amt")).toHaveText("₹300.50");
+  await expect(page.locator("#id")).toHaveText(long);
+  const href = await page.getByRole("link", { name: "Open a UPI app" }).getAttribute("href");
+  expect(href).toBe(
+    `upi://pay?pa=${encodeURIComponent(long)}&pn=Test+Bela&am=300.50&cu=INR&tn=Test+hill+trip`,
+  );
+  await expectNoSideways(page);
+  await page.goto("/api/telegram/app/pay#pa=javascript:alert(1)&am=5");
+  await page.reload();
+  await expect(page.locator("main")).toContainText("This link isn't complete.");
+  await expect(page.getByRole("link", { name: "Open a UPI app" })).toHaveCount(0);
+});
