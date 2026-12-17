@@ -655,6 +655,91 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone adds to a page's money, takes an entry back, says who shares it, or has it posted in
+  // the chat (`moneyPage`). The same proof and check as reading the page; the answer is the
+  // page as it now stands.
+  .post(`${TELEGRAM_APP_PATH}/money`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+    const { block, id, was, undo, say } = body ?? {};
+    const a = body?.add as Record<string, unknown> | null | undefined;
+    const people = body?.people as unknown;
+    if (
+      !who ||
+      !where ||
+      !short(block, 200) ||
+      !short(id, 40) ||
+      (was !== undefined && !short(was, 40)) ||
+      (undo !== undefined && !short(undo, 40)) ||
+      (say !== undefined && say !== true) ||
+      (a != null &&
+        (typeof a !== "object" ||
+          (a.kind !== "in" && a.kind !== "out" && a.kind !== "pay") ||
+          !short(a.what, 300) ||
+          typeof a.paise !== "number" ||
+          !short(a.who, 300) ||
+          (a.to !== undefined && !short(a.to, 300)))) ||
+      (people !== undefined &&
+        (!Array.isArray(people) ||
+          people.length > 100 ||
+          !people.every(
+            (p: unknown) =>
+              typeof p === "object" &&
+              p !== null &&
+              short((p as Record<string, unknown>).name, 300) &&
+              ["parts", "fixed_paise"].every((k) => {
+                const v = (p as Record<string, unknown>)[k];
+                return v === undefined || typeof v === "number";
+              }),
+          )))
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).moneyPage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        {
+          block,
+          id,
+          ...(a != null
+            ? {
+                add: {
+                  kind: a.kind as "in" | "out" | "pay",
+                  what: a.what as string,
+                  paise: a.paise as number,
+                  who: a.who as string,
+                  ...(a.to !== undefined ? { to: a.to as string } : {}),
+                },
+              }
+            : {}),
+          ...(was !== undefined ? { was } : {}),
+          ...(undo !== undefined ? { undo } : {}),
+          ...(people !== undefined
+            ? {
+                people: (people as { name: string; parts?: number; fixed_paise?: number }[]).map((p) => ({
+                  name: p.name,
+                  ...(p.fixed_paise !== undefined ? { fixed_paise: p.fixed_paise } : {}),
+                  ...(p.parts !== undefined ? { parts: p.parts } : {}),
+                })),
+              }
+            : {}),
+          ...(say ? { say: true } : {}),
+        },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // Someone adds a thing to a list of things to do on the page, or takes off one that was added
   // there. The same proof and check as reading the page; the answer is the page as it now stands.
   .post(`${TELEGRAM_APP_PATH}/todo`, async (c) => {

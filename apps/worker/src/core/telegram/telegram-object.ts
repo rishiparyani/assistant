@@ -4,7 +4,7 @@
 // are kept here as they arrive. Only the people who linked the group can read it or post
 // through it; anything else is 404. Before anyone links it, nothing is kept.
 import { DurableObject } from "cloudflare:workers";
-import { ulid } from "@assistant/shared";
+import { formatINR, ulid } from "@assistant/shared";
 import {
   BASE_TABLES,
   audit,
@@ -91,6 +91,19 @@ import {
   type ReplyContext,
 } from "./replies.ts";
 import { systemAsk } from "../assistant/system-call.ts";
+import {
+  MONEY_ENTRIES_MAX,
+  MONEY_NAME_MAX,
+  MONEY_PAISE_MAX,
+  MONEY_PARTS_MAX,
+  MONEY_PEOPLE_MAX,
+  MONEY_WHAT_MAX,
+  type MoneyPerson,
+  type MoneyRow,
+  moneyKey,
+  moneyWords,
+  standing,
+} from "./money.ts";
 import { formPage } from "./form-page.ts";
 import {
   blockItems,
@@ -687,6 +700,27 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create unique index page_templates_live on page_templates (name_key) where deleted_at is null;
   `,
+  // Money on a page (decision "Money on a page"): entries that are only ever added. `in`,
+  // `out` and `pay` are amounts in paise; `undo` takes the entry named in `to_who` back; `who`
+  // holds, in `what`, the people who share it from then on (a JSON list); `said` only records
+  // that the whole was posted in the chat. The id is the one the phone gave, so one sent again
+  // is the same entry.
+  `
+  create table page_money (
+    id text primary key,
+    page_id text not null,
+    block text not null,
+    kind text not null,
+    what text not null default '',
+    paise integer not null default 0,
+    who text not null default '',
+    to_who text not null default '',
+    by text not null,
+    by_name text not null,
+    at text not null
+  ) without rowid;
+  create index page_money_block_idx on page_money (page_id, block, at);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -955,6 +989,7 @@ export type ActivityKind =
   | "media"
   | "remind"
   | "own"
+  | "money"
   | "backdrop"
   | "event"
   | "line"
@@ -1558,6 +1593,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
+        this.sql.exec(`delete from page_money`);
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
@@ -3569,6 +3605,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
           new Set(blockItems(b)),
         ]),
       );
+      // The people who share a page's money, written anew with the page, are who shares it from
+      // then on (a list set on the page meanwhile stays when the page's own did not change).
+      for (const b of input.body.blocks ?? []) {
+        if (b.type !== "money") continue;
+        const old = (was.blocks ?? []).find((o) => o.type === "money" && blockKey(o) === blockKey(b));
+        if (!old || old.type !== "money") continue;
+        if (JSON.stringify(b.people ?? []) !== JSON.stringify(old.people ?? []))
+          this.sql.exec(
+            `insert into page_money (id, page_id, block, kind, what, by, by_name, at) values (?, ?, ?, 'who', ?, '', '', ?)`,
+            ulid(),
+            input.pageId,
+            blockKey(b)!,
+            JSON.stringify(b.people ?? []),
+            nowIso(),
+          );
+      }
       // And what people wrote for themselves in a block the page no longer has.
       for (const o of this.sql
         .exec<{ block: string }>(`select distinct block from page_own where page_id = ?`, input.pageId)
@@ -3688,6 +3740,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`update pages set deleted_at = ? where id = ?`, nowIso(), pageId);
       this.sql.exec(`delete from page_marks where page_id = ?`, pageId);
       this.sql.exec(`delete from page_own where page_id = ?`, pageId);
+      this.sql.exec(`delete from page_money where page_id = ?`, pageId);
       this.sql.exec(`delete from page_added where page_id = ?`, pageId);
       this.sql.exec(`delete from page_kept where page_id = ?`, pageId);
       this.sql.exec(`delete from page_backdrop where page_id = ?`, pageId);
@@ -3748,7 +3801,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .toArray();
   }
 
-  private pageSeen(pageId: string, viewer: string | null): PageSeen | null {
+  private pageSeen(pageId: string, viewer: string | null, moneyOpen = false): PageSeen | null {
     const page = this.pageRow(pageId);
     if (!page) return null;
     const body = this.bodied(pageId, JSON.parse(page.body) as PageBody);
@@ -3796,6 +3849,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         media: (block) => this.mediaOf(pageId, block),
         todo: (block) => this.todoReminders(pageId, block),
         own: (block) => this.ownRows(pageId, block),
+        money: (block, seeds) => this.moneyKept(pageId, block, seeds),
+        moneyOpen,
         added: (block) => added.filter((r) => r.block === block),
         people: () => this.people(),
         places: () => this.placeRows(),
@@ -5490,6 +5545,228 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       return "done";
     });
+  }
+
+  // ---- Money on a page (decision "Money on a page"; money.ts adds it up). ----
+
+  /** A money block's entries, oldest first, and who shares it now: the last list set on the page, else the page's own. */
+  private moneyKept(
+    pageId: string,
+    block: string,
+    seeds: MoneyPerson[],
+  ): { rows: MoneyRow[]; people: MoneyPerson[] } {
+    const all = this.sql
+      .exec<{
+        id: string;
+        kind: string;
+        what: string;
+        paise: number;
+        who: string;
+        to_who: string;
+        by_name: string;
+        at: string;
+      }>(
+        `select id, kind, what, paise, who, to_who, by_name, at from page_money
+         where page_id = ? and block = ? order by at, id`,
+        pageId,
+        block,
+      )
+      .toArray();
+    const set = all.filter((r) => r.kind === "who").at(-1);
+    return {
+      rows: all
+        .filter((r) => r.kind === "in" || r.kind === "out" || r.kind === "pay" || r.kind === "undo")
+        .map((r) => ({
+          id: r.id,
+          kind: r.kind as MoneyRow["kind"],
+          what: r.what,
+          paise: r.paise,
+          who: r.who,
+          to: r.to_who,
+          by_name: r.by_name,
+          at: r.at,
+        })),
+      people: set ? (JSON.parse(set.what) as MoneyPerson[]) : seeds,
+    };
+  }
+
+  /**
+   * Someone in the group (never a guest) adds to a page's money: something that comes in or
+   * was spent or sent (`add`; with `was`, in place of the entry of that id), takes an entry
+   * back (`undo`), says who shares it and how (`people`), or has the whole posted in the
+   * page's topic (`say`). Nothing kept is ever changed: an entry taken back stays, with the
+   * entry that took it back. `id` is the phone's own name for the change, so one sent again
+   * is the same one. The same check as reading the page; null is every kind of "no".
+   */
+  async moneyPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: {
+      block: string;
+      id: string;
+      add?: { kind: "in" | "out" | "pay"; what: string; paise: number; who: string; to?: string };
+      was?: string;
+      undo?: string;
+      people?: MoneyPerson[];
+      say?: boolean;
+    },
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.moneyPage(pageId, viewer, ask);
+    if (!(await this.pageFor(pageId, viewer.tgId))) return null;
+    if (!this.mayEdit(viewer.tgId) || !/^[0-9A-Za-z]{10,40}$/.test(ask.id)) return null;
+    const tidy = (v: string | undefined) => (v ?? "").trim().replace(/\s+/g, " ");
+    const add = ask.add && {
+      kind: ask.add.kind,
+      what: tidy(ask.add.what),
+      paise: ask.add.paise,
+      who: tidy(ask.add.who),
+      to: ask.add.kind === "pay" ? tidy(ask.add.to) : "",
+    };
+    if (add) {
+      if (!Number.isSafeInteger(add.paise) || add.paise < 1 || add.paise > MONEY_PAISE_MAX) return null;
+      if (add.what.length > MONEY_WHAT_MAX || add.who.length > MONEY_NAME_MAX) return null;
+      if (add.to.length > MONEY_NAME_MAX) return null;
+      if (add.kind !== "pay" && !add.what) return null;
+      if (add.kind !== "in" && !add.who) return null;
+      if (add.kind === "pay" && (!add.to || moneyKey(add.to) === moneyKey(add.who))) return null;
+    }
+    let people: MoneyPerson[] | null = null;
+    if (ask.people) {
+      people = ask.people.map((p) => ({
+        name: tidy(p.name),
+        ...(p.fixed_paise != null ? { fixed_paise: p.fixed_paise } : { parts: p.parts ?? 1 }),
+      }));
+      if (people.length > MONEY_PEOPLE_MAX) return null;
+      if (new Set(people.map((p) => moneyKey(p.name))).size < people.length) return null;
+      for (const p of people) {
+        if (!p.name || p.name.length > MONEY_NAME_MAX) return null;
+        if (
+          p.fixed_paise != null &&
+          !(Number.isSafeInteger(p.fixed_paise) && p.fixed_paise >= 0 && p.fixed_paise <= MONEY_PAISE_MAX)
+        )
+          return null;
+        if (p.parts != null && !(Number.isInteger(p.parts) && p.parts >= 0 && p.parts <= MONEY_PARTS_MAX))
+          return null;
+      }
+    }
+    if ([add, ask.undo, people, ask.say].filter((x) => x != null && x !== false).length !== 1) return null;
+    let post: { text: string; topic: number | null } | null = null;
+    const went = this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId)!;
+      const body = JSON.parse(page.body) as PageBody;
+      const block = (body.blocks ?? []).find((b) => b.type === "money" && blockKey(b) === ask.block);
+      if (!block || block.type !== "money") return "closed";
+      // Sent again: the same entry, kept once.
+      if (this.sql.exec(`select 1 from page_money where id = ?`, ask.id).toArray().length) return "same";
+      const kept = this.moneyKept(pageId, ask.block, block.people ?? []);
+      const live = standing(kept.rows);
+      const by = { id: viewer.tgId, name: viewer.name };
+      const keep = (
+        id: string,
+        kind: string,
+        e: { what?: string; paise?: number; who?: string; to?: string },
+        at: string,
+      ) =>
+        this.sql.exec(
+          `insert into page_money (id, page_id, block, kind, what, paise, who, to_who, by, by_name, at)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          pageId,
+          ask.block,
+          kind,
+          e.what ?? "",
+          e.paise ?? 0,
+          e.who ?? "",
+          e.to ?? "",
+          viewer.tgId,
+          viewer.name.slice(0, 200),
+          at,
+        );
+      const words = (e: { kind: string; what: string; paise: number; who: string; to: string }) =>
+        e.kind === "pay"
+          ? `${e.who} sent ${e.to} ${formatINR(e.paise)}`
+          : e.kind === "in"
+            ? `${e.what}, ${formatINR(e.paise)} coming in${e.who ? ` (with ${e.who})` : " (still to come)"}`
+            : `${e.what}, ${formatINR(e.paise)} paid by ${e.who}`;
+      const now = nowIso();
+      let change = "add";
+      if (add) {
+        const old = ask.was ? live.find((r) => r.id === ask.was) : undefined;
+        // The one it stands in place of is gone, or was changed by someone else meanwhile: nothing is guessed at.
+        if (ask.was && !old) return "same";
+        if (!old && live.length >= MONEY_ENTRIES_MAX) return "closed";
+        if (old) {
+          if (old.kind !== add.kind) return "closed";
+          if (old.what === add.what && old.paise === add.paise && old.who === add.who && old.to === add.to)
+            return "same";
+          keep(ulid(), "undo", { to: old.id }, now);
+          change = "set";
+        }
+        // One written in place of another stays where that one was in the list.
+        keep(ask.id, add.kind, add, old ? old.at : now);
+        this.tell(
+          pageId,
+          body,
+          by,
+          old
+            ? `${viewer.name} changed ${words(old)} in ${block.heading}: now ${words(add)}`
+            : `${viewer.name} added to ${block.heading}: ${words(add)}`,
+        );
+      } else if (ask.undo) {
+        const old = live.find((r) => r.id === ask.undo);
+        if (!old) return "same";
+        keep(ask.id, "undo", { to: old.id }, now);
+        change = "remove";
+        this.tell(pageId, body, by, `${viewer.name} took off ${block.heading}: ${words(old)}`);
+      } else if (people) {
+        const as = (all: MoneyPerson[]) =>
+          JSON.stringify(all.map((p) => [moneyKey(p.name), p.fixed_paise ?? null, p.parts ?? 1]));
+        if (as(people) === as(kept.people)) return "same";
+        keep(ask.id, "who", { what: JSON.stringify(people) }, now);
+        change = "people";
+        this.tell(pageId, body, by, `${viewer.name} changed who shares ${block.heading}`);
+      } else {
+        if (!live.length) return "same";
+        keep(ask.id, "said", {}, now);
+        change = "say";
+        post = {
+          text: [`${block.heading}, "${page.title}"`, ...moneyWords(block.heading, kept.people, kept.rows)]
+            .join("\n")
+            .slice(0, 3500),
+          topic: page.topic,
+        };
+      }
+      this.note(by, "money", { pageId }, { block: ask.block, change });
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        // Never the words or the amounts: only that the money changed.
+        { action: "telegram.page_money", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+    if (went === "closed") return null;
+    if (went === "done") this.tellSoon();
+    const said = post as { text: string; topic: number | null } | null;
+    const chatId = getMeta(this.sql, "chat_id");
+    if (said) {
+      // Once for this id, whatever comes of it: a second copy before the whole group is worse than none.
+      if (!chatId) return null;
+      const sent = await sendMessage(this.env, chatId, said.text, null, said.topic);
+      if (getMeta(this.sql, "chat_id") === chatId)
+        this.sql.exec(
+          `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic)
+           values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?) on conflict (tg_id) do nothing`,
+          ulid(),
+          sent.messageId,
+          sent.at,
+          said.text,
+          this.owners()[0] ?? null,
+          said.topic,
+        );
+    }
+    return this.pageSeen(pageId, viewer.tgId);
   }
 
   // ---- Places the group knows by a name of its own (decision "Places the group knows"). ----
@@ -7803,7 +8080,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     pageId: string,
   ): Promise<{ page: PageSeen; guests: string[]; changes: PageChangeView[] }> {
     this.need(userId);
-    const page = this.pageSeen(pageId, null);
+    const page = this.pageSeen(pageId, null, true);
     if (!page) throw new ObjectError("not_found", "No such page in this group");
     return { page, guests: this.guestNames(), changes: this.pageChanges(pageId) };
   }
@@ -8746,6 +9023,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           false,
           this.placeRows(),
           (block) => this.ownRows(r.id, block),
+          (block, seeds) => this.moneyKept(r.id, block, seeds),
         ),
       })),
       entries: entries.map((r) => {
@@ -8832,6 +9110,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           true,
           this.placeRows(),
           (block) => this.ownRows(id, block),
+          (block, seeds) => this.moneyKept(id, block, seeds),
         ).flatMap((s) => [...(s.heading ? [`  ${s.heading}`] : []), ...s.items.map((i) => `  - ${i}`)]),
       ].join("\n");
     }
@@ -10060,6 +10339,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from pages`);
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
+        this.sql.exec(`delete from page_money`);
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
