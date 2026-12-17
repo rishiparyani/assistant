@@ -2523,7 +2523,9 @@ test("a page that lists the group's other pages: the coming ones first, the gone
   await expect(card.getByRole("heading", { name: "Coming up" })).toBeVisible();
   // Soonest first, then the one with no day; the one gone by is not shown until asked for.
   await expect(card.locator("button.line b")).toHaveText(["13", "Test picnic", "30", long, "Test notes"]);
-  await expect(card.getByRole("button", { name: /Test picnic/ })).toContainText(/In 2 days, 23 h · Test Park|In 3 days · Test Park/);
+  await expect(card.getByRole("button", { name: /Test picnic/ })).toContainText(
+    /In 2 days, 23 h · Test Park|In 3 days · Test Park/,
+  );
   await expect(card.getByRole("button", { name: /Test picnic/ })).toContainText("On");
   await expect(card.getByText("Test old clean-up")).toHaveCount(0);
   // Nothing runs off the side at a phone's width, however long a name is.
