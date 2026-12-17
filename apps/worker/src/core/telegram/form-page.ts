@@ -96,7 +96,11 @@ function filled(value: unknown, put: (s: string) => string, key = ""): unknown {
     }
     // A thing whose name came to nothing is not shown at all.
     if ("title" in value && !("title" in out)) return undefined;
-    if ("text" in value && !("text" in out)) return undefined;
+    if ("text" in value && !("text" in out)) {
+      // (One that says what it usually reads, reads so.)
+      if (typeof out.usual !== "string") return undefined;
+      out.text = out.usual;
+    }
     return out;
   }
   return value;
@@ -140,6 +144,8 @@ export function formPage(
   });
   for (const b of blocks)
     if (b.type === "events") b.items = b.items.filter((i) => i.at && !Number.isNaN(Date.parse(i.at)));
+  // (A short thing at the top that came to nothing was left out above, or reads as it usually does.)
+  for (const b of blocks) if (b.type === "header" && b.facts && !b.facts.length) delete b.facts;
   const kept = blocks.filter((b) => b.type !== "events" || b.items.length > 0);
   const title = (page.title ? put(page.title) : "") || run.spec.title;
   if (!kept.length || blocksProblem(kept) !== null) return null;

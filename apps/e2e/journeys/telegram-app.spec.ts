@@ -585,6 +585,75 @@ test("the label at the top is changed with a tap by those who may, and a long gr
   await expect(page.getByRole("button", { name: /Change:/ })).toHaveCount(0);
 });
 
+test("short things at the top show as badges, and those who may change one's words with a tap", async ({
+  page,
+}) => {
+  await telegram(page);
+  const long = "Smart: a jacket and proper shoes and Pneumonoultramicroscopic cufflinks if any";
+  let wear = "Anything comfortable";
+  let can = true;
+  const withFacts = () => {
+    const p = big(new Set());
+    Object.assign(p.blocks[0]!, {
+      facts: [
+        { label: "What to wear", text: wear, usual: "Anything comfortable", icon: "shirt" },
+        { label: "Parking", text: "Behind the hall" },
+      ],
+      can_fact: can,
+    });
+    return p;
+  };
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: withFacts() } }));
+  const sent: Record<string, unknown>[] = [];
+  let hold: (() => void) | null = null;
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    sent.push(asked(route));
+    await new Promise<void>((go) => (hold = go));
+    wear = asked(route).item as string;
+    await route.fulfill({ json: { page: withFacts() } });
+  });
+  await page.goto("/api/telegram/app");
+  const badge = page.getByRole("button", { name: "Change What to wear: Anything comfortable" });
+  await expect(badge).toBeVisible();
+  expect((await badge.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // One with no picture of its own says what it is.
+  await expect(page.getByRole("button", { name: "Change Parking: Behind the hall" })).toContainText(
+    "Parking",
+  );
+  await badge.click();
+  const sheet = page.getByRole("dialog", { name: "What to wear" });
+  const box = sheet.getByRole("textbox", { name: "What to wear" });
+  await expect(box).toHaveValue("Anything comfortable");
+  // The same words, or none: nothing is sent.
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(sheet).toHaveCount(0);
+  await badge.click();
+  await box.fill("   ");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  expect(sent).toHaveLength(0);
+  await box.fill(long);
+  await sheet.getByRole("button", { name: "Save" }).click();
+  // Shown at once, before the app has answered; long words wrap and nothing runs off the side.
+  const changed = page.getByRole("button", { name: "Change What to wear: " + long });
+  await expect(changed).toBeVisible();
+  expect(sent).toMatchObject([{ block: "#fact:what to wear", item: long, on: true }]);
+  hold!();
+  await expect(changed).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expectNoSideways(page);
+  // Back to what it usually reads, in one tap.
+  await changed.click();
+  await sheet.getByRole("button", { name: "Back to Anything comfortable" }).click();
+  await expect(badge).toBeVisible();
+  expect(sent[1]).toMatchObject({ block: "#fact:what to wear", item: "Anything comfortable", on: true });
+  hold!();
+  // Someone who only reads sees the badges, and nothing to tap.
+  can = false;
+  await page.reload();
+  await expect(page.locator(".badges .badge")).toHaveText(["Anything comfortable", "ParkingBehind the hall"]);
+  await expect(page.getByRole("button", { name: /Change What to wear/ })).toHaveCount(0);
+});
+
 test("a time still to be confirmed says so, and is set from the page by those who may", async ({ page }) => {
   await telegram(page);
   let at = "2031-03-08T18:00:00+05:30";

@@ -99,6 +99,9 @@ import {
   listDiff,
   diffWords,
   LABEL_SLOT,
+  FACT_SLOT,
+  FACT_TEXT_MAX,
+  factKey,
   TIME_SLOT,
   atTime,
   clock,
@@ -947,6 +950,7 @@ export type ActivityKind =
   | "answer"
   | "vote"
   | "label"
+  | "fact"
   | "time"
   | "media"
   | "remind"
@@ -3618,6 +3622,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (
           !m.block.startsWith("pick:") &&
           m.block !== LABEL_SLOT &&
+          !m.block.startsWith(FACT_SLOT) &&
           m.block !== TIME_SLOT &&
           m.block !== REMIND_SLOT &&
           !m.block.startsWith(TODO_SLOT) &&
@@ -6199,6 +6204,73 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Someone in the group (not a guest) changes the words of one of the short things at the top
+   * of a page (the header's `facts`), from the page's tap or through the bot asked in the chat:
+   * the same rule, order (`seq`, per person and fact), record and line to the group.
+   */
+  private setFact(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    key: string,
+    words: string,
+    seq: number | null,
+  ): { how: "done" | "same" | "late" | "refused" | "bad" } | { how: "not_one"; labels: string[] } {
+    if (!this.mayEdit(viewer.tgId)) return { how: "refused" };
+    const text = words.trim().replace(/\s+/g, " ");
+    if (!text || text.length > FACT_TEXT_MAX) return { how: "bad" };
+    return this.ctx.storage.transactionSync(() => {
+      const page = this.pageRow(pageId);
+      if (!page) return { how: "not_one" as const, labels: [] };
+      const body = JSON.parse(page.body) as PageBody;
+      const header = (body.blocks ?? []).find((b) => b.type === "header");
+      const facts = header?.type === "header" ? (header.facts ?? []) : [];
+      const fact = facts.find((f) => factKey(f.label) === factKey(key));
+      if (!fact) return { how: "not_one" as const, labels: facts.map((f) => f.label) };
+      const slot = `${FACT_SLOT}${factKey(fact.label)}`;
+      if (seq !== null) {
+        const seen = this.sql
+          .exec<{
+            seq: number | null;
+          }>(
+            `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = '' and who = ?`,
+            pageId,
+            slot,
+            viewer.tgId,
+          )
+          .one().seq;
+        if (seen !== null && seen >= seq) return { how: "late" as const };
+        this.sql.exec(
+          `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, '', ?3, ?4)
+           on conflict (page_id, block, item, who) do update set seq = ?4`,
+          pageId,
+          slot,
+          viewer.tgId,
+          seq,
+        );
+      }
+      const from = fact.text;
+      if (from === text) return { how: "same" as const };
+      fact.text = text;
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      const by = { id: viewer.tgId, name: viewer.name };
+      this.note(by, "fact", { pageId }, { item: fact.label, from, to: text });
+      this.tell(pageId, body, by, `${viewer.name} changed ${fact.label} of "${page.title}" to ${text}`);
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        // Never the words: only that one of them changed.
+        { action: "telegram.page_fact", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return { how: "done" as const };
+    });
+  }
+
   /** Someone in the group sets the time of day at the top of a page, where the page lets them. */
   private timePage(
     pageId: string,
@@ -6711,10 +6783,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
       return edit({ kind: "set", row: next }, `"${words}" was changed in ${heading} of "${title}"`);
     }
 
+    // One of the short things at the top, by its name: its words.
+    if (act === "change" && was && !has("place")) {
+      if (!now) return no("say what it should read (`now`).");
+      const name = was.includes(":") ? was.slice(0, was.indexOf(":")) : was;
+      const went = this.setFact(pageId, viewer, name, now, null);
+      if (went.how === "not_one")
+        return no(
+          went.labels.length
+            ? `the top of "${title}" has no "${name}". It has: ${went.labels.join(", ")} (\`was\` is the name).`
+            : `the top of "${title}" has nothing of that kind to change.`,
+        );
+      if (went.how === "bad") return no(`it takes up to ${FACT_TEXT_MAX} characters.`);
+      if (went.how === "refused") return no(`${who.from_name} only reads this group's pages.`);
+      if (went.how === "done") this.tellSoon();
+      return went.how === "same"
+        ? `Nothing to change: ${name} of "${title}" already reads so.`
+        : `Done: ${name} of "${title}" now reads: ${now}.`;
+    }
     // The top of the page: where it is. (Its label and its time of day have tools of their own.)
     if (act !== "change" || !has("place"))
       return no(
-        "at the top of a page the place is changed here (`place`); its label and its time of day have their own tools.",
+        "at the top of a page the place (`place`) and the short things named in the notes (`was` the name, `now` its new words) are changed here; its label and its time of day have their own tools.",
       );
     const place = str(a.place, 300);
     const by = { id: who.from_id, name: who.from_name };
@@ -7733,6 +7823,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.markPage(pageId, viewer, mark);
     if (!(await this.pageFor(pageId, viewer.tgId))) return null;
     if (mark.block === LABEL_SLOT) return this.labelPage(pageId, viewer, mark);
+    if (mark.block.startsWith(FACT_SLOT)) {
+      if (!mark.on) return null;
+      const went = this.setFact(pageId, viewer, mark.block.slice(FACT_SLOT.length), mark.item, mark.seq);
+      if (went.how === "refused" || went.how === "not_one" || went.how === "bad") return null;
+      this.tellSoon();
+      return this.pageSeen(pageId, viewer.tgId);
+    }
     if (mark.block === TIME_SLOT) return this.timePage(pageId, viewer, mark);
     if (mark.block === REMIND_SLOT) return this.remindPage(pageId, viewer, mark);
     if (mark.block.startsWith(TODO_SLOT)) return this.todoRemind(pageId, viewer, mark);

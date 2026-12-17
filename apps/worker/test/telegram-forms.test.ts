@@ -1191,6 +1191,34 @@ describe("Guided forms in a Telegram group", () => {
     expect(
       run({ title: null, pin: true, blocks: [{ type: "lines", items: ["{Place}"] }] }, [null, null, null]),
     ).toBeNull();
+    // A short thing at the top that came to nothing reads as it usually does, or is left out.
+    const facts = (answers: (string | null)[]) =>
+      (
+        run(
+          {
+            title: null,
+            pin: true,
+            blocks: [
+              {
+                type: "header",
+                place: "Test Hall",
+                facts: [
+                  { label: "Where to park", text: "{Place}", usual: "On the street" },
+                  { label: "Bring", text: "{Place}" },
+                ],
+              },
+            ],
+          },
+          answers,
+        )!.blocks[0] as { facts?: unknown }
+      ).facts;
+    expect(facts([null, null, "Behind the hall"])).toEqual([
+      { label: "Where to park", text: "Behind the hall", usual: "On the street" },
+      { label: "Bring", text: "Behind the hall" },
+    ]);
+    expect(facts([null, null, null])).toEqual([
+      { label: "Where to park", text: "On the street", usual: "On the street" },
+    ]);
   });
 
   it("takes the time a choice stands for when no time was picked, and the page says it is a guess", async () => {

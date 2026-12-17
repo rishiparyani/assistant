@@ -56,6 +56,8 @@ export type PageBlock =
       tbc?: boolean;
       /** People in the group (not its guests) may change the time of day, from the page or by asking the bot. */
       time_open?: boolean;
+      /** Short things worth knowing at a glance, each under a name, shown as badges under the moment. */
+      facts?: HeaderFact[];
     }
   /** A button that opens a link (a map, a document). */
   | ({ type: "button"; text: string; url: string } & Tab)
@@ -102,6 +104,20 @@ export type PageBlock =
     } & Tab)
   /** A numbered list in a set order, which people with the right may change from the page. */
   | ListBlock;
+
+/**
+ * One short thing at the top of a page, under a name ("Parking": "Behind the hall"). People in
+ * the group (not its guests) change its words from the page or by asking the bot. `usual` is
+ * what it reads when nothing special holds: a page made from a pattern starts with it.
+ */
+export type HeaderFact = { label: string; text: string; usual?: string; icon?: FactIcon };
+export const FACT_ICONS = ["shirt", "note", "star", "flag", "tag", "bell", "car", "food"] as const;
+export type FactIcon = (typeof FACT_ICONS)[number];
+export const FACTS_MAX = 4;
+export const FACT_TEXT_MAX = 80;
+/** The name changes to one of a page's facts are kept under: this, then the fact's name as `factKey` has it. */
+export const FACT_SLOT = "#fact:";
+export const factKey = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
 
 export type OwnBlock = {
   type: "own";
@@ -341,7 +357,12 @@ export function templateOf(body: PageBody): PageBody {
         label: _label,
         ...rest
       } = b;
-      return { ...rest, ...(b.labels?.length ? { label: b.labels[0]! } : {}) };
+      return {
+        ...rest,
+        ...(b.labels?.length ? { label: b.labels[0]! } : {}),
+        // Each short thing goes back to what it usually reads, where the page says what that is.
+        ...(b.facts ? { facts: b.facts.map((f) => (f.usual ? { ...f, text: f.usual } : f)) } : {}),
+      };
     }
     if (b.type === "events") {
       const { items_replace: _r, ...rest } = b;
@@ -600,6 +621,9 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
       new Set(b.labels.map((l) => l.toLowerCase())).size < b.labels.length
     )
       return "Each of a header's `labels` must be different";
+  for (const b of blocks)
+    if (b.type === "header" && b.facts && new Set(b.facts.map((f) => factKey(f.label))).size < b.facts.length)
+      return "Each of a header's `facts` needs a `label` of its own";
   if (blocks.filter((b) => b.type === "polls").length > 1) return "A page has one polls block";
   if (blocks.filter((b) => b.type === "pages").length > 1) return "A page has one pages block";
   if (new Set(blocks.map((b) => ("tab" in b ? b.tab : undefined)).filter(Boolean)).size > 5)
@@ -698,7 +722,13 @@ export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
 export type BlockView =
   /** `can_set`: the person looking may change the label to another of its `labels`; `can_time`: its time of day. */
-  | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean; place_find?: string })
+  | (Extract<PageBlock, { type: "header" }> & {
+      can_set?: boolean;
+      can_time?: boolean;
+      /** The person looking may change the words of its `facts`. */
+      can_fact?: boolean;
+      place_find?: string;
+    })
   /** `can_edit`: the person looking may change, add and take off its lines from the page; `n`: its place among the parts of plain lines, to name it by. */
   | (Extract<PageBlock, { type: "lines" }> & { can_edit?: true; n?: number })
   | Exclude<
@@ -830,6 +860,7 @@ export function blocksView(
         ...placeTo(places, b.place, b.place_url),
         ...(b.labels?.length ? { can_set: rights.canEdit } : {}),
         ...(timeOpen(b) ? { can_time: rights.canEdit } : {}),
+        ...(b.facts?.length ? { can_fact: rights.canEdit } : {}),
       };
     if (b.type === "polls")
       return { type: "polls", ...(b.heading ? { heading: b.heading } : {}), ...tab(b), polls: live.polls };
@@ -1124,6 +1155,10 @@ export function plainSections(
         b.at ? `When: ${b.at}${b.tbc ? " (the time of day is a guess, to be confirmed)" : ""}` : null,
         timeOpen(b) ? "Its time of day can be changed" : null,
         b.place ? `Where: ${where(b.place)}` : null,
+        ...(b.facts ?? []).map(
+          (f) =>
+            `${f.label}: ${f.text} (its words can be changed${f.usual && f.usual !== f.text ? `; usually ${f.usual}` : ""})`,
+        ),
       ].filter((x): x is string => !!x);
       if (items.length) out.push({ items });
     } else if (b.type === "choices")
