@@ -6877,26 +6877,44 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const by = { id: who.from_id, name: who.from_name };
     const done: Kept[] = [];
     const not: string[] = [];
-    const now = todo.slice(0, MEDIA_SAVE_AT_ONCE);
+    // Ones known to be too heavy are never tried, so they take no place among the few tried
+    // at once; and one that failed the last time goes behind the ones not tried yet, so the
+    // same few failing again and again never keep the rest waiting.
+    const heavy = todo.filter((k) => k.size > MEDIA_SAVE_MAX);
+    for (const k of heavy.slice(0, 12))
+      not.push(
+        `${call(k)}: over 20 MB, the most Telegram hands over to a bot; it can be added from the page itself`,
+      );
+    if (heavy.length > 12) not.push(`${heavy.length - 12} more that are over 20 MB`);
+    const failedKey = `media_failed:${pageId}`;
+    const failed = new Set(JSON.parse(getMeta(this.sql, failedKey) ?? "[]") as number[]);
+    const light = todo.filter((k) => k.size <= MEDIA_SAVE_MAX);
+    const now = [...light.filter((k) => !failed.has(k.tg)), ...light.filter((k) => failed.has(k.tg))].slice(
+      0,
+      MEDIA_SAVE_AT_ONCE,
+    );
+    const fail = (k: { tg: number }, on: boolean) => {
+      if (on) failed.add(k.tg);
+      else failed.delete(k.tg);
+      setMeta(this.sql, failedKey, JSON.stringify([...failed].slice(-100)));
+    };
     for (const k of now) {
-      if (!still() || !this.pageRow(pageId)) {
-        not.push(`${call(k)}: answering here was turned off, or the page was taken down`);
-        break;
-      }
-      if (k.size > MEDIA_SAVE_MAX) {
+      if (!still() || !this.pageRow(pageId) || !this.mayEdit(who.from_id)) {
         not.push(
-          `${call(k)}: over 20 MB, the most Telegram hands over to a bot; it can be added from the page itself`,
+          `${call(k)}: answering here was turned off, the page was taken down, or ${who.from_name} may no longer add to it`,
         );
-        continue;
+        break;
       }
       const got = await fetchFile(this.env, k.file, MEDIA_SAVE_MAX);
       if (got === "heavy") {
+        fail(k, true);
         not.push(
           `${call(k)}: over 20 MB, the most Telegram hands over to a bot; it can be added from the page itself`,
         );
         continue;
       }
       if (!got) {
+        fail(k, true);
         not.push(
           `${call(k)}: Telegram did not hand it over just now (asking again may work; else it can be added from the page)`,
         );
@@ -6906,13 +6924,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       try {
         driveId = await drive.put({ folderId: folder, name: k.name, mime: k.mime, bytes: got });
       } catch {
+        fail(k, true);
         not.push(`${call(k)}: Google Drive did not take it just now (asking again may work)`);
         continue;
       }
       // Saved by someone else, or taken down, while it travelled: the file is not kept twice.
       const kept = this.ctx.storage.transactionSync(() => {
         const live = this.pageRow(pageId);
-        if (!live || !still() || saved(k.tg)) return false;
+        // (Or the asker made someone who only reads, meanwhile: the group's rule as it is now.)
+        if (!live || !still() || saved(k.tg) || !this.mayEdit(who.from_id)) return false;
         this.sql.exec(
           `insert into page_media (id, page_id, block, who, name, file_name, mime, size, drive_id, state, at, tg_id)
            values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)`,
@@ -6937,16 +6957,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
         return true;
       });
-      if (kept) done.push(k);
-      else {
+      if (kept) {
+        done.push(k);
+        if (failed.has(k.tg)) fail(k, false);
+      } else {
         await drive.trash(driveId).catch(() => undefined);
         if (saved(k.tg)) continue;
-        not.push(`${call(k)}: answering here was turned off, or the page was taken down`);
+        not.push(
+          `${call(k)}: answering here was turned off, the page was taken down, or ${who.from_name} may no longer add to it`,
+        );
         break;
       }
     }
     if (done.length) this.tellSoon();
-    const left = todo.length - now.length;
+    const left = light.length - now.length;
     const count = (ks: Kept[]) => {
       const p = ks.filter((k) => k.kind === "photo").length;
       const v = ks.length - p;

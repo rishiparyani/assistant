@@ -5,7 +5,13 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeFiles, fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
+import {
+  fakeFiles,
+  fakeFilesHold,
+  fakeMembers,
+  fakeSent,
+  initDataHash,
+} from "../src/core/telegram/client.ts";
 import { fakeMedia } from "../src/core/telegram/media.ts";
 import { mediaOf } from "../src/core/telegram/routes.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
@@ -132,7 +138,14 @@ async function setUp(name: string, me?: Awaited<ReturnType<typeof signUp>>) {
       .items!.map((i) => [i.kind, i.name, i.by])
       .reverse();
   };
-  return { chat, send, ask, items };
+  const guests = (people: string[]) =>
+    call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: mine.cookie,
+      body: { people },
+      idempotencyKey: `tele-botmedia-guests-${name}-${people.length}`,
+    });
+  return { chat, send, ask, items, guests };
 }
 
 describe("Telegram groups: the bot saves photos and videos from the chat", () => {
@@ -234,6 +247,36 @@ describe("Telegram groups: the bot saves photos and videos from the chat", () =>
     expect(await ask(ANU)).toContain("Done: saved 2 photos");
     expect(await items()).toHaveLength(14);
     expect(await ask(ANU)).toContain("Nothing to save");
+  });
+
+  it("never lets the ones that can't be saved keep the rest waiting, and stops when the asker may no longer add", async () => {
+    const { send, ask, items, guests } = await setUp("Five");
+    // Nine too heavy and eight Telegram has lost come first; then two good ones.
+    for (let i = 0; i < 9; i++) await send(ANU, { video: { name: `big-${i}.mp4`, size: 30_000_000 } });
+    for (let i = 0; i < 8; i++)
+      fakeFiles.delete((await send(ANU, { video: { name: `lost-${i}.mp4` } })).file);
+    await send(ANU);
+    await send(ANU);
+    // The heavy ones take no place among the eight tried; the lost ones do, this once.
+    const first = await ask(ANU);
+    expect(first).toContain("Not done: none could be saved");
+    expect(first).toContain("big-8.mp4");
+    expect(first).toContain("2 more were not tried");
+    // Asked again: the ones that failed go behind the ones not tried yet.
+    expect(await ask(ANU)).toContain("Done: saved 2 photos");
+    expect(await items()).toHaveLength(2);
+    // Made someone who only reads while a file is on its way: it is not kept, and the rest stop.
+    await send(ANU);
+    await send(ANU);
+    let let_go = () => undefined as void;
+    fakeFilesHold.wait = new Promise<void>((r) => (let_go = r));
+    const answer = ask(ANU);
+    await vi.waitFor(() => expect(fakeFilesHold.taken).toBe(true));
+    fakeFilesHold.taken = false;
+    await guests(["Test Biju", "Test Anu"]);
+    let_go();
+    expect(await answer).toContain("may no longer add");
+    expect(await items()).toHaveLength(2);
   });
 
   it("says so when Drive is not connected, or the group is not the app team's", async () => {
