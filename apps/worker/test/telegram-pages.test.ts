@@ -568,7 +568,16 @@ describe("Telegram groups: pages", () => {
     // A row's steps (decision "Steps on a row"): kept in their order, a part's too, by
     // anyone who may change the list; too many, or one that is not a short line, is refused.
     const stepped = await json<{
-      page: { blocks: { rows: { id: string; steps?: unknown; parts?: { steps?: unknown }[] }[] }[] };
+      page: {
+        blocks: {
+          rows: {
+            id: string;
+            steps?: unknown;
+            song_id?: string;
+            parts?: { steps?: unknown; song_id?: string }[];
+          }[];
+        }[];
+      };
     }>(
       await edit(await anu(), {
         kind: "set",
@@ -577,13 +586,24 @@ describe("Telegram groups: pages", () => {
           title: "Welcome",
           tag: "7m",
           steps: [{ name: "Start" }, { name: "Start" }, { name: "Close", note: "everyone" }],
-          parts: [{ title: "Test part", steps: [{ name: "Hello" }] }],
+          parts: [{ title: "Test part", steps: [{ name: "Hello" }], song_id: "testentry02" }],
+          song_id: "testentry01",
         },
       }),
     );
     const rowA = stepped.page.blocks[0]!.rows.find((r) => r.id === "a")!;
     expect(rowA.steps).toEqual([{ name: "Start" }, { name: "Start" }, { name: "Close", note: "everyone" }]);
     expect(rowA.parts![0]!.steps).toEqual([{ name: "Hello" }]);
+    // Which entry of the group's shared list a row and a part are (decision "A row knows
+    // its entry") is kept; one that is not an id is refused.
+    expect(rowA.song_id).toBe("testentry01");
+    expect(rowA.parts![0]!.song_id).toBe("testentry02");
+    for (const bad of ["short", "has space 1", "x".repeat(41)]) {
+      const row = { id: "a", title: "Welcome", song_id: bad };
+      expect((await edit(await anu(), { kind: "set", row })).status).toBe(400);
+      const part = { id: "a", title: "Welcome", parts: [{ title: "Test part", song_id: bad }] };
+      expect((await edit(await anu(), { kind: "set", row: part })).status).toBe(400);
+    }
     const step = (steps: unknown) => ({ kind: "set", row: { id: "a", title: "Welcome", tag: "7m", steps } });
     expect((await edit(await biju(), step([{ name: "Start" }]))).status).toBe(404);
     for (const bad of [

@@ -7497,7 +7497,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       }
       const next = { ...row };
-      if (now) next.title = now.slice(0, 80);
+      if (now && now.slice(0, 80) !== row.title) {
+        next.title = now.slice(0, 80);
+        // Another title is another thing: it is no longer that entry of the shared list.
+        delete next.song_id;
+      }
       for (const k of ["sub", "tag"] as const)
         if (has(k)) {
           const v = str(a[k], k === "tag" ? 12 : 80);

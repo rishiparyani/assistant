@@ -2136,3 +2136,19 @@ The owner, through another session: "let's find a way to have arrangements like 
 - Changed by whoever may change the list (everyone in the group but its guests): in the row's form, a line each, a note after " - ". By `telegram_page_update` on the row. By the bot's `change_page` with `steps` as words (`stepsFrom`), all of them at once, `none` to take them off; it reads them with the page in full.
 - A part's steps are kept by the form but set only by `telegram_page_update` for now.
 - They live on the row. When a group has one list of its things to draw rows from (not built yet), the steps move onto the thing and a row may keep its own.
+
+## 2026-12-17: A row knows its entry
+
+The owner is building a songbook app for phones in another repository (`rishiparyani/Gigbook`) and picked this Worker to serve it (through another session: "yes" to sending the server side here; the open points settled by that session on his "Use your judgement for the few that need my approval. I'll check later"). Its contract is that repository's `docs/api-contract.md`. The build order, each step live on its own:
+
+1. A row of a list, and a part of a row, may carry `song_id`: which entry of the group's shared list it is (this step).
+2. The group's shared list of entries inside the group's own object, with a change counter.
+3. A sign-in for the app (a one-time code from the bot, then a token kept hashed). A new way in: it is built and reviewed, and merged only on the owner's own OK.
+4. Writes from the app, through the page's own path for a list.
+5. The page shows a linked entry's details on its row.
+
+For this step:
+
+- `song_id` is 8 to 40 letters, digits, - and _ (made on a device). The page shows nothing of it.
+- It stays while the title stays: the page's form and the bot's `change_page` keep it when the title is as it was, and drop it when the title changes (another title is another thing). A part the same.
+- The steps of an entry will live on the entry; a row's own `steps` win for that day (the owner's earlier "attached to a song").

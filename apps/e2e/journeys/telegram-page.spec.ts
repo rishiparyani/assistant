@@ -442,9 +442,16 @@ test("a part of a list row keeps its note and link when it is given another name
     {
       id: "a",
       title: "Test starters",
+      song_id: "testentry01",
       parts: [
-        { title: "Test soup", tag: "5m", note: "Test note", url: "https://example.test/soup" },
-        { title: "Test salad", sub: "Test line" },
+        {
+          title: "Test soup",
+          tag: "5m",
+          note: "Test note",
+          url: "https://example.test/soup",
+          song_id: "testentry02",
+        },
+        { title: "Test salad", sub: "Test line", song_id: "testentry03" },
         { title: "Test salad", url: "https://example.test/second" },
         { title: "Test bread | butter", tag: "2m" },
       ],
@@ -470,7 +477,14 @@ test("a part of a list row keeps its note and link when it is given another name
   await page.getByRole("button", { name: "Edit" }).first().click();
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => (rows[0]!.parts as { url?: string }[])[2]?.url).toBe("https://example.test/second");
-  expect((rows[0]!.parts as { sub?: string }[])[1]).toEqual({ title: "Test salad", sub: "Test line" });
+  expect((rows[0]!.parts as { sub?: string }[])[1]).toEqual({
+    title: "Test salad",
+    sub: "Test line",
+    song_id: "testentry03",
+  });
+  // Which entry of the shared list a row and a part are is not shown, and is kept.
+  expect(rows[0]!.song_id).toBe("testentry01");
+  expect((rows[0]!.parts as { song_id?: string }[])[0]!.song_id).toBe("testentry02");
   // A bar in a part's title stays in the title.
   expect((rows[0]!.parts as unknown[])[3]).toEqual({ title: "Test bread | butter", tag: "2m" });
   await page.getByRole("button", { name: "Edit" }).first().click();
@@ -478,9 +492,16 @@ test("a part of a list row keeps its note and link when it is given another name
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Test broth")).toBeVisible();
   expect(rows[0]!.parts).toEqual([
+    // Under another name it is another thing: no longer that entry.
     { title: "Test broth", tag: "5m", note: "Test note", url: "https://example.test/soup" },
-    { title: "Test salad", sub: "Test line" },
+    { title: "Test salad", sub: "Test line", song_id: "testentry03" },
   ]);
+  expect(rows[0]!.song_id).toBe("testentry01");
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByLabel(/^Title/).fill("Test mains");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Test mains")).toBeVisible();
+  expect(rows[0]!.song_id).toBeUndefined();
   await expectNoSideways(page);
 });
 
