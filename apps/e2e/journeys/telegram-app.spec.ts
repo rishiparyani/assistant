@@ -141,9 +141,16 @@ const small = () => ({
     },
   ],
 });
+/** Out of a view, back to the page's tiles. */
+const allSections = (page: Page) => page.getByRole("button", { name: "All sections" });
+/** Opens one of a page's views from its tile (going back to the tiles first when in a view). */
+async function openView(page: Page, name: string | RegExp): Promise<void> {
+  if (await allSections(page).isVisible()) await allSections(page).click();
+  await page.locator(".tile", { hasText: name }).click();
+}
 const asked = (route: Route) => route.request().postDataJSON() as Record<string, unknown>;
 
-test("a page with tabs: the first view sums the others up, with a countdown to the day and to the next thing", async ({
+test("a page with views opens on a tile for each, the pressing ones first, with a countdown to the day and to the next thing", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -170,25 +177,44 @@ test("a page with tabs: the first view sums the others up, with a countdown to t
   await expect(main.locator(".p")).toHaveText("In 4 days");
   await expect(next).toContainText(/In 23 h 2\d min/);
 
-  // The tabs, each with what waits on this person; the first view's tiles open them.
-  const tab = (name: RegExp) => page.getByRole("tab", { name });
-  await expect(tab(/Overview/)).toHaveAttribute("aria-selected", "true");
-  await expect(tab(/Who is coming/)).toContainText("1");
-  await expect(tab(/To do/)).toContainText("2");
+  // Nothing but the top and the tiles: every part of the page is inside one, the ones that
+  // wait on this person first (an answer, then things to do), the rest as the page has them.
+  const tiles = page.locator(".tile");
+  await expect(tiles.locator(".k")).toHaveText(["Who is coming", "To do", "Coming up", "Plan", "Order"]);
+  await expect(page.locator(".pane > *:not(.tiles):not(.foot)")).toHaveCount(0);
   await expect(page.getByText("Doors at six")).toBeVisible();
-  await expect(page.getByText("Test bread")).toBeHidden();
-  await expect(page.locator(".line.past")).toContainText("Test tidy-up");
+  await expect(page.locator(".card")).toHaveCount(0);
+  // Each says what is in it, and what waits is counted and marked.
+  const tile = (name: string) => page.locator(".tile", { hasText: name });
+  await expect(tile("Who is coming")).toHaveClass(/due/);
+  await expect(tile("Who is coming")).toContainText("Waiting for your answer");
+  await expect(tile("Who is coming").locator("i")).toHaveText("1");
+  await expect(tile("To do")).toContainText("Next: Test");
+  await expect(tile("To do")).toContainText("1 of 3 done");
+  await expect(tile("To do").locator("i")).toHaveText("2");
+  await expect(tile("Coming up")).toContainText("Next: Test set-up");
+  await expect(tile("Coming up")).toContainText("Test Room");
+  await expect(tile("Coming up")).not.toHaveClass(/due/);
+  await expect(tile("Plan")).toContainText("Doors at six");
+  await expect(tile("Order")).toContainText("2 rows");
+  await expect(allSections(page)).toBeHidden();
   await expectNoSideways(page);
-  await page.locator(".tile", { hasText: "To do" }).click();
-  await expect(tab(/To do/)).toHaveAttribute("aria-selected", "true");
+  // A part with no view named is a view by its heading.
+  await openView(page, "Coming up");
+  await expect(page.locator(".line.past")).toContainText("Test tidy-up");
+  await expect(page.locator(".tile")).toHaveCount(0);
+  await openView(page, "To do");
   await expect(page.getByText("2 of 3 to go")).toBeVisible();
   await expect(page.getByText("Test Bela · 5 h ago")).toBeVisible();
   await expect(page.getByText("Doors at six")).toBeHidden();
   // A long word with no spaces stays inside the screen.
   await expectNoSideways(page);
+  // Telegram's own back button goes back to the tiles too.
+  await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
+  await expect(tiles).toHaveCount(5);
 
   // The polls of the topic as they stand; answering is done in the chat, where the poll is.
-  await tab(/Who is coming/).click();
+  await openView(page, "Who is coming");
   const first = page.locator(".card", { hasText: "Coming to set up?" });
   await expect(first).toContainText("2 of 4 answered");
   await expect(first).toContainText("Not answered yet: you, Test Esha");
@@ -202,8 +228,12 @@ test("a page with tabs: the first view sums the others up, with a countdown to t
   await expect(second.getByRole("button", { name: "Change my answer in the chat" })).toBeVisible();
   await expectNoSideways(page);
 
-  // The list: who it is for, the spare rows under their own name and letter, links on a part.
-  await tab(/Order/).click();
+  // The list opens large straight from its tile; closed, it is the list as ever: who it is
+  // for, the spare rows under their own name and letter, links on a part.
+  await openView(page, "Order");
+  await expect(page.locator(".bigview .row").first()).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.locator(".bigview")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Test Bela", exact: true })).toContainText("host");
   await expect(page.locator(".head")).toContainText("Backup");
   await expect(page.locator(".row.sp .num")).toHaveText("B1");
@@ -214,13 +244,13 @@ test("a page with tabs: the first view sums the others up, with a countdown to t
   await expect(page.locator(".tags")).toHaveText("20m · 30m");
   await page.getByRole("button", { name: "Compact" }).click();
   await expectNoSideways(page);
-  // Under a tab the top is only the name and how long is left.
+  // In a view the top is only the name and how long is left.
   await expect(page.locator(".hero.small .eta")).toHaveText(/^\d+d \d+h$/);
   await expect(page.locator(".when")).toHaveCount(0);
   // The large view: a tap says where things have got to and what came before steps back; it
   // is still so when the page is drawn again from a fresh answer, and the same tap takes it off.
   await page.getByRole("button", { name: "Big view" }).click();
-  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(allSections(page)).toHaveCount(0);
   const rows = page.locator(".bigview .row");
   await rows.nth(1).click();
   await expect(rows.nth(1)).toHaveClass(/now/);
@@ -232,9 +262,10 @@ test("a page with tabs: the first view sums the others up, with a countdown to t
   await expectNoSideways(page);
   await page.getByRole("button", { name: "Close" }).click();
 
-  // The tab stays picked when the page is drawn again from a fresh answer.
+  // The view stays open when the page is drawn again from a fresh answer.
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(tab(/Order/)).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Test Bela", exact: true })).toBeVisible();
+  await expect(allSections(page)).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -243,7 +274,7 @@ test("a page with no tabs is one view, and follows Telegram's dark colours", asy
   await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: small() } }));
   await page.goto("/api/telegram/app");
   await expect(page.getByRole("button", { name: /Test rug/ })).toBeVisible();
-  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(allSections(page)).toHaveCount(0);
   await expect(page.locator(".tile")).toHaveCount(0);
   await expect(page.locator("html")).toHaveClass("dark");
   await expectNoSideways(page);
@@ -264,7 +295,7 @@ test("a tick the app could not take just then is tried again by itself, and says
     await route.fulfill({ json: { page: big(done) } });
   });
   await page.goto("/api/telegram/app");
-  await page.getByRole("tab", { name: /To do/ }).click();
+  await openView(page, "To do");
   const bread = page.getByRole("button", { name: /Test bread/ });
   await bread.click();
   await expect(bread).toContainText("Saving");
@@ -272,10 +303,11 @@ test("a tick the app could not take just then is tried again by itself, and says
   await expect(bread).toHaveAttribute("aria-pressed", "true");
   expect(tries).toBe(2);
   await expect(page.getByRole("status")).toHaveCount(0);
-  // The word goes after a moment; the tick stays, and so does the tab.
+  // The word goes after a moment; the tick stays, and so does the view.
   await expect(bread).not.toContainText("Saved");
   await expect(bread).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("tab", { name: /To do/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".card", { hasText: "To bring" })).toBeVisible();
+  await expect(allSections(page)).toBeVisible();
 });
 
 test("an answer under a post in the chat is given on the page: one tap, saved, and a late answer changes nothing", async ({
@@ -324,10 +356,9 @@ test("an answer under a post in the chat is given on the page: one tap, saved, a
     await route.fulfill({ json: { page: shown() } });
   });
   await page.goto("/api/telegram/app");
-  // Not answered yet: the tab says one thing waits.
-  const tab = page.getByRole("tab", { name: /Who is coming/ });
-  await expect(tab).toContainText("1");
-  await tab.click();
+  // Not answered yet: the tile says one thing waits.
+  await expect(page.locator(".tile", { hasText: "Who is coming" }).locator("i")).toHaveText("1");
+  await openView(page, "Who is coming");
   await expect(page.getByText("1 of 3 answered")).toBeVisible();
   await expect(page.getByText("Not answered yet: you, Test Esha")).toBeVisible();
   const yes = page.getByRole("button", { name: /I'm in/ });
@@ -386,7 +417,7 @@ test("moving to another of the group's pages: not while a tick is still saving, 
     });
   });
   await page.goto("/api/telegram/app");
-  await page.getByRole("tab", { name: /To do/ }).click();
+  await openView(page, "To do");
   await page.getByRole("button", { name: /Test bread/ }).click();
   await expect.poll(() => release !== null).toBe(true);
 
@@ -408,7 +439,7 @@ test("moving to another of the group's pages: not while a tick is still saving, 
     .getByRole("button", { name: /Test picnic/ })
     .click();
   await expect(page.getByRole("heading", { name: "Test picnic" })).toBeVisible();
-  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(allSections(page)).toHaveCount(0);
   expect(pages.at(-1)).toBe("P2");
   expect(await page.evaluate(() => (window as unknown as { __tg: { shown: boolean } }).__tg.shown)).toBe(
     true,
@@ -419,10 +450,11 @@ test("moving to another of the group's pages: not while a tick is still saving, 
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect.poll(() => pages.filter((p) => p === "P2").length).toBeGreaterThan(1);
   await expect(page.getByRole("heading", { name: "Test picnic" })).toBeVisible();
-  // Back, by Telegram's button: the first page again, with its tab as it was left.
+  // Back, by Telegram's button: the first page again, on the view it was left on.
   await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
   await expect(page.getByRole("heading", { name: "Test weekend at the hall" })).toBeVisible();
-  await expect(page.getByRole("tab", { name: /To do/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".card", { hasText: "To bring" })).toBeVisible();
+  await expect(allSections(page)).toBeVisible();
   expect(pages.at(-1)).toBeNull();
 });
 
@@ -453,7 +485,8 @@ test("a row being changed on one page is not carried to another page with a list
     return route.fulfill({ json: { page: other() } });
   });
   await page.goto("/api/telegram/app");
-  await page.getByRole("tab", { name: /Order/ }).click();
+  await openView(page, "Order");
+  await page.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Edit" }).first().click();
   await page.getByLabel("Title", { exact: true }).fill("Test soup, typed on the first page");
 
@@ -484,7 +517,7 @@ test("the page looks again by itself; when that fails it keeps what it has and s
     return fail ? route.abort() : route.fulfill({ json: { page: big(done) } });
   });
   await page.goto("/api/telegram/app");
-  await page.getByRole("tab", { name: /To do/ }).click();
+  await openView(page, "To do");
   await expect(page.getByText("3 of 3 to go")).toBeVisible();
   await expect(page.getByText("Up to date")).toBeVisible();
   // Someone else ticks a thing: within half a minute it shows here, untouched.
@@ -519,7 +552,8 @@ test("a list goes out as a sheet to print through a link the app makes", async (
       : route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Try again." } } });
   });
   await page.goto("/api/telegram/app");
-  await page.getByRole("tab", { name: /Order/ }).click();
+  await openView(page, "Order");
+  await page.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "PDF" }).click();
   await expect(page.getByRole("status")).toContainText("Couldn't make the PDF");
   ok = true;
@@ -931,21 +965,49 @@ test("a photo whose sending goes silent is not waited on for ever: it is picked 
   await expect(page.locator(".up")).toHaveCount(0);
 });
 
-test("the bar of tabs: every name whole, every tab its own drawing, and moved sideways when there are too many to fit", async ({
+test("the tiles: two across, every name whole, a link out in the top, a list near its day moved up and opened large", async ({
   page,
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.install({ time: NOW });
   await telegram(page);
-  const blocks = (names: string[]) => [
-    { type: "lines", heading: "Plan", items: ["Doors at six"] },
+  const blocks = (names: string[], rows: { id: string; title: string }[]) => [
+    { type: "header", at: at(99.5 * HOUR), place: "Test Hall" },
+    { type: "lines", heading: "Plan", items: ["Doors at six", "Bring a dish", "Lights off by ten"] },
+    { type: "button", text: "Book a seat", url: "https://example.com/seat" },
     { type: "polls", heading: "Who is coming", tab: names[0], polls: [] },
-    { type: "checklist", key: "todo", heading: "To do", tab: names[1], items: ticks(new Set()) },
-    { type: "list", key: "order", heading: "Order", tab: names[2], rows: [{ id: "a", title: "Test soup" }] },
-    { type: "lines", heading: "Needs", tab: names[3], items: ["Tables: two"] },
+    { type: "checklist", key: "todo", heading: "To do", tab: names[1], items: [] },
+    { type: "list", key: "order", heading: "Order", tab: names[2], rows },
+    {
+      type: "own",
+      key: "needs",
+      heading: "Needs",
+      tab: names[3],
+      add: "Add mine",
+      can_add: false,
+      people: [],
+    },
     { type: "media", key: "shots", heading: "Photos", tab: names[4], can_add: false, items: [] },
+    {
+      type: "own",
+      key: "guests",
+      heading: "Who I am bringing",
+      add: "Add mine",
+      count: true,
+      can_add: false,
+      people: [
+        { name: "Test Ada", items: ["Test Uma", "Test Vik"] },
+        { name: "Test Bela", items: ["Test Wim"] },
+      ],
+    },
   ];
-  let names = ["Who's in", "To do", "Setlist", "Rider", "Photos"];
+  let names = ["Who's in", "To do", "Order", "Needs", "Photos"];
+  let rows = [
+    { id: "a", title: "Test soup" },
+    { id: "b", title: "Test rice" },
+  ];
+  let reminders: unknown = undefined;
   await page.route("**/api/telegram/app/page", (route) =>
     route.fulfill({
       json: {
@@ -954,90 +1016,121 @@ test("the bar of tabs: every name whole, every tab its own drawing, and moved si
           title: "Test weekend",
           group: "Test group",
           updated_at: at(0),
-          blocks: blocks(names),
+          reminders,
+          blocks: blocks(names, rows),
         },
       },
     }),
   );
   await page.goto("/api/telegram/app");
-  const tabs = page.getByRole("tab");
-  await expect(tabs).toHaveCount(6);
+  const tiles = page.locator(".tile");
+  // More views than the five that may be named: a part with a heading is one by itself.
+  await expect(tiles.locator(".k")).toHaveText(["Plan", ...names, "Who I am bringing"]);
   const look = () =>
-    tabs.evaluateAll((all) =>
+    tiles.evaluateAll((all) =>
       all.map((t) => {
-        const words = t.querySelector("span")!;
+        const words = t.querySelector(".k")!;
         const box = t.getBoundingClientRect();
         return {
           name: words.textContent,
           cut: words.scrollWidth > words.clientWidth + 1 || words.getBoundingClientRect().width < 4,
-          drawing: t.querySelector("path")!.getAttribute("d"),
           w: box.width,
           h: box.height,
           left: box.left,
           right: box.right,
+          top: box.top,
         };
       }),
     );
-  // Six at phone width: all in view at once, each name whole, each big enough to tap, no two drawings the same.
-  for (const pick of ["Overview", "Rider", "Photos"]) {
-    await page.getByRole("tab", { name: pick }).click();
-    await expect(page.getByRole("tab", { name: pick })).toHaveAttribute("aria-selected", "true");
-    const seen = await look();
-    expect(seen.map((t) => t.name)).toEqual(["Overview", ...names]);
-    for (const t of seen) {
-      expect(t.cut, t.name!).toBe(false);
-      expect(t.w).toBeGreaterThanOrEqual(44);
-      expect(t.h).toBeGreaterThanOrEqual(44);
-      expect(t.left).toBeGreaterThanOrEqual(0);
-      expect(t.right).toBeLessThanOrEqual(390);
-    }
-    expect(new Set(seen.map((t) => t.drawing)).size).toBe(6);
+  let seen = await look();
+  for (const t of seen) {
+    expect(t.cut, t.name!).toBe(false);
+    expect(t.w).toBeGreaterThanOrEqual(150);
+    expect(t.h).toBeGreaterThanOrEqual(44);
+    expect(t.left).toBeGreaterThanOrEqual(0);
+    expect(t.right).toBeLessThanOrEqual(390);
   }
+  // Two across.
+  expect(seen[0].top).toBe(seen[1].top);
+  expect(seen[2].top).toBeGreaterThan(seen[0].top);
+  // What each holds, in a few words; an empty one says so.
+  const tile = (name: string) => page.locator(".tile", { hasText: name });
+  await expect(tile("Plan")).toContainText("Doors at six");
+  await expect(tile("Plan")).toContainText("+1 more");
+  await expect(tile("Order")).toContainText("2 rows");
+  await expect(tile("Order")).toContainText("From Test soup to Test rice");
+  await expect(tile("Who I am bringing")).toContainText("3 in all");
+  await expect(tile("Who I am bringing")).toContainText("From Test Ada, Test Bela");
+  await expect(tile("Needs")).toContainText("Nothing added yet");
+  await expect(tile("Photos")).toContainText("Nothing added yet");
+  await expect(page.locator(".tile.due")).toHaveCount(0);
+  // The link out is pressed, not read: it is in the top, not a tile and not under them.
+  const seat = page.locator(".hero").getByRole("button", { name: "Book a seat" });
+  await expect(seat).toBeVisible();
+  await seat.click();
+  expect(await page.evaluate(() => (window as unknown as { __tg: { links: string[] } }).__tg.links)).toEqual([
+    "https://example.com/seat",
+  ]);
+  await expect(page.locator(".pane").getByRole("button", { name: "Book a seat" })).toHaveCount(0);
   await expectNoSideways(page);
 
-  // While something is being typed the bar is put away, and comes back after.
+  // A list with rows opens large straight from its tile; closed, it is its view.
+  await tile("Order").click();
+  await expect(page.locator(".bigview .row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.locator(".bigview")).toHaveCount(0);
+  await expect(page.getByText("Test soup")).toBeVisible();
+  // While something is being typed the way back is put away, and comes back after.
   await page.evaluate(() => document.querySelector("main")!.classList.add("typing"));
-  await expect(page.getByRole("tablist")).toBeHidden();
+  await expect(allSections(page)).toBeHidden();
   await page.evaluate(() => document.querySelector("main")!.classList.remove("typing"));
-  await expect(page.getByRole("tablist")).toBeVisible();
+  const home = await allSections(page).boundingBox();
+  expect(home!.height).toBeGreaterThanOrEqual(44);
+  await allSections(page).click();
+  await expect(tiles).toHaveCount(7);
 
-  // Long names, and two views that start with the same kind of thing: still whole, still each its own
-  // drawing; the bar is moved sideways, and the one picked is brought into view.
+  // Within three days of the page's day the list comes first; with settings to open, the
+  // link shares the top with the way to them.
+  reminders = { items: ["m60"], can_set: true };
+  await page.clock.fastForward(40 * HOUR);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(tiles.locator(".k").first()).toHaveText("Order");
+  await expect(page.locator(".hero .acts").getByRole("button", { name: "Settings" })).toBeVisible();
+  await expect(page.locator(".hero .acts").getByRole("button", { name: "Book a seat" })).toBeVisible();
+  await expectNoSideways(page);
+
+  // A view that is open when its part is taken off the page: the tiles again, nothing broken.
+  await openView(page, "Needs");
+  await expect(allSections(page)).toBeVisible();
+  names = ["Who's in", "To do", "Order", "Gone by another name", "Photos"];
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(tiles.locator(".k")).toContainText(["Gone by another name"]);
+  await expect(allSections(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __tg: { shown: boolean } }).__tg.shown)).toBe(
+    false,
+  );
+
+  // Long names stay whole (on more lines), and an empty list opens as its view, not large.
   names = [
     "Everyone who is coming",
     "Things to do before",
     "The order of the day",
     "What the hall needs",
-    "More that it needs",
+    "Averyveryverylongwordwithnospacesatall",
   ];
-  await page.unroute("**/api/telegram/app/page");
-  await page.route("**/api/telegram/app/page", (route) =>
-    route.fulfill({
-      json: {
-        page: {
-          id: "p1",
-          title: "Test weekend",
-          group: "Test group",
-          updated_at: at(1),
-          blocks: blocks(names).map((b) =>
-            b.type === "media" ? { type: "lines", heading: "More", tab: names[4], items: ["Chairs"] } : b,
-          ),
-        },
-      },
-    }),
-  );
+  rows = [];
   await page.reload();
-  await expect(tabs).toHaveCount(6);
-  const last = page.getByRole("tab", { name: "More that it needs" });
-  await last.scrollIntoViewIfNeeded();
-  await last.click();
-  await expect(page.getByText("Chairs")).toBeVisible();
-  const seen = await look();
-  for (const t of seen) expect(t.cut, t.name!).toBe(false);
-  expect(new Set(seen.map((t) => t.drawing)).size).toBe(6);
-  const mine = seen.find((t) => t.name === "More that it needs")!;
-  expect(mine.left).toBeGreaterThanOrEqual(0);
-  expect(mine.right).toBeLessThanOrEqual(390);
+  await expect(tiles).toHaveCount(7);
+  seen = await look();
+  for (const t of seen) {
+    expect(t.cut, t.name!).toBe(false);
+    expect(t.left).toBeGreaterThanOrEqual(0);
+    expect(t.right).toBeLessThanOrEqual(390);
+  }
+  await expectNoSideways(page);
+  await tile("The order of the day").click();
+  await expect(page.locator(".bigview")).toHaveCount(0);
+  await expect(allSections(page)).toBeVisible();
   await expectNoSideways(page);
   expect(errors).toEqual([]);
 });
@@ -2990,10 +3083,11 @@ test("a link that names a view opens the page on it, once; another page opens as
   });
   await start("n100_01M9XT6RZGJNJ52MBDYBV61V7K_t2");
   await page.goto("/api/telegram/app");
-  await expect(page.getByRole("tab", { name: /Costs/ })).toHaveAttribute("aria-selected", "true");
+  await expect(allSections(page)).toBeVisible();
+  await expect(page.locator(".card")).toHaveCount(1);
   await expect(page.locator("main")).toContainText("Test cost words");
   // Another view picked stays picked when the page is read again: the link speaks once.
-  await page.getByRole("tab", { name: /Plan/ }).click();
+  await openView(page, "Plan");
   await expect(page.locator("main")).toContainText("Test plan words");
   // Another page of the group opens on its first view: the link named a view of the first only.
   await page.getByRole("button", { name: /Test group/ }).click();
@@ -3002,8 +3096,8 @@ test("a link that names a view opens the page on it, once; another page opens as
     .getByRole("button", { name: /Test other page/ })
     .click();
   await expect(page.locator("h1")).toContainText("Test second");
-  await expect(page.locator("main")).toContainText("Test first words");
-  await expect(page.locator("main")).not.toContainText("Test cost words");
+  await expect(page.locator(".tile")).toHaveCount(3);
+  await expect(allSections(page)).toHaveCount(0);
 });
 
 test("a link that names a view the page does not have opens its first view", async ({ page }) => {
@@ -3035,7 +3129,8 @@ test("a link that names a view the page does not have opens its first view", asy
   );
   await page.goto("/api/telegram/app");
   await expect(page.locator("main")).toContainText("Test first words");
-  await expect(page.getByRole("tab", { name: /Plan/ })).toHaveAttribute("aria-selected", "false");
+  await expect(allSections(page)).toHaveCount(0);
+  await expect(page.locator(".tile")).toHaveCount(2);
 });
 
 test("amounts not confirmed yet: shown as an estimate, nobody told to pay, confirmed with the final amount", async ({
@@ -3556,10 +3651,10 @@ test("tips on the page that lists the others: each thing with its picture and st
   await page.waitForTimeout(450);
   await card.getByRole("button", { name: "Read the notes" }).click();
   await page.getByRole("dialog", { name: "Read the notes" }).getByRole("button", { name: "Show me" }).click();
-  await expect(page.getByRole("tab", { name: /Notes/ })).toHaveAttribute("aria-selected", "true");
+  await expect(allSections(page)).toBeVisible();
   await expect(page.locator("main")).toContainText("Test home note");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.getByRole("tab").first().click();
+  await allSections(page).click();
   await expect(card).toBeVisible();
 
   // The picture can't be had: the words stay, and nothing broken is drawn.
@@ -3578,7 +3673,8 @@ test("tips on the page that lists the others: each thing with its picture and st
   await card.getByRole("button", { name: "Tick things off" }).click();
   await sheet.getByRole("button", { name: "Show me" }).click();
   await expect(page.locator("h1")).toContainText("Test fair");
-  await expect(page.getByRole("tab", { name: /Costs/ })).toHaveAttribute("aria-selected", "true");
+  await expect(allSections(page)).toBeVisible();
+  await expect(page.locator(".card")).toHaveCount(1);
   await expect(page.locator("main")).toContainText("Test cost words");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 

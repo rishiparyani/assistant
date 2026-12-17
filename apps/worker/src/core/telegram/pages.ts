@@ -22,7 +22,7 @@ import {
 
 /**
  * Every block may name a `tab`: blocks with the same name are shown together under it, and a
- * page with tabs gets a bar to move between them. Blocks with none are the page's first view.
+ * page with tabs opens on a tile for each of its views (a block with no tab is a view by its heading).
  */
 type Tab = { tab?: string };
 

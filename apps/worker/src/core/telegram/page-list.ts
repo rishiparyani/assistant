@@ -607,6 +607,8 @@ function PageList(h) {
       ui = {};
       lock = null;
     },
+    /** Shows a list large, as its own button does. */
+    open: function (b) { big(b, true); },
     /** Puts the large view away. */
     close: function (b) { big(b, false); },
     /** The list shown large, if one is: the page then shows only it. */

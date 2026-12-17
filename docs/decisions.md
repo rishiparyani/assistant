@@ -2114,3 +2114,15 @@ The owner (through another session, "Yes, send it" to the plan; "If the picture 
 - **Only what the pages have.** A thing no page of the group offers as they stand is not shown by any of the three.
 - **The words never wait on the picture.** When Telegram can't fetch it, the steps go out alone; on the page a picture that can't be had is left out.
 - Remake the pictures when the look of the page app changes; they are not made in CI.
+
+## 2026-12-17: Tiles for a way in
+
+The owner, through another session, on the bar at the foot of a page being out of room: "Tiles but if we are doing tiles, nothing should be below tiles and everything should be inside them and tiles should be as informative as possible", then "Add all three" (a link out in the top, the pressing tiles first, two across) and "Add stage view, build it". He chose it from a working preview of six layouts.
+
+- A page with any `tab` opens on its top and a tile for each view, two across, and nothing else; the bar is gone. A page with no tab is one view, as before.
+- On such a page every part is in a view: a block with no tab is a view by its heading, and one with neither goes with the block before it. Two kinds stay on the first view: a button with no heading (it sits in the top, beside Settings) and a `pages` block (the way between pages).
+- A tile says what its view holds in up to three lines (what is next to do, who answered and who is awaited, the next date, counts, who shares). What waits on the person looking is counted on it and it is edged.
+- Order: a view waiting for this person's answer, then one with things still to do, then one others have yet to answer, then a list once the page's day is three days off or nearer; the rest as the page has them. This is one rule for every page, from the kinds of block, not from any page's words.
+- A list with rows opens large straight from its tile; closing it leaves its ordinary view.
+- In a view one button at the foot ("All sections") and Telegram's back button go back to the tiles.
+- The limit of five tab names on a page stays; headings make the other views.
