@@ -2023,3 +2023,12 @@ The owner, through another session (2026-12-16): "this needs to be like a templa
 ## 2026-12-17: A voice's description up to 2,000 characters
 
 The owner, through another session: "Raise it to 2,000" (it was 600, and one voice stood at 596). `telegram_persona_set` takes a `style` of up to 2,000 characters; it goes whole into each answer's instructions, which adds a little to what an answer costs. Nothing else checks its length.
+
+## 2026-12-17: Short things at the top of a page
+
+The owner, through another session: "Dress code should also be there in the page. By default casual but for this gig it's formals", then "Dress code should be represented different" and, of two looks offered, "Header badge".
+
+- **Built as a general part, not as a dress code** (rule 15): the header takes `facts`, up to four, each `{label, text, usual, icon}`. What they are for is the page's own words; the dress code is one of them, written by whoever sets the page up. The app has no default words of its own: "Casual" is the fact's `usual` on the pages and patterns that want it.
+- **Drawn** as badges under the moment and place (`hero` in page-html.ts): the icon (one of eight) and the words, or the label in small letters where no icon is given.
+- **Changed** by anyone in the group but its guests: a tap on the badge opens a sheet with its words (and "Back to" its `usual`), sent through `/mark` under `#fact:<label>` with the person's own order per fact; or asked of the bot (`change_page`, `part` top, `was` the label, `now` the words). `setFact` in the group's object is the one place for both; kept in the activity as kind `fact`, told to the group where the page says so, and the audit line holds no words.
+- **In a pattern** a fact goes back to its `usual`; **in a form's page** one that came to nothing reads its `usual`, or is left out.

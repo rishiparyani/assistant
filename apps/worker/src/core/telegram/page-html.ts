@@ -179,6 +179,12 @@ input.clock, select.clock { display: block; width: 100%; min-height: 56px; margi
 .facts { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
 .fact { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; }
 .fact .ic { margin-top: 2px; width: 18px; height: 18px; opacity: 0.8; }
+.badges { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+.badge { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 32px; padding: 5px 12px; border-radius: 16px; background: rgba(255, 255, 255, 0.16); color: inherit; font-size: 14px; font-weight: 600; text-align: left; }
+button.badge { min-height: 44px; border-radius: 22px; }
+.badge .ic { flex: 0 0 16px; width: 16px; height: 16px; opacity: 0.85; }
+.badge small { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.75; }
+.badge span { min-width: 0; overflow-wrap: anywhere; }
 .when { margin-top: 18px; }
 .digits { display: flex; gap: 8px; }
 .dg { flex: 1 1 0; min-width: 0; padding: 12px 6px 10px; border-radius: 18px; text-align: center; background: rgba(255, 255, 255, 0.13); border: 1px solid rgba(255, 255, 255, 0.16); }
@@ -401,6 +407,9 @@ const SCRIPT = String.raw`
     bin: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
     gear: "M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
     bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0",
+    shirt: "M9 4l3 2.5L15 4l5 3.5-2.5 3.5L16 10v10H8V10l-1.5 1L4 7.5z",
+    car: "M5 13l1.6-5h10.8L19 13M4 13h16v5H4zM7 18v2M17 18v2M7.5 15.5h.01M16.5 15.5h.01",
+    food: "M7 3v6a2 2 0 0 0 4 0V3M9 9v12M17 3c-2.2 2-2.2 7 0 9v9",
   };
   var SVG = "http://www.w3.org/2000/svg";
   function icon(name) {
@@ -816,7 +825,7 @@ const SCRIPT = String.raw`
     document.body.appendChild(sheet);
     back();
   }
-  var pend = {}, labelNow = null, timeNow = null, remNow = {}, editing = {};
+  var pend = {}, labelNow = null, timeNow = null, factNow = {}, remNow = {}, editing = {};
   function pick(cls, on, what, under, n, state, tap) {
     var li = el("li");
     var b = btn(null, "pick " + cls, tap);
@@ -1806,6 +1815,22 @@ const SCRIPT = String.raw`
       if (head.place) facts.appendChild(placeBtn(head.place, head.place_url, "fact where set", head.place_find));
       box.appendChild(facts);
     }
+    // Short things worth knowing at a glance, each a badge; those who may change one tap it.
+    if (head.facts && head.facts.length) {
+      var bd = el("div", null, "badges");
+      head.facts.forEach(function (f) {
+        var slot = "#fact:" + f.label.trim().replace(/\s+/g, " ").toLowerCase();
+        // Its words as they just set them, until the app answers.
+        var txt = factNow[slot] || f.text;
+        var b = head.can_fact ? btn(null, "badge", function () { haptic("tap"); factSheet(f, slot, txt); }) : el("div", null, "badge");
+        if (f.icon && ICONS[f.icon]) b.appendChild(icon(f.icon));
+        else b.appendChild(el("small", f.label));
+        b.appendChild(el("span", txt));
+        b.setAttribute("aria-label", (head.can_fact ? "Change " : "") + f.label + ": " + txt);
+        bd.appendChild(b);
+      });
+      box.appendChild(bd);
+    }
     if (at) box.appendChild(countdown(at, false));
     var next = nextEvent(page.blocks || [], at ? at.getTime() : 0);
     if (next) box.appendChild(countdown(new Date(next.t), true, next.item.title));
@@ -1931,6 +1956,37 @@ const SCRIPT = String.raw`
       if (l === now) r.appendChild(el("span", "Now", "here"));
       box.appendChild(r);
     });
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
+  // One of the short things at the top, to write its words afresh.
+  function factSheet(f, slot, now) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
+    var box = el("div", null, "sheet ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", f.label);
+    box.appendChild(el("h3", f.label));
+    var inp = el("input", null, "clock");
+    inp.type = "text"; inp.maxLength = 80; inp.value = now;
+    inp.setAttribute("aria-label", f.label);
+    box.appendChild(inp);
+    var save = function (v) {
+      v = v.trim().replace(/\s+/g, " ");
+      if (!v) return;
+      pages(false);
+      if (v === now) return;
+      factNow[slot] = v;
+      mark(slot, v, true);
+    };
+    if (f.usual && f.usual !== now) {
+      var row = el("div", null, "chips");
+      row.appendChild(btn("Back to " + f.usual, "chip", function () { save(f.usual); }));
+      box.appendChild(row);
+    }
+    box.appendChild(btn("Save", "go", function () { save(inp.value); }));
     sheet.appendChild(box);
     document.body.appendChild(sheet);
     back();
@@ -2226,7 +2282,7 @@ const SCRIPT = String.raw`
     cur = id === first ? null : id;
     late = null;
     pend = {};
-    labelNow = null; timeNow = null; remNow = {};
+    labelNow = null; timeNow = null; factNow = {}; remNow = {};
     lists.reset();
     window.scrollTo(0, 0);
     load(false);
@@ -2496,7 +2552,7 @@ const SCRIPT = String.raw`
     // No longer theirs to change, or gone: shown as it now is.
     if (bad) {
       pend = {};
-      labelNow = null; timeNow = null; remNow = {};
+      labelNow = null; timeNow = null; factNow = {}; remNow = {};
       listState = "";
       haptic("error");
       oops(bad === "gone" ? "That didn't save." : bad);
@@ -2510,13 +2566,13 @@ const SCRIPT = String.raw`
   var fade = null;
   function saved() {
     Object.keys(pend).forEach(function (k) { pend[k] = "saved"; });
-    labelNow = null; timeNow = null; remNow = {};
+    labelNow = null; timeNow = null; factNow = {}; remNow = {};
     if (listState) listState = "saved";
     clearTimeout(fade);
     fade = setTimeout(function () {
       if (waiting) return;
       pend = {};
-      labelNow = null; timeNow = null; remNow = {};
+      labelNow = null; timeNow = null; factNow = {}; remNow = {};
       listState = "";
       if (shown && !lists.busy()) draw(shown);
     }, 1800);
