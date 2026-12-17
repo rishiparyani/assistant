@@ -100,7 +100,10 @@ export const songbookRoutes = new Hono<AppEnv>()
     const got = await redeemMemberCode(c.env.DB, SONGBOOK_APP, body.data.code, body.data.device_name);
     if (!got)
       return fail(c, 400, "code_invalid", "That code isn't right or has run out. Ask the bot for a new one.");
-    return ok(c, { token: got.token, member: got.member, bands: await bandsOf(c, got.member) });
+    // The code is used up and the key made: the key is handed over whatever happens next.
+    // Should the groups not answer just now, the list is empty and the phone asks again (/me).
+    const bands = await bandsOf(c, got.member).catch(() => []);
+    return ok(c, { token: got.token, member: got.member, bands });
   })
   .get("/v1/me", async (c) => {
     const me = await who(c);

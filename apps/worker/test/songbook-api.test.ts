@@ -3,7 +3,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { call, json, signUp } from "./http.ts";
-import { fakeMembers, fakeNext, fakeSent, forgetMembers } from "../src/core/telegram/client.ts";
+import {
+  fakeMembers,
+  fakeMembersDown,
+  fakeNext,
+  fakeSent,
+  forgetMembers,
+} from "../src/core/telegram/client.ts";
 import { forgetTries } from "../src/core/telegram/member-keys.ts";
 import { groupLibraryName } from "../src/modules/music/objects/names.ts";
 import type { LibraryObject } from "../src/modules/music/objects/library.ts";
@@ -158,6 +164,27 @@ describe("the phone songbook app: signing in", () => {
     // A right code is not let through while slowed either.
     await inGroup(chat, anu, "/songbook");
     expect((await linkPhone(codeFor(anu)!)).status).toBe(429);
+  });
+
+  it("still hands the key over when Telegram can't be asked about the groups just then", async () => {
+    const { chat, anu, band } = await setUp("Down");
+    await inGroup(chat, anu, "/songbook");
+    const code = codeFor(anu)!;
+    forgetMembers();
+    fakeMembersDown.on = true;
+    let got: { token: string; bands: Band[] };
+    try {
+      const res = await linkPhone(code);
+      expect(res.status).toBe(200);
+      got = await json(res);
+      expect(got.bands).toEqual([]);
+      // Reading can't be decided while Telegram is silent: try again, never "not found".
+      expect((await get("/me", got.token)).status).toBe(503);
+      expect((await get(`/bands/${band}/snapshot`, got.token)).status).toBe(503);
+    } finally {
+      fakeMembersDown.on = false;
+    }
+    expect((await json<{ bands: Band[] }>(await get("/me", got.token))).bands).toHaveLength(1);
   });
 
   it("says so in the group when it can't write to the person, and leaves no code behind", async () => {
