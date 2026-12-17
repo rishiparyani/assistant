@@ -2104,3 +2104,13 @@ The owner (through another session) approved: "/help builds itself from the feat
 - "/help" in a group adds "On this group's pages you can:" from it (twelve at most).
 - `telegram_features` gives the same to whoever linked the group, each thing with the pages that have it and a link that opens the page on the right view: a page link may end in `_t` and the view's place among the page's own. The page reads that once, for the page the link names; a view that is not there opens the first.
 - A new thing people can do on a page gets a line in this list in the same change. Pictures of each thing come next, made by the journeys on made-up data.
+
+## 2026-12-17: How-to pictures
+
+The owner (through another session, "Yes, send it" to the plan; "If the picture thing works, we can also guide users if the bot is asked"; "pictures will take time…what could be the solution for this?"): people should be shown how a thing is done on a group's pages, at once.
+
+- **Made ahead, shipped with the site.** Each thing in the one list (`features.ts`) has a picture of a made-up page with the thing to tap ringed, made by the robot browser (`apps/e2e/pictures`, `pnpm --filter @assistant/e2e pictures`) and kept in `apps/web/public/tips/<id>.jpg`. Never a real page or a real person; the amounts in the money pictures are made up. Telegram fetches a picture from the site's address itself, so sending one takes no AI and no upload. `apps/web/test/tips-pictures.test.ts` fails when a thing has no picture or a picture has no thing.
+- **Three ways to see one.** Whoever linked the group posts one with `telegram_feature_show` (the picture, the steps under it, a Show me button that opens a page that has the part, on its view). The bot posts one as an answer when its model picks the `show_how` tool, once for a message. The page that lists the others shows them as Tips with `tips: true` on its `pages` block; the money ones are never told to a guest.
+- **Only what the pages have.** A thing no page of the group offers as they stand is not shown by any of the three.
+- **The words never wait on the picture.** When Telegram can't fetch it, the steps go out alone; on the page a picture that can't be had is left out.
+- Remake the pictures when the look of the page app changes; they are not made in CI.

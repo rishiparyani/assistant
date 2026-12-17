@@ -19,7 +19,7 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError, toAppError } from "../objects/errors.ts";
-import { type FeatureSeen, featuresOf } from "./features.ts";
+import { FEATURES, type FeatureSeen, featurePicture, featuresOf, featureWords, tipsOf } from "./features.ts";
 import { isAdmin } from "../admin/service.ts";
 import { MEDIA_ROOT, type MediaEnv, type MediaStore, mediaKind, mediaName, openMedia } from "./media.ts";
 import {
@@ -38,6 +38,7 @@ import {
   pinMessage,
   setPinned,
   sendMessage,
+  sendPhoto,
   sendPoll,
   sendTyping,
   type Keyboard,
@@ -2419,10 +2420,116 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Words from the bot, under a picture when one is given. A picture Telegram would not take
+   * (it could not fetch it just then) never costs the words: they go out alone.
+   */
+  private async post(
+    chatId: string,
+    text: string,
+    replyTo: number | null,
+    topic: number | null,
+    keyboard: Keyboard | null,
+    photo?: string,
+  ): Promise<{ messageId: number; at: string }> {
+    if (photo)
+      try {
+        return await sendPhoto(this.env, chatId, photo, text, replyTo, topic, keyboard);
+      } catch (err) {
+        if (!(err instanceof TelegramError) || err.kind !== "refused") throw err;
+      }
+    return sendMessage(this.env, chatId, text, replyTo, topic, keyboard);
+  }
+
+  /** A thing the pages can do, as it is shown in the chat: its words, its picture, and a button to a page that has it. */
+  private featureShown(id: string): { text: string; photo: string; buttons: ButtonInput[] } | null {
+    const f = this.featuresNow().find((x) => x.id === id);
+    if (!f) return null;
+    const bot = getMeta(this.sql, "bot");
+    const chatId = getMeta(this.sql, "chat_id");
+    const page = f.pages[0]!;
+    return {
+      text: featureWords(f),
+      photo: featurePicture(this.env.BASE_URL, f.id),
+      buttons:
+        bot && chatId
+          ? [
+              {
+                text: "Show me",
+                url: `${pageLinkBase(bot, chatId)}${page.id}${page.tab ? `_t${page.tab}` : ""}`,
+              },
+            ]
+          : [],
+    };
+  }
+
+  /**
+   * Shows the group how one thing is done on its pages (features.ts): the picture with the
+   * thing to tap ringed, the steps under it, and a button that opens a page that has it. Only
+   * what a page of the group offers as it stands.
+   */
+  async showFeature(
+    actor: Actor,
+    input: { feature: string; topic?: string; replyTo?: string },
+    key: string | null,
+  ): Promise<TelegramMessageView> {
+    this.need(actor.userId ?? "");
+    // The request is the thing asked for, not the words made from it: a retry stays the same
+    // request when a newer page has the part by then, or the part moved to another view.
+    const asked = {
+      feature: input.feature,
+      topic: input.topic ?? null,
+      replyTo: input.replyTo ?? null,
+    };
+    const shown = this.featureShown(input.feature);
+    if (!shown) {
+      // Already posted for this key, and the page that had the part has since gone: a retry
+      // still gets the answer it had.
+      const was = key
+        ? this.sql
+            .exec<{
+              request_hash: string;
+              response_json: string | null;
+            }>(`select request_hash, response_json from sends where key = ? and state = 'sent'`, key)
+            .toArray()[0]
+        : undefined;
+      if (was?.response_json && was.request_hash === (await hashOf({ showFeature: asked })))
+        return JSON.parse(was.response_json) as TelegramMessageView;
+      throw new ObjectError(
+        "not_found",
+        FEATURES.some((f) => f.id === input.feature)
+          ? "None of this group's pages has a part for that, so there is nothing to show. telegram_features lists what there is."
+          : "No such thing. telegram_features lists what this group's pages can do.",
+      );
+    }
+    return this.send(
+      actor,
+      {
+        ...shown,
+        asked: { showFeature: asked },
+        ...(input.topic ? { topic: input.topic } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      },
+      key,
+    );
+  }
+
   /** Posts in the group as the bot, in one of its topics when given. */
   async send(
     actor: Actor,
-    input: { text: string; replyTo?: string; topic?: string; buttons?: ButtonInput[] },
+    /**
+     * `photo`: the address of a picture the words go under (the app's own how-to pictures).
+     * `asked`: what was asked for, when the words were made from it here: a retry is then the
+     * same request whatever the words would read by now.
+     */
+    input: {
+      text: string;
+      replyTo?: string;
+      topic?: string;
+      buttons?: ButtonInput[];
+      photo?: string;
+      asked?: Record<string, unknown>;
+    },
     key: string | null,
   ): Promise<TelegramMessageView> {
     const userId = actor.userId ?? "";
@@ -2430,12 +2537,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       return await this.outward({
         userId,
         key,
-        hash: await hashOf({
-          text: input.text,
-          replyTo: input.replyTo ?? null,
-          ...(input.topic ? { topic: input.topic } : {}),
-          ...(input.buttons?.length ? { buttons: input.buttons } : {}),
-        }),
+        hash: await hashOf(
+          input.asked ?? {
+            text: input.text,
+            replyTo: input.replyTo ?? null,
+            ...(input.topic ? { topic: input.topic } : {}),
+            ...(input.buttons?.length ? { buttons: input.buttons } : {}),
+            ...(input.photo ? { photo: input.photo } : {}),
+          },
+        ),
         thing: "message",
         done: "posted",
         prepare: () => {
@@ -2462,13 +2572,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
           return { replyTg, topicTg };
         },
         call: (chatId, p) =>
-          sendMessage(
-            this.env,
+          this.post(
             chatId,
             input.text,
             p.replyTg,
             p.topicTg,
             input.buttons?.length ? keyboardOf(input.buttons, new Map()) : null,
+            input.photo,
           ),
         keep: (sent, p, sameChat) => {
           const id = ulid();
@@ -3955,6 +4065,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         people: () => this.people(),
         places: () => this.placeRows(),
         pages: () => listed,
+        tips: () => tipsOf(this.featuresNow(), viewer === null || !this.mayEdit(viewer)),
       }),
       ...this.backdropSeen(pageId, viewer),
       ...(viewer === null ? {} : { places: { items: this.placeRows(), can_set: this.mayEdit(viewer) } }),
@@ -7904,6 +8015,38 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * `show_how` (replies.ts): the picture and the steps of one thing the pages can do, posted as
+   * an answer to whoever asked. Once for a message: a second picture under the same ask would
+   * only bury the first.
+   */
+  private async botShowHow(
+    a: Record<string, unknown>,
+    asked: { tgIds: number[]; topic: number | null },
+  ): Promise<string> {
+    const id = typeof a.thing === "string" ? a.thing.trim().slice(0, 40) : "";
+    const known = FEATURES.find((f) => f.id === id);
+    if (!known)
+      return `Not done: there is no such thing. The things are: ${FEATURES.map((f) => f.id).join(", ")}.`;
+    const shown = this.featureShown(id);
+    if (!shown)
+      return `Not done: none of this group's pages has a part for "${known.name}" as they stand, so there is nothing to show. Nothing was posted.`;
+    const mark = `${asked.tgIds[0] ?? 0}`;
+    if (getMeta(this.sql, "how_shown") === mark)
+      return "Not done: a picture was already posted in answer to this message. One is enough; say the rest in words.";
+    setMeta(this.sql, "how_shown", mark);
+    try {
+      await this.sayPlain(shown.text, asked.topic, asked.tgIds[0] ?? null, {
+        photo: shown.photo,
+        ...(shown.buttons.length ? { keyboard: keyboardOf(shown.buttons, new Map()) } : {}),
+      });
+    } catch {
+      setMeta(this.sql, "how_shown", "");
+      return "Not done: Telegram did not take the picture just now. Nothing was posted; tell them the steps in words.";
+    }
+    return `Done: a picture of the page with the thing to tap ringed was posted to them, with these words under it and a button that opens the page: "${shown.text.replaceAll("\n\n", " ")}" They have the steps in front of them now.`;
+  }
+
+  /**
    * What the bot may change when someone asks it in the chat (`set_label` and `set_time` in
    * replies.ts): the label or the time of day of a page in the topic it was asked in, as the
    * person who asked, under the very rule of the tap on the page. The answer is what the model
@@ -7921,12 +8064,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
       name !== "set_own" &&
       name !== "set_backdrop" &&
       name !== "save_media" &&
-      name !== "change_page"
+      name !== "change_page" &&
+      name !== "show_how"
     )
       return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
+    if (name === "show_how") return this.botShowHow(a, asked);
     const pageId = typeof a.page === "string" ? a.page.trim().slice(0, 40) : "";
     const label = typeof a.label === "string" ? a.label.trim().slice(0, 24) : "";
     // A change is made as the person who asked. With more than one person waiting on this
@@ -9099,6 +9244,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       id: string;
       name: string;
       how: string;
+      picture: string;
       pages: { id: string; title: string; link: string }[];
     }[];
   }> {
@@ -9109,6 +9255,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         id: f.id,
         name: f.name,
         how: f.how,
+        picture: featurePicture(this.env.BASE_URL, f.id),
         pages: f.pages
           .slice(0, 5)
           .map((p) => ({ id: p.id, title: p.title, link: `${base}${p.id}${p.tab ? `_t${p.tab}` : ""}` })),
@@ -9253,12 +9400,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /** A line from the bot that nothing depends on (kept, so it reads back like any message). */
-  private async sayPlain(text: string, topic: number | null, replyTo: number | null = null): Promise<void> {
+  private async sayPlain(
+    text: string,
+    topic: number | null,
+    replyTo: number | null = null,
+    more: { photo?: string; keyboard?: Keyboard } = {},
+  ): Promise<void> {
     const chatId = getMeta(this.sql, "chat_id");
     const user = this.owners()[0];
     if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
     const linked = getMeta(this.sql, "linked_gen") ?? "0";
-    const sent = await sendMessage(this.env, chatId, text, replyTo, topic);
+    const sent = await this.post(chatId, text, replyTo, topic, more.keyboard ?? null, more.photo);
     if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || getMeta(this.sql, "chat_id") !== chatId)
       return;
     const id = ulid();

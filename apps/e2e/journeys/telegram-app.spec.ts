@@ -3441,3 +3441,150 @@ test("the page that lists the others: what comes next, a month to look through, 
   await expect(nums.locator(".mc")).toHaveText(["Coming up1", "Done, last 12 months1"]);
   await expect(nums).not.toContainText("₹");
 });
+
+test("tips on the page that lists the others: each thing with its picture and steps, and Show me opens a page that has it on the right view", async ({
+  page,
+}) => {
+  await telegram(page);
+  const long = "Test change the very long order of a Pneumonoultramicroscopic list of things";
+  const tips = [
+    {
+      id: "todo",
+      name: "Tick things off",
+      how: "Tap a thing on the list when it is done; it shows who ticked it.",
+      picture: "/tips/todo.jpg",
+      page: "P2",
+      view: "Costs",
+    },
+    {
+      id: "list",
+      name: long,
+      how: "Hold a row and drag it.",
+      picture: "/tips/list.jpg",
+      page: "P2",
+      view: "",
+    },
+    {
+      id: "pages",
+      name: "Move between pages",
+      how: "Tap the group's name.",
+      picture: "/tips/pages.jpg",
+      page: "H",
+      view: "",
+    },
+    {
+      id: "fact",
+      name: "Read the notes",
+      how: "They are on another view.",
+      picture: "/tips/fact.jpg",
+      page: "H",
+      view: "Notes",
+    },
+  ];
+  let withTips = true;
+  const home = () => ({
+    page: {
+      id: "H",
+      title: "Test street",
+      group: "Test group",
+      others: [{ id: "P2", title: "Test fair", at: null }],
+      sections: [],
+      updated_at: at(0),
+      blocks: [
+        {
+          type: "pages",
+          heading: "Coming up",
+          pages: [{ id: "P2", title: "Test fair", at: null }],
+          ...(withTips ? { tips } : {}),
+        },
+        { type: "lines", heading: "Test notes", items: ["Test home note"], tab: "Notes" },
+      ],
+    },
+  });
+  const fair = {
+    page: {
+      id: "P2",
+      title: "Test fair",
+      group: "Test group",
+      others: [{ id: "H", title: "Test street", at: null }],
+      updated_at: at(0),
+      blocks: [
+        { type: "lines", heading: "Test notes", items: ["Test first words"] },
+        { type: "lines", heading: "Test plan", items: ["Test plan words"], tab: "Plan" },
+        { type: "lines", heading: "Test costs", items: ["Test cost words"], tab: "Costs" },
+      ],
+    },
+  };
+  await page.route("**/api/telegram/app/page", async (route) => {
+    const asked = (route.request().postDataJSON() as { page?: string }).page;
+    await route.fulfill({ json: asked === "P2" ? fair : home() });
+  });
+  let pictures = true;
+  await page.route("**/tips/*.jpg", (route) =>
+    pictures ? route.fulfill({ contentType: "image/png", body: PNG }) : route.abort(),
+  );
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".tips");
+  await expect(card.locator("h2")).toContainText("Tips");
+  await expect(card.locator(".line .tx b")).toHaveText([
+    "Tick things off",
+    long,
+    "Move between pages",
+    "Read the notes",
+  ]);
+  for (const row of await card.locator(".line").all())
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+
+  // A tip opens with its steps and its picture; Close puts it away.
+  await card.getByRole("button", { name: "Tick things off" }).click();
+  const sheet = page.getByRole("dialog", { name: "Tick things off" });
+  await expect(sheet).toContainText("Tap a thing on the list when it is done");
+  await expect(sheet.locator("img")).toHaveAttribute("src", "/tips/todo.jpg");
+  await expectNoSideways(page);
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // A tip about the page being looked at has nothing to open.
+  await page.waitForTimeout(450);
+  await card.getByRole("button", { name: "Move between pages" }).click();
+  const here = page.getByRole("dialog", { name: "Move between pages" });
+  await expect(here.getByRole("button", { name: "Show me" })).toHaveCount(0);
+  await here.getByRole("button", { name: "Close" }).click();
+
+  // A tip about another view of this very page opens that view.
+  await page.waitForTimeout(450);
+  await card.getByRole("button", { name: "Read the notes" }).click();
+  await page.getByRole("dialog", { name: "Read the notes" }).getByRole("button", { name: "Show me" }).click();
+  await expect(page.getByRole("tab", { name: /Notes/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("main")).toContainText("Test home note");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("tab").first().click();
+  await expect(card).toBeVisible();
+
+  // The picture can't be had: the words stay, and nothing broken is drawn.
+  pictures = false;
+  await page.waitForTimeout(450);
+  await card.getByRole("button", { name: long }).click();
+  const wordy = page.getByRole("dialog", { name: long });
+  await expect(wordy).toContainText("Hold a row and drag it.");
+  await expect(wordy.locator("img")).toHaveCount(0);
+  await expectNoSideways(page);
+  await wordy.getByRole("button", { name: "Close" }).click();
+
+  // Show me: the page that has it, on the view it is on.
+  pictures = true;
+  await page.waitForTimeout(450);
+  await card.getByRole("button", { name: "Tick things off" }).click();
+  await sheet.getByRole("button", { name: "Show me" }).click();
+  await expect(page.locator("h1")).toContainText("Test fair");
+  await expect(page.getByRole("tab", { name: /Costs/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("main")).toContainText("Test cost words");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // A page that tells no tips draws no such part.
+  withTips = false;
+  await page.goto("/api/telegram/app");
+  await expect(page.locator(".pgs").first()).toBeVisible();
+  await expect(page.locator(".tips")).toHaveCount(0);
+});

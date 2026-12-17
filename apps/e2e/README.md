@@ -21,3 +21,12 @@ Rules:
 - Every journey checks the page never crashed and never scrolls sideways at phone width.
 - Every bug the owner reports becomes a journey (or a step in one) before it is fixed.
 - A change that alters a screen on purpose updates its journey in the same pull request.
+
+## How-to pictures
+
+`pnpm --filter @assistant/e2e pictures` (with the site running, as for the journeys) remakes the
+pictures the bot and the home page show for each thing a group's pages can do: a made-up page
+with the thing to tap ringed, one per entry of `apps/worker/src/core/telegram/features.ts`, kept
+in `apps/web/public/tips` and shipped with the site. Run it when the look of the page app
+changes or a thing is added to that list, and commit the pictures; `apps/web/test/tips-pictures.test.ts`
+fails when one is missing. Made-up data only.

@@ -487,6 +487,24 @@ export async function telegramFeatures(ctx: UserCtx, i: { group_id: string }) {
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+/** Posts the picture and the steps of one thing the group's pages can do. */
+export async function showTelegramFeature(
+  ctx: OpUserCtx,
+  i: { group_id: string; feature: string; topic_id?: string | null; reply_to?: string | null },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const message = await telegramGroupOf(ctx.objects, link.chat_id).showFeature(
+    { userId: ctx.user.id, source: ctx.source },
+    {
+      feature: i.feature,
+      ...(i.topic_id ? { topic: i.topic_id } : {}),
+      ...(i.reply_to ? { replyTo: i.reply_to } : {}),
+    },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, message };
+}
+
 /** A page's money part: its entries with their ids, and the whole in plain words. */
 export async function telegramPageMoney(
   ctx: UserCtx,

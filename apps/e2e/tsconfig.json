@@ -5,5 +5,5 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["*.ts", "journeys/**/*.ts"]
+  "include": ["*.ts", "journeys/**/*.ts", "pictures/**/*.ts"]
 }

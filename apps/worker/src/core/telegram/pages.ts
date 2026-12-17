@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { formatINR } from "@assistant/shared";
+import type { Tip } from "./features.ts";
 import {
   type MoneyPerson,
   type MoneyRow,
@@ -93,8 +94,16 @@ export type PageBlock =
    * `next`: what comes next, of the pages and the dated things on them, at the top.
    * `calendar`: a month to look through, with a mark on each day that has one.
    * `numbers`: how many pages are coming and gone by, and what their money adds up to.
+   * `tips`: what the group's pages can do as they stand, each with its picture and a page to try it on.
    */
-  | ({ type: "pages"; heading?: string; next?: boolean; calendar?: boolean; numbers?: boolean } & Tab)
+  | ({
+      type: "pages";
+      heading?: string;
+      next?: boolean;
+      calendar?: boolean;
+      numbers?: boolean;
+      tips?: boolean;
+    } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
   | ({ type: "media"; id?: string; heading: string } & Tab)
   /**
@@ -770,6 +779,8 @@ export interface PageLive {
   places?: () => PlaceRow[];
   /** The group's other pages that are up. */
   pages?: () => OtherPage[];
+  /** What the group's pages can do, for a page that tells it. */
+  tips?: () => Tip[];
   /** The money entries of the block kept under that name, oldest first, and who shares it now. */
   money?: (
     block: string,
@@ -889,6 +900,7 @@ export type BlockView =
       next?: true;
       calendar?: true;
       numbers?: true;
+      tips?: Tip[];
       pages: OtherPage[];
     } & Tab)
   | ({
@@ -1002,6 +1014,7 @@ export function blocksView(
         ...(b.next ? { next: true as const } : {}),
         ...(b.calendar ? { calendar: true as const } : {}),
         ...(b.numbers ? { numbers: true as const } : {}),
+        ...(b.tips && live.tips ? { tips: live.tips() } : {}),
         ...tab(b),
         pages: live.pages?.() ?? [],
       };

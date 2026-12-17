@@ -936,6 +936,7 @@ describe("Telegram groups", () => {
       "telegram_guests_set",
       "telegram_page_backdrop",
       "telegram_features",
+      "telegram_feature_show",
       "telegram_page_money",
       "telegram_page_money_set",
       "telegram_page_remove",

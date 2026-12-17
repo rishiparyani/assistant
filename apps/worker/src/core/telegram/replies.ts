@@ -5,6 +5,7 @@
 // only), and answers in the group. It can read nothing else and change nothing at all: not the account of whoever linked the group, not any list or record.
 // A voice (a "persona") is data the person sets: how the answers sound, never what is true.
 import type { ChatMessage, ToolSpec } from "../assistant/client.ts";
+import { FEATURES } from "./features.ts";
 
 export interface Persona {
   name: string;
@@ -244,6 +245,18 @@ export const REPLY_TOOLS: ToolSpec[] = [
           clear: { type: "boolean", description: "True to take the picture away instead of setting one." },
         },
         required: ["page"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "show_how",
+      description: `Show someone how a thing is done on this group's pages, when they ask how: the app posts them a picture of a page with the thing to tap ringed, the steps under it, and a button that opens a page of the group that has it. Only for a thing in this list, and only where a page of the group has the part (the app checks and answers with what happened): ${FEATURES.map((f) => `${f.id} (${f.name.toLowerCase()})`).join(", ")}.`,
+      parameters: {
+        type: "object",
+        properties: { thing: { type: "string", enum: FEATURES.map((f) => f.id) } },
+        required: ["thing"],
       },
     },
   },
