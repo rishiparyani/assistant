@@ -205,31 +205,36 @@ button.badge { min-height: 44px; border-radius: 22px; }
 .hero.small .topbar { margin-bottom: 8px; }
 .hero.small h1 { font-size: 24px; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* The dock: the way between the views, under the thumb. The open one says its name. */
-/* The bar to move between a page's views: every one with its drawing and its name under it,
-   whole. With more than fit, the bar is moved sideways; no name is ever cut. */
-.tabs { position: fixed; left: 50%; bottom: calc(14px + var(--bottom)); z-index: 6; transform: translateX(-50%); display: flex; gap: 2px; max-width: calc(100vw - 24px); padding: 6px; border-radius: 30px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
-.tabs::-webkit-scrollbar { display: none; }
-.tab { position: relative; flex: 0 0 auto; min-width: 50px; height: 52px; padding: 0 5px; border-radius: 24px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-weight: 600; font-size: 11px; line-height: 1.1; letter-spacing: 0.01em; white-space: nowrap; opacity: 0.72; }
+/* The way back from a view to the page's first one: one button at the foot, under the thumb. */
+.tabs { position: fixed; left: 50%; bottom: calc(14px + var(--bottom)); z-index: 6; transform: translateX(-50%); display: flex; padding: 6px; border-radius: 30px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); }
+.tab { flex: 0 0 auto; min-width: 50px; height: 48px; padding: 0 16px 0 12px; border-radius: 24px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; font-size: 14px; white-space: nowrap; }
 .tab .ic { width: 20px; height: 20px; }
-.tab[aria-selected="true"] { opacity: 1; background: var(--lit); color: var(--onlit); }
-.tab b { position: absolute; top: 2px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--coral); color: #fff; font: 600 10.5px/17px var(--body); text-align: center; font-variant-numeric: tabular-nums; }
 /* While something is being typed the bar is put away: it would sit on the field above the keys. */
 .typing .tabs { display: none; }
 .pane { padding: 16px 14px 0; }
 
 .card { background: var(--card); border-radius: 24px; padding: 18px; margin: 0 0 12px; box-shadow: var(--shadow); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; margin: 0 0 12px; }
-.tile { background: var(--card); border-radius: 24px; padding: 14px 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; align-items: flex-start; min-width: 0; }
-.dial { position: relative; width: 58px; height: 58px; display: grid; place-items: center; }
-.dial b { font-family: var(--display); font-weight: 800; font-size: 22px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
+.tile { position: relative; background: var(--card); border-radius: 22px; padding: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; text-align: left; }
+.tile.due { box-shadow: var(--shadow), inset 0 0 0 2px var(--coral); }
+.tile .th { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tile i { position: absolute; top: 8px; right: 8px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--coral); color: #fff; font: 600 11.5px/20px var(--body); font-style: normal; text-align: center; font-variant-numeric: tabular-nums; }
+.dial { position: relative; flex: 0 0 auto; width: 40px; height: 40px; display: grid; place-items: center; }
+.dial b { font-family: var(--display); font-weight: 800; font-size: 15px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.dial.plain { border-radius: 50%; background: var(--soft); }
+.dial.plain .ic { width: 20px; height: 20px; }
 .ring { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke-width: 4.5; stroke-linecap: round; }
 .ring circle { stroke: var(--soft); }
 .ring .on { stroke: var(--good); transition: stroke-dasharray 0.4s; }
 .ring.blue .on { stroke: var(--accent); }
 .tile .v { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
-.tile .k { font-weight: 600; font-size: 15px; line-height: 1.2; }
-.tile .v small { margin-top: 2px; font-size: 13px; color: var(--muted); }
+.tile .k { flex: 1 1 auto; min-width: 0; font-weight: 600; font-size: 16px; line-height: 1.2; overflow-wrap: anywhere; }
+.tile .v small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 2px; font-size: 13px; line-height: 1.35; color: var(--muted); }
+.tile .v small.top { color: var(--fg); font-weight: 500; }
+/* What is pressed rather than read (a link out) sits in the top, beside the way to the settings. */
+.hero .acts { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0 -6px; }
+.hero .acts .go { flex: 1 1 auto; width: auto; min-height: 44px; margin: 0; background: #fff; color: #1b1430; }
+.hero .acts .backset { flex: 0 0 auto; margin: 0 0 0 auto; }
 .bar { display: block; height: 8px; border-radius: 4px; background: var(--soft); overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 4px; background: var(--good); transition: width 0.25s; }
 .bar.blue i { background: var(--accent); }
@@ -669,7 +674,7 @@ const SCRIPT = String.raw`
     var key = "lines\n" + (s.tab || "") + "\n" + (s.heading || ""), on = !!s.can_edit && !!editing[key];
     // Saved as a sheet: this view's plain lines, all of them.
     if (s.pdf) {
-      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + (s.tab || "")); });
+      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + viewNow); });
       save.insertBefore(icon("down"), save.firstChild);
       acts(box).appendChild(save);
     }
@@ -818,7 +823,7 @@ const SCRIPT = String.raw`
     }
     // Everyone's parts together, as one sheet to send on.
     if (b.pdf && n) {
-      var save = btn("Everyone's in one PDF", "cta ghost", function () { pdfOf("#lines:" + (b.tab || "")); });
+      var save = btn("Everyone's in one PDF", "cta ghost", function () { pdfOf("#lines:" + viewNow); });
       save.insertBefore(icon("down"), save.firstChild);
       box.appendChild(save);
     }
@@ -2138,6 +2143,8 @@ const SCRIPT = String.raw`
     state: function () { return listState; },
     pdf: pdfOf,
   });
+  // The view that is open: a sheet of plain lines is asked for by it.
+  var viewNow = "";
   function pdfOf(block) {
     oops("Making the PDF…");
     ask("/pdf", { block: block }, 20000).then(function (r) {
@@ -3033,7 +3040,7 @@ const SCRIPT = String.raw`
   var first = null;
   function back() {
     tg(function () {
-      if (sheet || cur || (shown && lists.big(shown.blocks || []))) app.BackButton.show(); else app.BackButton.hide();
+      if (sheet || cur || (shown && (tabs[shown.id] || lists.big(shown.blocks || [])))) app.BackButton.show(); else app.BackButton.hide();
     });
   }
   tg(function () {
@@ -3041,6 +3048,13 @@ const SCRIPT = String.raw`
       if (sheet) return pages(false);
       var large = shown && lists.big(shown.blocks || []);
       if (large) return lists.close(large);
+      // Out of a view, to the page's first one.
+      if (shown && tabs[shown.id]) {
+        tabs[shown.id] = "";
+        tg(function () { sessionStorage.setItem("tab:" + shown.id, ""); });
+        draw(shown);
+        return void window.scrollTo(0, 0);
+      }
       if (cur) go(first);
     });
   });
@@ -3059,36 +3073,113 @@ const SCRIPT = String.raw`
     });
     return n;
   }
-  function tile(b, pickTab) {
-    var k = b.tab, v, small, part = 0, whole = 0, cls = "";
+  // What a view holds, said in a few short lines for its tile: the thing to know first on
+  // top, then the rest. "n" (with "part" of "whole") is the number in its ring.
+  function detail(mine) {
+    var b = mine[0], d = { lines: [] };
+    if (!b) return d;
+    function some(a, most) { return a.length > most ? a.slice(0, most).join(", ") + " +" + (a.length - most) : a.join(", "); }
     if (b.type === "checklist") {
-      whole = b.items.length;
-      part = b.items.filter(function (i) { return i.done; }).length;
-      v = String(part); small = " of " + whole + " done";
+      var open = b.items.filter(function (i) { return !i.done; });
+      d.whole = b.items.length; d.part = d.whole - open.length;
+      if (d.whole) d.n = String(open.length || d.whole);
+      d.lines.push(!d.whole ? "Nothing yet" : open.length ? "Next: " + open[0].text : "All " + d.whole + " done");
+      if (open.length) d.lines.push(d.part + " of " + d.whole + " done");
     } else if (b.type === "polls") {
       var p = b.polls[0];
-      if (!p) return null;
-      whole = p.answered + p.waiting.length + (p.waiting_me ? 1 : 0);
-      part = p.answered;
-      v = String(part); small = " of " + whole + " answered";
+      if (p) {
+        d.whole = p.answered + p.waiting.length + (p.waiting_me ? 1 : 0); d.part = p.answered; d.n = String(p.answered);
+        if (p.waiting_me) d.lines.push("Waiting for your answer");
+        p.options.forEach(function (o) { if (o.people.length) d.lines.push(o.text + ": " + some(o.people, 4)); });
+        if (p.waiting.length) d.lines.push("Waiting for " + some(p.waiting, 4));
+        if (!d.lines.length) d.lines.push("No answers yet");
+      } else d.lines.push("Nothing yet");
+    } else if (b.type === "choices") {
+      var all = {};
+      b.options.forEach(function (o) { o.people.forEach(function (x) { all[x] = 1; }); });
+      var got = Object.keys(all).length;
+      if (got) { d.n = String(got); d.part = d.whole = 1; d.cls = "blue"; }
+      b.options.forEach(function (o) { if (o.people.length) d.lines.push(o.text + ": " + some(o.people, 4)); });
+      if (!d.lines.length) d.lines.push("No answers yet");
     } else if (b.type === "list") {
-      var rows = b.rows.filter(function (r) { return typeof r.divider !== "string" && !r.spare; }).length;
-      v = String(rows); small = rows === 1 ? " row" : " rows";
-      part = whole = 1; cls = "blue";
+      var rows = b.rows.filter(function (r) { return typeof r.divider !== "string" && !r.spare; });
+      var gaps = b.rows.filter(function (r) { return typeof r.divider === "string" && !r.spare; }).length;
+      d.n = String(rows.length); d.part = d.whole = 1; d.cls = "blue";
+      d.lines.push(rows.length ? rows.length + (rows.length === 1 ? " row" : " rows") + (gaps ? " in " + (gaps + 1) + " parts" : "") : "Nothing added yet");
+      if (rows.length > 1) d.lines.push("From " + rows[0].title + " to " + rows[rows.length - 1].title);
+    } else if (b.type === "events") {
+      var now = Date.now();
+      var days = (b.items || []).map(function (i) { return { i: i, at: new Date(i.at) }; }).filter(function (x) { return !isNaN(x.at); }).sort(function (x, y) { return x.at - y.at; });
+      var ahead = days.filter(function (x) { return x.at.getTime() > now; });
+      if (days.length) { d.n = String(days.length); d.part = days.length - ahead.length; d.whole = days.length; d.cls = "blue"; }
+      if (ahead[0]) {
+        var left = until(ahead[0].at);
+        d.lines.push("Next: " + ahead[0].i.title + (left ? " · " + left.text.toLowerCase() : ""));
+        d.lines.push(ahead[0].at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + clockOf(ahead[0].at) + (ahead[0].i.place ? " · " + ahead[0].i.place : ""));
+      } else d.lines.push(days.length ? "All " + days.length + " are over" : "Nothing yet");
+    } else if (b.type === "own") {
+      var ppl = b.people || [], total = 0;
+      ppl.forEach(function (x) { total += x.items.length; });
+      if (ppl.length) {
+        d.n = String(b.count ? total : ppl.length); d.part = d.whole = 1; d.cls = "blue";
+        d.lines.push(b.count ? total + " in all" : ppl.length + (ppl.length === 1 ? " person has added" : " people have added"));
+        d.lines.push("From " + some(ppl.map(function (x) { return x.name; }), 4));
+      } else d.lines.push("Nothing added yet");
+    } else if (b.type === "money") {
+      if ((b.entries || []).length) {
+        d.lines.push(b.left.text + " left to share");
+        d.lines.push("In " + b.in.text + " · got " + b.got.text + " · out " + b.out.text);
+      } else d.lines.push("Nothing entered yet");
+      var sharing = (b.people || []).filter(function (x) { return x.shares; }).map(function (x) { return x.name; });
+      if (sharing.length) d.lines.push("Shared by " + some(sharing, 5));
     } else if (b.type === "media") {
-      v = String(b.items.length); small = " added";
-      part = whole = 1; cls = "blue";
-    } else return null;
-    var t = btn(null, "tile", function () { pickTab(k, true); });
-    var dial = el("span", null, "dial");
-    dial.appendChild(ring(part, whole, cls));
-    dial.appendChild(el("b", v));
-    t.appendChild(dial);
+      d.n = String(b.items.length); d.part = d.whole = 1; d.cls = "blue";
+      var films = b.items.filter(function (i) { return i.kind === "video"; }).length, stills = b.items.length - films;
+      var kinds = [];
+      if (stills) kinds.push(stills + (stills === 1 ? " photo" : " photos"));
+      if (films) kinds.push(films + (films === 1 ? " video" : " videos"));
+      d.lines.push(kinds.length ? kinds.join(" · ") : "Nothing added yet");
+    } else if (b.type === "lines") {
+      (b.items || []).slice(0, 2).forEach(function (t) { d.lines.push(t); });
+      if ((b.items || []).length > 2) d.lines.push("+" + (b.items.length - 2) + " more");
+    }
+    return d;
+  }
+  function tile(v, open) {
+    var d = detail(v.mine);
+    var t = btn(null, "tile" + (v.n ? " due" : ""), open);
+    var th = el("span", null, "th");
+    var dial = el("span", null, "dial" + (d.n ? "" : " plain"));
+    if (d.n) { dial.appendChild(ring(d.part, d.whole, d.cls || "")); dial.appendChild(el("b", d.n)); }
+    else dial.appendChild(icon(v.kind));
+    th.appendChild(dial);
+    th.appendChild(el("span", v.name, "k"));
+    t.appendChild(th);
     var val = el("span", null, "v");
-    val.appendChild(el("span", k, "k"));
-    val.appendChild(el("small", small.trim()));
+    d.lines.slice(0, 3).forEach(function (l, i) { val.appendChild(el("small", l, i ? "" : "top")); });
     t.appendChild(val);
+    if (v.n) {
+      var due = el("i", String(v.n));
+      due.setAttribute("aria-label", v.n + " waiting");
+      t.appendChild(due);
+    }
     return t;
+  }
+  // A page with views opens on a tile for each (decision "Tiles for a way in"), and every part
+  // of it is in one: a part with no view named makes one by its heading, and one with no
+  // heading goes with the part before it. Two kinds stay on the first view: a link out with
+  // no heading (it is pressed, not read: it sits in the top, "#top") and the group's other
+  // pages (the way between pages, "").
+  function viewsOf(blocks) {
+    var last = "", of = [];
+    blocks.forEach(function (b, i) {
+      if (b.type === "header") return void (of[i] = null);
+      if (b.type === "pages" && !b.tab) return void (of[i] = "");
+      if (b.type === "button" && !b.tab && !b.heading) return void (of[i] = "#top");
+      last = b.tab || b.heading || last || "More";
+      of[i] = last;
+    });
+    return of;
   }
   function draw(page) {
     shown = page;
@@ -3099,7 +3190,10 @@ const SCRIPT = String.raw`
     var large = lists.big(blocks);
     back();
     if (large) { main.className = "stage"; return void main.replaceChildren(lists.draw(large)); }
-    var names = tabsOf(page);
+    var whole = tabsOf(page).length > 0;
+    var sec = whole ? viewsOf(blocks) : blocks.map(function (b) { return b.type === "header" ? null : ""; });
+    var names = [];
+    sec.forEach(function (n) { if (n && n !== "#top" && names.indexOf(n) < 0) names.push(n); });
     var sel = tabs[page.id] || "";
     // The page's settings (its reminders, the picture behind its top) are a view of their own,
     // away from what is read and ticked, opened from the top and never kept as the view to
@@ -3108,6 +3202,9 @@ const SCRIPT = String.raw`
     var known = places(page);
     var hasSet = !!rem || !!page.can_backdrop || !!known;
     if (sel === SET ? !hasSet : names.indexOf(sel) < 0) sel = "";
+    viewNow = sel === SET ? "" : sel;
+    // (A view that is no longer on the page is not one to come back out of.)
+    if (tabs[page.id] !== sel) { tabs[page.id] = sel; back(); }
     function pickTab(name) {
       haptic("move");
       tabs[page.id] = name;
@@ -3116,45 +3213,62 @@ const SCRIPT = String.raw`
       window.scrollTo(0, 0);
     }
     var out = [hero(page, headOf(page), !!sel, hasSet && sel !== SET ? function () { pickTab(SET); } : null)];
+    // Each view has a drawing of its own: the one for what it starts with, or, when another
+    // view has that one already, the next that none has.
+    var drawn = { home: 1 }, spare = ["doc", "note", "flag", "star", "tag", "text", "link", "vote", "cal", "list", "check", "people", "image"];
+    var views = names.map(function (name, at) {
+      var mine = blocks.filter(function (b, i) { return sec[i] === name; });
+      var kind = { polls: "people", checklist: "check", choices: "vote", list: "list", events: "cal", media: "image", lines: "doc", button: "link", own: "note", money: "tag" }[mine[0].type] || "doc";
+      if (drawn[kind]) kind = spare.filter(function (k) { return !drawn[k]; })[0] || kind;
+      drawn[kind] = 1;
+      return { name: name, mine: mine, kind: kind, n: badge(mine), at: at };
+    });
     var strip = null;
-    if (names.length) {
-      // The way between the views: a dock at the foot of the screen, under the thumb.
+    if (sel && sel !== SET) {
+      // The way back to the tiles: one button at the foot of the screen, under the thumb.
       strip = el("div", null, "tabs");
-      strip.setAttribute("role", "tablist");
-      // Each view has a drawing of its own: the one for what it starts with, or, when another
-      // view has that one already, the next that none has.
-      var drawn = { home: 1 }, spare = ["doc", "note", "flag", "star", "tag", "text", "link", "vote", "cal", "list", "check", "people", "image"];
-      [""].concat(names).forEach(function (name) {
-        var mine = blocks.filter(function (b) { return name ? b.tab === name : false; });
-        var kind = !name ? "home" : { polls: "people", checklist: "check", choices: "vote", list: "list", events: "cal", media: "image", lines: "doc", button: "link", own: "note" }[mine[0] && mine[0].type] || "doc";
-        if (name && drawn[kind]) kind = spare.filter(function (k) { return !drawn[k]; })[0] || kind;
-        drawn[kind] = 1;
-        var t = btn(null, "tab", function () { pickTab(name); });
-        t.setAttribute("role", "tab");
-        t.setAttribute("aria-label", name || "Overview");
-        t.setAttribute("aria-selected", name === sel ? "true" : "false");
-        t.appendChild(icon(kind));
-        t.appendChild(el("span", name || "Overview"));
-        var n = name ? badge(mine) : 0;
-        if (n) t.appendChild(el("b", String(n)));
-        strip.appendChild(t);
-      });
+      var home = btn(null, "tab", function () { pickTab(""); });
+      home.appendChild(icon("home"));
+      home.appendChild(el("span", "All sections"));
+      strip.appendChild(home);
+    }
+    if (whole && !sel) {
+      // What is pressed, not read, sits in the top beside the way to the settings.
+      var acts = el("div", null, "acts"), set0 = out[0].querySelector(".backset");
+      blocks.forEach(function (b, i) { if (sec[i] === "#top") drawBlock(b).forEach(function (x) { acts.appendChild(x); }); });
+      if (acts.childNodes.length) { if (set0) acts.appendChild(set0); out[0].appendChild(acts); }
     }
     var pane = el("div", null, "pane");
     if (!sel) {
-      if (names.length) {
-        var tiles = el("div", null, "tiles"), seen = {};
-        blocks.forEach(function (b) {
-          if (!b.tab || seen[b.tab] || tiles.childNodes.length >= 3) return;
-          var t = tile(b, pickTab);
-          if (t) { seen[b.tab] = 1; tiles.appendChild(t); }
+      if (views.length) {
+        // What wants something first: a view that waits for this person's answer, then one
+        // with things still open, then one others have yet to answer, then a list once the
+        // page's day is three days off or nearer; the rest as the page has them.
+        var dayAt = headOf(page).at ? new Date(headOf(page).at).getTime() - Date.now() : NaN;
+        var near = dayAt < 3 * 86400000 && dayAt > -12 * 3600000;
+        var press = function (v) {
+          var b0 = v.mine[0];
+          if (v.n && b0.type === "polls") return 0;
+          if (v.n) return 1;
+          if (b0.type === "polls" && b0.polls[0] && b0.polls[0].waiting.length) return 2;
+          if (b0.type === "list" && near) return 3;
+          return 4;
+        };
+        var tiles = el("div", null, "tiles");
+        views.slice().sort(function (x, y) { return press(x) - press(y) || x.at - y.at; }).forEach(function (v) {
+          tiles.appendChild(tile(v, function () {
+            // A list with rows opens large at once: it is what is read from across a room.
+            var b0 = v.mine[0];
+            if (b0.type === "list" && b0.rows.length && v.mine.length === 1) { tabs[page.id] = v.name; try { sessionStorage.setItem("tab:" + page.id, v.name); } catch (e) {} haptic("move"); return lists.open(b0); }
+            pickTab(v.name);
+          }));
         });
-        if (tiles.childNodes.length) pane.appendChild(tiles);
+        pane.appendChild(tiles);
       }
       (page.sections || []).forEach(function (s) { pane.appendChild(lines(s)); });
     }
-    blocks.forEach(function (b) {
-      if (b.type === "header" || (b.tab || "") !== sel) return;
+    blocks.forEach(function (b, i) {
+      if (b.type === "header" || sec[i] !== sel) return;
       drawBlock(b).forEach(function (x) { pane.appendChild(x); });
     });
     if (sel === SET) {
@@ -3182,8 +3296,6 @@ const SCRIPT = String.raw`
     out.push(pane);
     if (strip) out.push(strip);
     main.replaceChildren.apply(main, out);
-    var on = main.querySelector('.tab[aria-selected="true"]');
-    if (on && on.scrollIntoView) tg(function () { on.scrollIntoView({ block: "nearest", inline: "center" }); });
   }
 
   // ---- Talking to the app.

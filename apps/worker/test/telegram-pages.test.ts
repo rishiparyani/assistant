@@ -1358,6 +1358,51 @@ describe("Telegram groups: pages", () => {
     expect(offered).not.toContain("Test garden");
   });
 
+  it("a sheet holds the lines of the view it is asked from, as the page shows the views", async () => {
+    const me = await signUp("Test Tele Page Lines Views");
+    const { chat, group } = await link(me);
+    const { page } = await json<{ page: Page }>(
+      await postPage(me.cookie, group.id, "tele-lines-views-1", {
+        title: "Test fair",
+        sections: undefined,
+        blocks: [
+          { type: "lines", heading: "Plan", items: ["Test plan words"] },
+          { type: "lines", heading: "Bring", pdf: true, items: ["Test rug"] },
+          { type: "lines", items: ["Test flask"] },
+          { type: "lines", heading: "Stall", tab: "Needs", pdf: true, items: ["Test tables"] },
+          { type: "lines", items: ["Test chairs"] },
+        ],
+      }),
+    );
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const sheet = async (block: string) => {
+      const made = await call(`${APP}/pdf`, {
+        body: { init_data: await initData(ANU.id, paramOf(page.link), { name: "Test Anu" }), block },
+      });
+      if (made.status !== 200) return null;
+      const file = await call(new URL((await json<{ url: string }>(made)).url).pathname);
+      return String.fromCharCode(...new Uint8Array(await file.arrayBuffer()));
+    };
+    // A part with no tab is a view by its heading, with the heading-less part after it.
+    const bring = await sheet("#lines:Bring");
+    expect(bring).toContain("(Test rug)");
+    expect(bring).toContain("(Test flask)");
+    expect(bring).not.toContain("Test plan words");
+    expect(bring).not.toContain("Test tables");
+    // A heading-less part after a tab's goes with that tab.
+    const needs = await sheet("#lines:Needs");
+    expect(needs).toContain("(Test tables)");
+    expect(needs).toContain("(Test chairs)");
+    expect(needs).not.toContain("Test rug");
+    // A view where no part says so has no sheet.
+    expect(await sheet("#lines:Plan")).toBeNull();
+    // A page app from before: the parts with no tab together, as it showed them.
+    const old = await sheet("#lines:");
+    expect(old).toContain("(Test rug)");
+    expect(old).toContain("(Test plan words)");
+    expect(old).not.toContain("Test tables");
+  });
+
   it("makes a view's plain lines into a sheet when one of them says so, every word of them", async () => {
     const me = await signUp("Test Tele Page Lines Sheet");
     const { chat, group } = await link(me);

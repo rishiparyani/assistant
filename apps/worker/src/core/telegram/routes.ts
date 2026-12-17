@@ -24,7 +24,7 @@ import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
 import { payHtml } from "./pay-html.ts";
 import { linesPdf, listPdf } from "./page-pdf.ts";
-import { LINES_SHEET, ListEditSchema, type BlockView, type OwnTo } from "./pages.ts";
+import { LINES_SHEET, ListEditSchema, blockViews, type BlockView, type OwnTo } from "./pages.ts";
 import { MEDIA_ROOT, mediaKind, mediaName, openMedia } from "./media.ts";
 import { isAdmin } from "../admin/service.ts";
 import { toAppError } from "../objects/errors.ts";
@@ -1506,13 +1506,16 @@ function ownTo(to: unknown): OwnTo | undefined | null {
 
 /**
  * The plain lines of one of a page's views, when asked for as a sheet (`LINES_SHEET` and the
- * view's tab) and one of them says it may be saved: every block of lines there, in order.
+ * view's name) and one of them says it may be saved: every block of lines there, in order.
  */
 function linesOf(blocks: BlockView[], asked: string): { heading?: string; items: string[] }[] | null {
   if (!asked.startsWith(LINES_SHEET)) return null;
-  const tab = asked.slice(LINES_SHEET.length);
-  const there = blocks.flatMap((b) =>
-    (b.type === "lines" || b.type === "own") && (b.tab ?? "") === tab ? [b] : [],
+  const view = asked.slice(LINES_SHEET.length);
+  // The view as the page shows it. (A page app loaded before views went by headings asks for
+  // "" on a page with tabs: the blocks with no tab, as it showed them.)
+  const views = blockViews(blocks);
+  const there = blocks.flatMap((b, i) =>
+    (b.type === "lines" || b.type === "own") && (view ? views[i] === view : !b.tab) ? [b] : [],
   );
   if (!there.some((b) => b.pdf)) return null;
   // What each person wrote for themselves: a part a person, under the block's heading.

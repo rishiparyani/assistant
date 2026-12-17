@@ -705,10 +705,10 @@ test("a view's plain lines are saved as a sheet from its PDF button, and a faile
   });
 
   await page.goto("/api/telegram/app");
-  // The first view has no such button: nothing there asks for one.
+  // The first view (the tiles) has no such button.
   await expect(page.getByText("Doors at six")).toBeVisible();
   await expect(page.getByRole("button", { name: "PDF" })).toHaveCount(0);
-  await page.getByRole("tab", { name: /Needs/ }).click();
+  await page.locator(".tile", { hasText: "Needs" }).click();
   const save = page.getByRole("button", { name: "PDF" });
   // One button for the view, on the block that asks for it; big enough to tap, beside a long heading.
   await expect(save).toHaveCount(1);
