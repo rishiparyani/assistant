@@ -107,7 +107,15 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-          pnpm --filter @assistant/e2e exec playwright install --with-deps chromium
+          # The runner's own Chrome when it has one (Playwright drives it as it does its own
+          # Chromium): fetching Playwright's browser and its system packages took 30 s to 4.5
+          # minutes, by how busy the package mirror was.
+          if chrome="$(command -v google-chrome || command -v google-chrome-stable)"; then
+            echo "PW_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+            "$chrome" --version
+          else
+            pnpm --filter @assistant/e2e exec playwright install --with-deps chromium
+          fi
       - name: Build the site (test settings, no secrets)
         if: env.RUN == 'true'
         run: |
