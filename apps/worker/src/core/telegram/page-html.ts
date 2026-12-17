@@ -301,10 +301,39 @@ li:first-child > .pick { border-top: 0; }
 .sk { animation: sk 1.2s ease-in-out infinite alternate; }
 .sk.a { height: 300px; margin: 0 0 16px; border-radius: 0 0 30px 30px; } .sk.b { height: 110px; } .sk.c { height: 180px; }
 @keyframes sk { from { opacity: 1; } to { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) { .sk, .pulse { animation: none; } * { transition: none !important; } }
+/* Coming in: a page, a view of it, or the large view arrives once, its parts one after
+   another; looking again for changes moves nothing. */
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes fade { from { opacity: 0; } }
+#main.enter > * { animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.25, 1) both; }
+#main.enter > :nth-child(2) { animation-delay: 0.04s; }
+#main.enter > :nth-child(3) { animation-delay: 0.08s; }
+#main.enter > :nth-child(n+4) { animation-delay: 0.12s; }
+#main.enter .tile { animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.25, 1) both; }
+#main.enter .tile:nth-child(2) { animation-delay: 0.03s; } #main.enter .tile:nth-child(3) { animation-delay: 0.06s; }
+#main.enter .tile:nth-child(4) { animation-delay: 0.09s; } #main.enter .tile:nth-child(5) { animation-delay: 0.12s; }
+#main.enter .tile:nth-child(n+6) { animation-delay: 0.15s; }
+#main.stage.enter > * { animation: fade 0.25s ease-out both; }
+/* The button at the foot is placed with a transform of its own: it only fades in. */
+#main.enter > .tabs { animation: fade 0.3s ease-out both; }
+.tile, .cta, .go, .tab, .chip, .line, .item, button.pill, button.badge { transition: transform 0.12s ease-out, background-color 0.18s, opacity 0.18s; }
+.tile:active, .cta:active, .go:active, .tab:active, .chip:active, button.pill:active, button.badge:active { transform: scale(0.97); }
+.box { transition: background-color 0.18s, border-color 0.18s, color 0.18s; }
+.oops { animation: rise 0.22s ease-out; }
+@keyframes pop { from { transform: scale(0.6); } 60% { transform: scale(1.15); } }
+.box.pop { animation: pop 0.28s ease-out; }
+@media (prefers-reduced-motion: reduce) { .sk, .pulse, .veil, .veil .sheet, .oops, .box.pop, #main.enter > *, #main.enter .tile { animation: none !important; } * { transition: none !important; } }
 
-.veil { position: fixed; inset: 0; z-index: 20; background: rgba(13, 10, 19, 0.55); display: flex; align-items: flex-end; justify-content: center; }
-.sheet { width: 100%; max-width: 640px; max-height: 80vh; overflow-y: auto; background: var(--card); border-radius: 28px 28px 0 0; padding: 10px 18px calc(20px + var(--bottom)); }
+.veil { position: fixed; inset: 0; z-index: 20; background: rgba(13, 10, 19, 0.55); display: flex; align-items: flex-end; justify-content: center; animation: veilin 0.2s ease-out; }
+.veil .sheet { animation: sheetin 0.3s cubic-bezier(0.2, 0.85, 0.25, 1); }
+.veil.swap, .veil.swap .sheet { animation: none; }
+.veil.out { pointer-events: none; animation: veilout 0.2s ease-in forwards; }
+.veil.out .sheet { animation: sheetout 0.2s ease-in forwards; }
+@keyframes veilin { from { opacity: 0; } }
+@keyframes veilout { to { opacity: 0; } }
+@keyframes sheetin { from { transform: translateY(100%); } }
+@keyframes sheetout { to { transform: translateY(100%); } }
+.sheet { width: 100%; max-width: 640px; max-height: 80vh; max-height: calc(100dvh - var(--top, 0px) - 16px); overflow-y: auto; background: var(--card); border-radius: 28px 28px 0 0; padding: 10px 18px calc(20px + var(--bottom)); }
 .sheet::before { content: ""; display: block; width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 16px; }
 .sheet h3 { font: 600 12px var(--body); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .sheet .line, .pgs .line { width: 100%; min-height: 64px; }
@@ -716,8 +745,8 @@ const SCRIPT = String.raw`
   }
   // One plain line: written, changed, or (asked once more) taken off.
   function lineEdit(s, item) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     var name = item === null ? "Add a line" : "Change the line";
@@ -832,8 +861,8 @@ const SCRIPT = String.raw`
   // Their own part (p theirs, or none yet), someone's that is there (p), or a new one for
   // someone they name (other).
   function ownEdit(b, p, other) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet ownsheet");
     box.setAttribute("role", "dialog");
@@ -1059,8 +1088,8 @@ const SCRIPT = String.raw`
   }
   // How the person looking likes to be paid: a UPI id, bank details in their own words, or both.
   function moneyMine(b) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     box.setAttribute("role", "dialog");
@@ -1111,7 +1140,7 @@ const SCRIPT = String.raw`
       if (cur !== on || sheet) return;
       if (!(r.status === 200 && r.body && r.body.pay)) return oops("Their details aren't there any more.");
       var d = r.body.pay;
-      sheet = el("div", null, "veil");
+      sheet = veil();
       sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
       var box = el("div", null, "sheet rem ownsheet paysheet");
       box.setAttribute("role", "dialog");
@@ -1148,8 +1177,8 @@ const SCRIPT = String.raw`
   }
   // Something that comes in or was spent: new (e null), or one that is there, changed or taken off.
   function moneyEntry(b, kind, e) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     var title = e ? "Change " + e.what : kind === "in" ? "Money coming in" : "Something spent";
@@ -1263,8 +1292,8 @@ const SCRIPT = String.raw`
   }
   // Who shares it, each by parts (one when nothing is said) or a set amount.
   function moneyPeople(b) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     box.setAttribute("role", "dialog");
@@ -1346,7 +1375,8 @@ const SCRIPT = String.raw`
     var li = el("li");
     var b = btn(null, "pick " + cls, tap);
     b.setAttribute("aria-pressed", on ? "true" : "false");
-    b.appendChild(el("span", "✓", "box"));
+    // Just tapped (it is on its way to being saved): the mark lands with a small spring.
+    b.appendChild(el("span", "✓", state === "saving" ? "box pop" : "box"));
     var words = el("span", null, "words");
     words.appendChild(el("span", what, "what"));
     if (under) words.appendChild(el("span", under, "by"));
@@ -1427,8 +1457,8 @@ const SCRIPT = String.raw`
   // One thing on a list kept for the page: its words, who it is for, the day it is due, its
   // place on the list, the reminders of it, and taking it off.
   function todoItem(b, i) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     box.setAttribute("role", "dialog");
@@ -1530,8 +1560,8 @@ const SCRIPT = String.raw`
   }
   // A thing added to a list of things to do, and the added ones this person may take off again.
   function todoAdd(b) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     box.setAttribute("role", "dialog");
@@ -1841,8 +1871,8 @@ const SCRIPT = String.raw`
     return box;
   }
   function tipSheet(t) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
     var box = el("div", null, "sheet howto");
     box.setAttribute("role", "dialog");
@@ -1982,8 +2012,8 @@ const SCRIPT = String.raw`
   // it starts and ends, where, and (for a new one, where the block can) whether the chat is
   // asked about it. One being changed can also be taken off, asked once more.
   function eventAdd(b, it) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem ownsheet");
     var name = it ? "Change " + it.title : "Add to " + b.heading;
@@ -2357,7 +2387,7 @@ const SCRIPT = String.raw`
   // One of them, large: the photo, or the film to play; the next and the one before; and, for
   // whoever may, taking it off the page.
   function large(b, items, k) {
-    if (sheet) { sheet.remove(); sheet = null; }
+    if (sheet) { unveil(false); }
     var i = items[k], key = keyFor(pageId());
     if (!i || !key) return back();
     sheet = el("div", null, "veil view");
@@ -2596,7 +2626,7 @@ const SCRIPT = String.raw`
   // The group's linker chooses the picture behind the top, or takes it away.
   // online-only: a picture is sent whole and the page drawn from the answer.
   function backSet(page) {
-    if (sheet) { sheet.remove(); sheet = null; }
+    if (sheet) { unveil(false); }
     var mine = (sheet = el("div", null, "veil")), busy = false, at = page.id;
     sheet.addEventListener("click", function (e) { if (e.target === mine) pages(false); });
     var box = el("div", null, "sheet backsheet");
@@ -2655,8 +2685,8 @@ const SCRIPT = String.raw`
   }
   // The labels the top may take, to pick another.
   function labels(head, now) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet");
     box.setAttribute("role", "dialog");
@@ -2674,8 +2704,8 @@ const SCRIPT = String.raw`
   }
   // One of the short things at the top, to write its words afresh.
   function factSheet(f, slot, now) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet ownsheet");
     box.setAttribute("role", "dialog");
@@ -2705,8 +2735,8 @@ const SCRIPT = String.raw`
   }
   // The time of day at the top, to set another: on the page's own clock, the same day.
   function times(at) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet");
     box.setAttribute("role", "dialog");
@@ -2778,8 +2808,8 @@ const SCRIPT = String.raw`
     return box;
   }
   function placeAdd(page) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet ownsheet");
     box.setAttribute("role", "dialog");
@@ -2845,8 +2875,8 @@ const SCRIPT = String.raw`
     return box;
   }
   function remAdd(have) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet");
     box.setAttribute("role", "dialog");
@@ -2902,8 +2932,8 @@ const SCRIPT = String.raw`
   // the chat then unless the thing is ticked by then. As many as they like.
   function two(n) { return (n < 10 ? "0" : "") + n; }
   function todoRem(b, i) {
-    if (sheet) { sheet.remove(); sheet = null; }
-    sheet = el("div", null, "veil");
+    if (sheet) { unveil(false); }
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet rem");
     box.setAttribute("role", "dialog");
@@ -2960,6 +2990,24 @@ const SCRIPT = String.raw`
   // lies under where its button was: a tap in the same spot right after the tap that closed a
   // sheet is dropped. (By the taps' own times: a sheet closed by an answer that came later, or
   // opened again a moment after, is no double tap.)
+  // A sheet comes up from the foot and goes back down; one that makes way for the next goes
+  // at once, and the next is there at once (the dark behind them does not blink).
+  var swapped = -1000;
+  function calm() { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); }
+  function unveil(slow) {
+    var was = sheet;
+    sheet = null;
+    if (!was) return;
+    if (!slow || calm()) { was.remove(); swapped = Date.now(); return; }
+    was.className += " out";
+    was.setAttribute("aria-hidden", "true");
+    setTimeout(function () { was.remove(); }, 200);
+  }
+  function veil() {
+    var late = document.querySelectorAll(".veil.out"), at = Date.now() - swapped < 80 || late.length > 0;
+    for (var i = 0; i < late.length; i++) late[i].remove();
+    return el("div", null, at ? "veil swap" : "veil");
+  }
   var shutAt = -1000, shutX = 0, shutY = 0;
   document.addEventListener("click", function (e) {
     var near = Math.abs(e.clientX - shutX) < 30 && Math.abs(e.clientY - shutY) < 30;
@@ -2970,13 +3018,13 @@ const SCRIPT = String.raw`
   }, true);
   function pages(on) {
     if (sheet) {
-      sheet.remove(); sheet = null;
+      unveil(true);
       var tap = window.event;
       if (tap && tap.type === "click") { shutAt = tap.timeStamp; shutX = tap.clientX; shutY = tap.clientY; }
     }
     back();
     if (!on || !shown) return;
-    sheet = el("div", null, "veil");
+    sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
     var box = el("div", null, "sheet");
     box.setAttribute("role", "dialog");
@@ -3181,6 +3229,7 @@ const SCRIPT = String.raw`
     });
     return of;
   }
+  var lastFront = null;
   function draw(page) {
     shown = page;
     main.className = "";
@@ -3189,7 +3238,12 @@ const SCRIPT = String.raw`
     var blocks = page.blocks || [];
     var large = lists.big(blocks);
     back();
-    if (large) { main.className = "stage"; return void main.replaceChildren(lists.draw(large)); }
+    // What is in front: this page, this view of it, or its large view. When that changes it
+    // comes in once; a look for changes draws the same thing again and moves nothing.
+    var front = page.id + "|" + (large ? "#large" : tabs[page.id] || "");
+    var enter = front !== lastFront ? " enter" : "";
+    lastFront = front;
+    if (large) { main.className = "stage" + enter; return void main.replaceChildren(lists.draw(large)); }
     var whole = tabsOf(page).length > 0;
     var sec = whole ? viewsOf(blocks) : blocks.map(function (b) { return b.type === "header" ? null : ""; });
     var names = [];
@@ -3296,6 +3350,7 @@ const SCRIPT = String.raw`
     pane.appendChild(foot);
     out.push(pane);
     if (strip) out.push(strip);
+    if (enter) main.className = "enter";
     main.replaceChildren.apply(main, out);
   }
 
