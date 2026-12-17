@@ -2,19 +2,38 @@
 // their gigs index. Only they reach it (the service picks the object from the signed-in
 // user), so no other access checks are needed here.
 import { DurableObject } from "cloudflare:workers";
-import { SONG_LIMITS, songWords, ulid, type SongSummary, type SongView } from "@assistant/shared";
+import {
+  SONG_LIMITS,
+  songWords,
+  ulid,
+  type GroupSong,
+  type GroupSongChange,
+  type GroupSongOverwrite,
+  type GroupSongPatch,
+  type SongSummary,
+  type SongView,
+} from "@assistant/shared";
 import {
   BASE_TABLES,
   audit,
+  getMeta,
   hashOf,
   idempotent,
   migrate,
   nowIso,
+  setMeta,
   type Actor,
   type Migrations,
   wipeStorage,
 } from "../../../core/objects/storage.ts";
 import { ObjectError } from "../../../core/objects/errors.ts";
+import {
+  GROUP_SONGS_TABLES,
+  groupSongChanges,
+  groupSongs,
+  putGroupSong,
+  removeGroupSong,
+} from "./group-songs.ts";
 
 const MIGRATIONS: Migrations = [
   BASE_TABLES,
@@ -43,6 +62,8 @@ const MIGRATIONS: Migrations = [
   // Every audit entry gets a ULID (architecture rule 4): "what changed" names entries by it.
   `alter table _audit add column change_id text;
    create index _audit_change_idx on _audit (change_id);`,
+  // A group's shared list (a library object of the group's own, never a person's).
+  GROUP_SONGS_TABLES,
 ];
 
 type SongRow = {
@@ -68,6 +89,13 @@ export type SongFields = {
   notes?: string | null;
   chart?: string | null;
 };
+
+/** Who is asking for a group's shared list: the group (its object's name) and the person. */
+export interface GroupCaller {
+  group: string;
+  id: string;
+  name: string;
+}
 
 const summary = (r: SongRow): SongSummary => ({
   id: r.id,
@@ -229,6 +257,84 @@ export class LibraryObject extends DurableObject<Env> {
         before: view(before),
       });
       return { removed: true as const };
+    });
+  }
+
+  // --- A group's shared list (decision "A row knows its entry") ---------------------------
+  // The library object named for a group (`groupLibraryName`) holds the songs the group
+  // plays. Who may: the group's own object is asked each time (authorization lives with the
+  // group, which knows who is in it and who only reads); a caller it does not know gets
+  // "not found", and one who only reads is refused a write.
+
+  private async groupRole(caller: GroupCaller, write: boolean): Promise<void> {
+    const bound = getMeta(this.sql, "group");
+    // The first call for a group ties this library to it; no other group can ever use it.
+    if (bound !== null && bound !== caller.group) throw new ObjectError("not_found", "No such list");
+    const role = await this.env.TELEGRAM.getByName(caller.group).roleOf(caller.id);
+    if (role === null) throw new ObjectError("not_found", "No such list");
+    if (write && role !== "member")
+      throw new ObjectError("forbidden", "You can read this list, not change it", { reason: "read_only" });
+    if (bound === null) setMeta(this.sql, "group", caller.group);
+  }
+
+  async groupSongs(caller: GroupCaller): Promise<{ cursor: number; songs: GroupSong[] }> {
+    await this.groupRole(caller, false);
+    return groupSongs(this.sql);
+  }
+
+  /** Null: the number is not one this list can answer from; read the whole list again. */
+  async groupSongChanges(
+    caller: GroupCaller,
+    since: number,
+  ): Promise<{ cursor: number; changes: GroupSongChange[]; more: boolean } | null> {
+    await this.groupRole(caller, false);
+    return groupSongChanges(this.sql, since);
+  }
+
+  async putGroupSong(
+    caller: GroupCaller,
+    key: string,
+    songId: string,
+    patch: GroupSongPatch,
+  ): Promise<{ song: GroupSong; overwrote: GroupSongOverwrite[] }> {
+    await this.groupRole(caller, true);
+    const actor: Actor = { userId: null, source: "link" };
+    return idempotent(
+      this.ctx.storage,
+      key,
+      await hashOf(["group_song_put", caller.id, songId, patch]),
+      () => {
+        const before = this.sql
+          .exec<{ version: number }>(`select version from group_songs where id = ?`, songId)
+          .toArray()[0];
+        const done = putGroupSong(this.sql, caller, songId, patch);
+        // The log holds which fields were sent and the versions, never the words.
+        if (done.song.version !== before?.version)
+          audit(this.sql, actor, {
+            action: before ? "group_song_update" : "group_song_create",
+            entityType: "group_song",
+            entityId: songId,
+            before: before ? { version: before.version } : undefined,
+            after: { version: done.song.version, fields: Object.keys(patch.fields).sort(), by: caller.id },
+          });
+        return done;
+      },
+    );
+  }
+
+  async removeGroupSong(caller: GroupCaller, key: string, songId: string): Promise<{ removed: boolean }> {
+    await this.groupRole(caller, true);
+    const actor: Actor = { userId: null, source: "link" };
+    return idempotent(this.ctx.storage, key, await hashOf(["group_song_remove", caller.id, songId]), () => {
+      const removed = removeGroupSong(this.sql, caller, songId);
+      if (removed)
+        audit(this.sql, actor, {
+          action: "group_song_remove",
+          entityType: "group_song",
+          entityId: songId,
+          after: { by: caller.id },
+        });
+      return { removed };
     });
   }
 

@@ -2153,6 +2153,18 @@ For this step:
 - It stays while the title stays: the page's form and the bot's `change_page` keep it when the title is as it was, and drop it when the title changes (another title is another thing). A part the same.
 - The steps of an entry will live on the entry; a row's own `steps` win for that day (the owner's earlier "attached to a song").
 
+## 2026-12-17: A group's shared song list
+
+Step 2 of "A row knows its entry" (the phone songbook app's server side). No one can reach it yet: the sign-in and the addresses are step 3.
+
+- It is the music module's, not the Telegram core's (rule 15: core holds no workflow-specific code). A group's list lives in a library object of the group's own, named `library:group:<the group's object name>`; the same class as a person's library, so the Worker's config gains no new class. New tables there (`group_songs`, `group_song_fields`), appended as a migration.
+- Who may is asked of the group's own object each time (`roleOf`: in the group now and not a guest, a guest, or nothing): a guest reads, anyone else gets "not found". A library is tied to the first group that uses it.
+- A song: the contract's fields, a `version` that goes up by one with each change, who and when. Only the fields sent change; `null`, an empty text or an empty list clears one; a title is never cleared.
+- Last write wins field by field. Each field remembers the version it last changed at and who by; a write made from an older copy (`base_version`) is applied and answers what it replaced that someone else had set.
+- One counter per list goes up with every change and each song holds the number of its latest one. "What changed since N" is one indexed read, each song once as it is now, 200 at a time. A removed song stays as a mark, so its id is never used again and any older number can be answered; its words go after 30 days.
+- Every write has an idempotency key. The audit log holds which fields were sent and the versions, never the words.
+- Not yet: a group's list in the nightly backup (it must be there before step 3 is merged); the lists of a page in the same count (step 3).
+
 ## 2026-12-17: Quicker checks
 
 The owner (2026-12-17, through another session): "make dev work in the assistant repo as fast as possible … Don't weaken checks that catch real bugs." Measured on recent runs: a full pull request's CI took 12 minutes and a full `main` deploy 11; a Telegram-only one 3 and 4.
