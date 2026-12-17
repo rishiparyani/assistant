@@ -15,7 +15,7 @@ import {
   type GroupSongFields,
   type GroupSongOverwrite,
   type GroupSongPatch,
-} from "@assistant/shared";
+} from "../group-songs.ts";
 import { getMeta, nowIso, setMeta } from "../../../core/objects/storage.ts";
 import { ObjectError } from "../../../core/objects/errors.ts";
 

@@ -2,17 +2,8 @@
 // their gigs index. Only they reach it (the service picks the object from the signed-in
 // user), so no other access checks are needed here.
 import { DurableObject } from "cloudflare:workers";
-import {
-  SONG_LIMITS,
-  songWords,
-  ulid,
-  type GroupSong,
-  type GroupSongChange,
-  type GroupSongOverwrite,
-  type GroupSongPatch,
-  type SongSummary,
-  type SongView,
-} from "@assistant/shared";
+import { SONG_LIMITS, songWords, ulid, type SongSummary, type SongView } from "@assistant/shared";
+import type { GroupSong, GroupSongChange, GroupSongOverwrite, GroupSongPatch } from "../group-songs.ts";
 import {
   BASE_TABLES,
   audit,
