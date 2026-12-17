@@ -503,14 +503,60 @@ export async function postTelegramPage(
     text?: string | null;
     topic_id?: string | null;
     pin: boolean;
+    template?: string;
+    at?: string;
+    place?: string;
+    notify?: boolean;
+    remind?: boolean;
+    reminders?: string[];
+    remind_skip?: string[];
   },
 ) {
   const link = await myLink(ctx, i.group_id);
-  const out = await telegramGroupOf(ctx.objects, link.chat_id).postPage(
+  const group = telegramGroupOf(ctx.objects, link.chat_id);
+  let body: PageBody;
+  if (i.template) {
+    if (i.blocks?.length || i.sections.length)
+      throw new AppError(
+        "validation_failed",
+        "A page made from a pattern takes its parts from it: leave `blocks` out, and change the page afterwards",
+      );
+    // The pattern's own settings stand unless this call says otherwise.
+    const kept = (await group.templateBody(ctx.user.id, { name: i.template, at: i.at, place: i.place })).body;
+    body = pageBody({
+      sections: kept.sections,
+      blocks: kept.blocks,
+      notify: i.notify || kept.notify,
+      remind: i.remind ?? kept.remind,
+      reminders: i.reminders ?? kept.reminders,
+      remind_skip: i.remind_skip ?? kept.remind_skip,
+    });
+  } else {
+    if (i.at || i.place)
+      throw new AppError(
+        "validation_failed",
+        "`at` and `place` go with `template`; without one, write them in the header block",
+      );
+    body = pageBody(i);
+  }
+  const out = await group.postPage(
     { userId: ctx.user.id, source: ctx.source },
     {
       title: i.title,
-      body: pageBody(i),
+      body,
+      ...(i.template
+        ? {
+            asked: {
+              template: i.template,
+              at: i.at,
+              place: i.place,
+              notify: i.notify,
+              remind: i.remind,
+              reminders: i.reminders,
+              remind_skip: i.remind_skip,
+            },
+          }
+        : {}),
       pin: i.pin,
       ...(i.text ? { text: i.text } : {}),
       ...(i.topic_id ? { topic: i.topic_id } : {}),
@@ -740,6 +786,35 @@ export async function setTelegramReplies(
 export async function telegramNotes(ctx: UserCtx, i: { group_id: string }) {
   const link = await myLink(ctx, i.group_id);
   const out = await telegramGroupOf(ctx.objects, link.chat_id).notes(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function telegramTemplates(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).templates(ctx.user.id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function saveTelegramTemplate(
+  ctx: OpUserCtx,
+  i: { group_id: string; page_id: string; name: string },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).saveTemplate(
+    { userId: ctx.user.id, source: ctx.source },
+    { pageId: i.page_id, name: i.name },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function removeTelegramTemplate(ctx: OpUserCtx, i: { group_id: string; template_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).removeTemplate(
+    { userId: ctx.user.id, source: ctx.source },
+    { templateId: i.template_id },
+    ctx.idempotencyKey,
+  );
   return { group: { id: link.id, title: link.title }, ...out };
 }
 

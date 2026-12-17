@@ -123,6 +123,10 @@ import {
   OWN_ROLE_MAX,
   OWN_NAME_MAX,
   ownKey,
+  templateOf,
+  fromTemplate,
+  type OwnBlock,
+  type TemplateView,
   type OwnTo,
   type PlaceRow,
   PLACES_MAX,
@@ -665,6 +669,20 @@ const MIGRATIONS: Migrations = [
   alter table page_media add column tg_id integer;
   create index page_media_tg_idx on page_media (page_id, tg_id);
   `,
+  // Pages kept as patterns for new ones (decision "Pages from a pattern"): a name, and a page's
+  // parts without what belonged to its one occasion.
+  `
+  create table page_templates (
+    id text primary key,
+    name_key text not null,
+    name text not null,
+    body text not null,
+    by text not null,
+    at text not null,
+    deleted_at text
+  ) without rowid;
+  create unique index page_templates_live on page_templates (name_key) where deleted_at is null;
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -777,6 +795,8 @@ const TYPING_EVERY_MS = 4000;
 /** How many topics can have an answer waiting at once; more are not answered. */
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
+/** How many patterns for pages a group keeps at most. */
+const TEMPLATES_MAX = 50;
 /** How many other pages a page that lists them reads at most. */
 const PAGES_LISTED = 1000;
 const HELP_GAP_MS = 10_000;
@@ -3278,7 +3298,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   async postPage(
     actor: Actor,
-    input: { title: string; body: PageBody; text?: string; topic?: string; pin: boolean },
+    input: { title: string; body: PageBody; text?: string; topic?: string; pin: boolean; asked?: unknown },
     key: string | null,
     /** The name this group's object goes by (the page's link carries it). */
     groupKey: string,
@@ -3291,7 +3311,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
         key,
         hash: await hashOf({
           page: input.title,
-          body: input.body,
+          // What was asked, where the words came from a pattern: the same request sent again is
+          // the same request, whatever the pattern or the group's own lines have become since.
+          body: input.asked ?? input.body,
           text,
           topic: input.topic ?? null,
           pin: input.pin,
@@ -5536,6 +5558,152 @@ export class TelegramGroupObject extends DurableObject<Env> {
       });
       return { place: { id, ...p }, places: this.placeRows() };
     });
+  }
+
+  private templateRows(): TemplateView[] {
+    return this.sql
+      .exec<{
+        id: string;
+        name: string;
+        body: string;
+        at: string;
+      }>(`select id, name, body, at from page_templates where deleted_at is null order by name_key`)
+      .toArray()
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        at: r.at,
+        parts: ((JSON.parse(r.body) as PageBody).blocks ?? []).map((b) => ({
+          type: b.type,
+          ...("heading" in b && b.heading ? { heading: b.heading } : {}),
+          ...("tab" in b && b.tab ? { tab: b.tab } : {}),
+        })),
+      }));
+  }
+
+  async templates(userId: string): Promise<{ templates: TemplateView[] }> {
+    this.need(userId);
+    return { templates: this.templateRows() };
+  }
+
+  /**
+   * Whoever linked the group keeps a page as a pattern for new ones, under a name: the page as
+   * it stands now, without what belongs to its one occasion (`templateOf`). A name already
+   * taken is written afresh.
+   */
+  async saveTemplate(
+    actor: Actor,
+    input: { pageId: string; name: string },
+    key: string | null,
+  ): Promise<{ template: TemplateView; templates: TemplateView[] }> {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ template_save: input }), () => {
+      this.need(userId);
+      const name = input.name.trim().replace(/\s+/g, " ");
+      const page = this.pageRow(input.pageId);
+      if (!page) throw new ObjectError("not_found", "No such page in this group");
+      const nameKey = name.toLowerCase();
+      const had = this.sql
+        .exec<{
+          id: string;
+        }>(`select id from page_templates where name_key = ? and deleted_at is null`, nameKey)
+        .toArray()[0];
+      if (!had && this.templateRows().length >= TEMPLATES_MAX)
+        throw new ObjectError("conflict", `A group keeps at most ${TEMPLATES_MAX} patterns`);
+      const body = templateOf(this.bodied(input.pageId, JSON.parse(page.body) as PageBody));
+      const id = had?.id ?? ulid();
+      this.sql.exec(
+        `insert into page_templates (id, name_key, name, body, by, at) values (?1, ?2, ?3, ?4, ?5, ?6)
+         on conflict (id) do update set name = ?3, body = ?4, by = ?5, at = ?6`,
+        id,
+        nameKey,
+        name,
+        JSON.stringify(body),
+        userId,
+        nowIso(),
+      );
+      audit(this.sql, actor, {
+        action: "telegram.template_save",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        // Never its words: only how many there are, and its size.
+        after: { templates: this.templateRows().length, blocks: body.blocks?.length ?? 0 },
+      });
+      const templates = this.templateRows();
+      return { template: templates.find((t) => t.id === id)!, templates };
+    });
+  }
+
+  async removeTemplate(actor: Actor, input: { templateId: string }, key: string | null) {
+    const userId = actor.userId ?? "";
+    return idempotent(this.ctx.storage, key, await hashOf({ template_remove: input }), () => {
+      this.need(userId);
+      if (
+        this.sql.exec(
+          `update page_templates set deleted_at = ? where id = ? and deleted_at is null`,
+          nowIso(),
+          input.templateId,
+        ).rowsWritten === 0
+      )
+        throw new ObjectError("not_found", "No such pattern in this group");
+      audit(this.sql, actor, {
+        action: "telegram.template_remove",
+        entityType: "telegram_group",
+        entityId: getMeta(this.sql, "chat_id") ?? "",
+        after: { templates: this.templateRows().length },
+      });
+      return { templates: this.templateRows() };
+    });
+  }
+
+  /**
+   * What a new page made from a pattern says: the pattern by its exact name (never a guess:
+   * any other name gets the names there are), with the moment and place given, and in each
+   * part of people's own lines what the group's page that lists the others has in its part of
+   * the same name, as it stands now. The new page is then its own: changing it changes nothing
+   * else.
+   */
+  async templateBody(
+    userId: string,
+    input: { name: string; at?: string; place?: string },
+  ): Promise<{ body: PageBody }> {
+    this.need(userId);
+    const row = this.sql
+      .exec<{
+        body: string;
+      }>(
+        `select body from page_templates where name_key = ? and deleted_at is null`,
+        input.name.trim().replace(/\s+/g, " ").toLowerCase(),
+      )
+      .toArray()[0];
+    if (!row)
+      throw new ObjectError("not_found", "No pattern of that name in this group", {
+        candidates: this.templateRows().map((t) => ({ id: t.id, name: t.name })),
+      });
+    const lists = this.sql
+      .exec<{ id: string; body: string }>(
+        `select id, body from pages where deleted_at is null and body like '%"type":"pages"%' order by id desc limit 1`,
+      )
+      .toArray()[0];
+    const kept = new Map<string, OwnBlock["people"]>();
+    for (const b of lists ? ((JSON.parse(lists.body) as PageBody).blocks ?? []) : []) {
+      if (b.type !== "own") continue;
+      const rows = this.ownRows(lists!.id, blockKey(b)!);
+      const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      kept.set(blockKey(b)!, [
+        ...(b.people ?? []).filter((p) => !rows.some((r) => same(r.name, p.name))),
+        ...rows
+          .filter((r) => r.items.length)
+          .map((r) => ({ name: r.name, ...(r.role ? { role: r.role } : {}), items: r.items })),
+      ]);
+    }
+    return {
+      body: fromTemplate(JSON.parse(row.body) as PageBody, {
+        ...(input.at ? { at: input.at } : {}),
+        ...(input.place ? { place: input.place } : {}),
+        own: (b) => kept.get(blockKey(b)!),
+      }),
+    };
   }
 
   async removePlace(actor: Actor, input: { placeId: string }, key: string | null) {

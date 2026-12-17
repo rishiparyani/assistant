@@ -2009,3 +2009,13 @@ The owner, through another session (2026-12-16): "Should we also have a parent a
 - **`/app`** offers the page that lists the others first, in its own part of the chat and wherever nothing else is up.
 - The bot is told only that the page lists the others (it is handed the pages themselves).
 - A general part, for any group: nothing in it knows what the pages are for. Still to come from the plan: the group's own lines of each person on the home page as the default for new pages, pages saved as templates, a page made from a template when a form comes in, and the setup link copying them.
+
+## 2026-12-17: Pages from a pattern
+
+The owner, through another session (2026-12-16): "this needs to be like a template. Like if I create another band, then it should translate into that band very quickly"; then, on the plan sent back: "There should be a default rider changeable from home and gig specific could be changed from the gig itself."
+
+- **A page kept as a pattern** (`page_templates` in the group's object, migration appended; `templateOf` in pages.ts): the page as it stands with its parts, views, headings, buttons, things to tick, plain lines and settings (notify, reminders), without what belongs to its one occasion: the moment, place, subtitle and picture at its top (its label goes back to the first it may take), its dated things, the rows of its lists, and what people wrote for themselves. Saved under a name by whoever linked the group; the same name again writes it afresh; at most 50 a group. The list of patterns shows names and kinds of parts, and the audit log only counts.
+- **A new page from one** (`telegram_page_post` with `template`, `at`, `place`; `fromTemplate`): the pattern by its exact name (any other name gets the names there are, rule 10), the moment and place given put at its top. `blocks` beside a pattern is refused: the page is changed afterwards like any page.
+- **People's own lines start from the group's:** each `own` part of the new page starts with what the page that lists the group's other pages (the `pages` block) has in its part of the same heading or `id`, as it stands at that moment. They are copied, so the new page is its own: changing it changes nothing else, and changing the group's changes only pages made later.
+- Operations `telegram_templates`, `telegram_template_save`, `telegram_template_remove` (confirmed, soft delete). No screen makes or changes a pattern ("Chat makes, screens use").
+- Not yet: a page from a pattern when a form's entry comes in; the setup link copying patterns, the listing page and the places to another group.
