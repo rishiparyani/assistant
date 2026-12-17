@@ -2175,3 +2175,15 @@ The owner (2026-12-17, through another session): "make dev work in the assistant
 - **`main` doesn't check again what its pull request already passed.** When a push to `main` is a merged pull request whose head held all of `main` before it (so CI tested that head itself), whose CI passed, and whose files are exactly the merged commit's, the deploy skips its checks and only deploys. Anything else (main moved on, a commit pushed straight to main, any doubt) runs them all. The `scope` job reads the pull request for that (`pull-requests: read`, that job only, no secrets).
 
 No check was dropped or loosened: each test still runs on every change it ran on before, once.
+
+## 2026-12-17: The page moves a little
+
+The owner, through another session: "that sub window should be self-contained, but there is a tiny scroll happening, which shouldn't be there because there's a lot of empty space above", and "I want transitions and animations in all the apps".
+
+- A sheet is as tall as what it holds, up to the screen less the top (it was held to 80% of the height, so on a short screen it scrolled by a few lines with room above it). It scrolls only when it truly does not fit.
+- A sheet comes up from the foot and goes back down (`veil`, `unveil`); one that makes way for the next goes at once, so the dark behind does not blink. While it goes down it takes no taps.
+- A page, a view of it and the large view come in once, their parts one after another (`#main.enter`, set by `draw` when what is in front changes). A look for changes draws the same thing again and moves nothing.
+- A tick or a pick lands with a small spring while it is being saved; buttons give a little under a finger. The pay page comes in the same way.
+- A phone set to reduce motion gets none of it.
+- The journeys that measure places and sizes ask for no motion; one journey looks at the moving itself.
+- Not done: rows of a list sliding to their new places (the page is drawn whole each time).

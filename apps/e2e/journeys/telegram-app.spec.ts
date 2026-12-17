@@ -6,6 +6,11 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { expectNoSideways } from "./helpers";
 
+// The page moves a little as things come and go (a sheet, a view). These journeys measure
+// places and sizes, so they ask for no motion, as a phone set to "reduce motion" does; the
+// last journey of telegram-app.spec.ts looks at the moving itself.
+test.use({ contextOptions: { reducedMotion: "reduce" } });
+
 const HOUR = 3_600_000;
 const NOW = new Date("2030-01-10T10:00:00Z").getTime();
 const at = (ms: number) => new Date(NOW + ms).toISOString();
@@ -3833,4 +3838,118 @@ test("tips on the page that lists the others: each thing with its picture and st
   await page.goto("/api/telegram/app");
   await expect(page.locator(".pgs").first()).toBeVisible();
   await expect(page.locator(".tips")).toHaveCount(0);
+});
+
+test.describe("with motion", () => {
+  test.use({ contextOptions: { reducedMotion: "no-preference" }, viewport: { width: 390, height: 640 } });
+
+  test("a sheet fits what it holds with no scroll of its own, comes and goes, and a view comes in once", async ({
+    page,
+  }) => {
+    await telegram(page);
+    const tips = [
+      {
+        id: "todo",
+        name: "Tick things off",
+        how: "Tap a thing on the list when it is done; it shows who ticked it.",
+        picture: "/tips/todo.jpg",
+        page: "H",
+        view: "Notes",
+      },
+    ];
+    const home = {
+      page: {
+        id: "H",
+        title: "Test street",
+        group: "Test group",
+        others: [{ id: "P2", title: "Test fair", at: null }],
+        sections: [],
+        updated_at: at(0),
+        blocks: [
+          { type: "pages", heading: "Coming up", pages: [{ id: "P2", title: "Test fair", at: null }], tips },
+          { type: "lines", heading: "Test notes", items: ["Test home note"], tab: "Notes" },
+        ],
+      },
+    };
+    let asked = 0;
+    await page.route("**/api/telegram/app/page", (route) => {
+      asked++;
+      return route.fulfill({ json: home });
+    });
+    // A picture as tall as a phone's screen, as the real ones are.
+    const tall = `<svg xmlns="http://www.w3.org/2000/svg" width="780" height="1280"><rect width="780" height="1280" fill="#ccc"/></svg>`;
+    await page.route("**/tips/*.jpg", (route) => route.fulfill({ contentType: "image/svg+xml", body: tall }));
+    await page.goto("/api/telegram/app");
+
+    // The page comes in once.
+    await expect(page.locator("#main")).toHaveClass(/enter/);
+    const card = page.locator(".tips");
+    await card.getByRole("button", { name: "Tick things off" }).click();
+    const sheet = page.getByRole("dialog", { name: "Tick things off" });
+    await expect(sheet.locator("img")).toBeVisible();
+    // It comes up from the foot, and once it is up it holds everything with no scroll of its
+    // own, though the screen is short: there is room above it.
+    await expect(page.locator(".veil")).toHaveCSS("animation-name", "veilin");
+    await expect
+      .poll(() => sheet.evaluate((s) => s.getAnimations().length === 0 && s.scrollHeight - s.clientHeight))
+      .toBe(0);
+    const box = (await sheet.boundingBox())!;
+    expect(box.y).toBeGreaterThan(20);
+    expect(Math.round(box.y + box.height)).toBe(640);
+    await expectNoSideways(page);
+
+    // Close: it goes down and is then gone; opened again at once there is one sheet, not two.
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await expect(page.locator(".veil.out")).toHaveCount(1);
+    await expect(page.locator(".veil")).toHaveCount(0);
+    await page.waitForTimeout(450);
+    await card.getByRole("button", { name: "Tick things off" }).click();
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await page.waitForTimeout(420);
+    await card.getByRole("button", { name: "Tick things off" }).click();
+    await expect(page.locator(".veil")).toHaveCount(1);
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+
+    // "Show me" opens the view, which comes in once; a look for changes moves nothing.
+    await sheet.getByRole("button", { name: "Show me" }).click();
+    await expect(page.getByText("Test home note")).toBeVisible();
+    await expect(page.locator("#main")).toHaveClass(/enter/);
+    const before = asked;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(() => asked).toBeGreaterThan(before);
+    await expect(page.locator("#main")).not.toHaveClass(/enter/);
+    await expect(page.getByText("Test home note")).toBeVisible();
+  });
+
+  test("a phone set to reduce motion gets none", async ({ browser }) => {
+    const context = await browser.newContext({
+      reducedMotion: "reduce",
+      viewport: { width: 390, height: 640 },
+    });
+    const page = await context.newPage();
+    await telegram(page);
+    await page.route("**/api/telegram/app/page", (route) =>
+      route.fulfill({
+        json: {
+          page: {
+            id: "H",
+            title: "Test street",
+            group: "Test group",
+            others: [{ id: "P2", title: "Test fair", at: null }],
+            updated_at: at(0),
+            blocks: [{ type: "lines", heading: "Test notes", items: ["Test home note"] }],
+          },
+        },
+      }),
+    );
+    await page.goto("/api/telegram/app");
+    await expect(page.getByText("Test home note")).toBeVisible();
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+    await page.getByRole("button", { name: /Test group/ }).click();
+    await expect(page.getByRole("dialog", { name: "Pages" })).toBeVisible();
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+    await page.locator(".veil").click({ position: { x: 5, y: 5 } });
+    await expect(page.locator(".veil")).toHaveCount(0);
+    await context.close();
+  });
 });

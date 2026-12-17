@@ -24,6 +24,11 @@ a.go, button { display: flex; align-items: center; justify-content: center; widt
 a.go { background: var(--fg); color: var(--bg); }
 button { background: var(--soft); color: var(--fg); }
 [hidden] { display: none !important; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+main { animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.25, 1) both; }
+a.go, button { transition: transform 0.12s ease-out, opacity 0.18s; }
+a.go:active, button:active { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) { main { animation: none; } a.go, button { transition: none; } }
 </style>
 </head>
 <body>

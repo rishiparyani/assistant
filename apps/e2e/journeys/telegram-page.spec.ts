@@ -6,6 +6,11 @@
 import { expect, test } from "@playwright/test";
 import { expectNoSideways } from "./helpers";
 
+// The page moves a little as things come and go (a sheet, a view). These journeys measure
+// places and sizes, so they ask for no motion, as a phone set to "reduce motion" does; the
+// last journey of telegram-app.spec.ts looks at the moving itself.
+test.use({ contextOptions: { reducedMotion: "reduce" } });
+
 interface Item {
   text: string;
   done: boolean;
