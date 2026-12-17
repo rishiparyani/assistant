@@ -1285,8 +1285,28 @@ export function placeTo(
   return { ...(p.url ? { place_url: p.url } : {}), ...(find ? { place_find: find } : {}) };
 }
 
-/** What a sheet of a view's plain lines is asked for under: this, then the view's tab ("" for the first view). */
+/** What a sheet of a view's plain lines is asked for under: this, then the view's name ("" for the first view). */
 export const LINES_SHEET = "#lines:";
+
+/**
+ * The view each block of a page is in, as the page app shows them (decision "Tiles for a way
+ * in"; `viewsOf` in page-html.ts is the same rule): on a page with any tab, a block's tab,
+ * else its heading, else the view of the block before it. Null for the top, "#top" for a
+ * button with neither, "" for the first view (a `pages` block; every block of a page with no tab).
+ */
+export function blockViews(
+  blocks: readonly { type: string; tab?: string; heading?: string }[],
+): (string | null)[] {
+  const whole = blocks.some((b) => !!b.tab);
+  let last = "";
+  return blocks.map((b) => {
+    if (b.type === "header") return null;
+    if (!whole || (b.type === "pages" && !b.tab)) return "";
+    if (b.type === "button" && !b.tab && !b.heading) return "#top";
+    last = b.tab || b.heading || last || "More";
+    return last;
+  });
+}
 
 /** A page's words as plain sections: what the bot's own answers are handed (replies.ts). */
 export function plainSections(

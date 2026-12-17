@@ -1052,8 +1052,8 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
     expect(t.right).toBeLessThanOrEqual(390);
   }
   // Two across.
-  expect(seen[0].top).toBe(seen[1].top);
-  expect(seen[2].top).toBeGreaterThan(seen[0].top);
+  expect(seen[0]!.top).toBe(seen[1]!.top);
+  expect(seen[2]!.top).toBeGreaterThan(seen[0]!.top);
   // What each holds, in a few words; an empty one says so.
   const tile = (name: string) => page.locator(".tile", { hasText: name });
   await expect(tile("Plan")).toContainText("Doors at six");

@@ -674,7 +674,7 @@ const SCRIPT = String.raw`
     var key = "lines\n" + (s.tab || "") + "\n" + (s.heading || ""), on = !!s.can_edit && !!editing[key];
     // Saved as a sheet: this view's plain lines, all of them.
     if (s.pdf) {
-      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + (s.tab || "")); });
+      var save = btn("PDF", "chip save", function () { pdfOf("#lines:" + viewNow); });
       save.insertBefore(icon("down"), save.firstChild);
       acts(box).appendChild(save);
     }
@@ -823,7 +823,7 @@ const SCRIPT = String.raw`
     }
     // Everyone's parts together, as one sheet to send on.
     if (b.pdf && n) {
-      var save = btn("Everyone's in one PDF", "cta ghost", function () { pdfOf("#lines:" + (b.tab || "")); });
+      var save = btn("Everyone's in one PDF", "cta ghost", function () { pdfOf("#lines:" + viewNow); });
       save.insertBefore(icon("down"), save.firstChild);
       box.appendChild(save);
     }
@@ -2143,6 +2143,8 @@ const SCRIPT = String.raw`
     state: function () { return listState; },
     pdf: pdfOf,
   });
+  // The view that is open: a sheet of plain lines is asked for by it.
+  var viewNow = "";
   function pdfOf(block) {
     oops("Making the PDF…");
     ask("/pdf", { block: block }, 20000).then(function (r) {
@@ -3200,6 +3202,7 @@ const SCRIPT = String.raw`
     var known = places(page);
     var hasSet = !!rem || !!page.can_backdrop || !!known;
     if (sel === SET ? !hasSet : names.indexOf(sel) < 0) sel = "";
+    viewNow = sel === SET ? "" : sel;
     // (A view that is no longer on the page is not one to come back out of.)
     if (tabs[page.id] !== sel) { tabs[page.id] = sel; back(); }
     function pickTab(name) {
