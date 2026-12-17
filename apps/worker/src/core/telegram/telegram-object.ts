@@ -19,6 +19,8 @@ import {
   type Migrations,
 } from "../objects/storage.ts";
 import { ObjectError, toAppError } from "../objects/errors.ts";
+import { isAdmin } from "../admin/service.ts";
+import { MEDIA_ROOT, type MediaEnv, type MediaStore, mediaKind, mediaName, openMedia } from "./media.ts";
 import {
   TelegramError,
   botInfo,
@@ -654,6 +656,14 @@ const MIGRATIONS: Migrations = [
   );
   create index bot_asks_at_idx on bot_asks (at);
   `,
+  // Photos and videos saved from the chat (decision "The bot saves photos and videos from the
+  // chat"): of a message, Telegram's id for the file it carries and what it is, never the file;
+  // of a saved one, the message it came from, so it is saved to a page once.
+  `
+  alter table messages add column media text;
+  alter table page_media add column tg_id integer;
+  create index page_media_tg_idx on page_media (page_id, tg_id);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -914,6 +924,12 @@ export type ActivityKind =
   | "todo";
 /** The most a picture behind the top of a page may weigh (the phone makes it small first). */
 export const BACKDROP_MAX = 600_000;
+/** The heaviest file Telegram hands over to a bot. */
+const MEDIA_SAVE_MAX = 20_000_000;
+/** How many photos and videos one ask saves: each is several requests, and one ask has few to spend. */
+const MEDIA_SAVE_AT_ONCE = 8;
+/** How far back "the ones they sent" reaches when no message was pointed at. */
+const MEDIA_SAVE_BACK_MS = 6 * 3600_000;
 /** What a link that takes a picture's bytes is signed for (never a block's name), and how long it lasts. */
 export const BACKDROP_PUT = "#backdrop-put";
 const BACKDROP_PUT_S = 600;
@@ -1027,6 +1043,8 @@ export interface IncomingMessage {
   topicName?: string | null;
   /** Telegram's id for a picture it carries that could go behind the top of a page, if any. */
   picture?: string | null;
+  /** The photo or video it carries, as kept (`mediaOf` in routes.ts): Telegram's id for it, never the file. */
+  media?: string | null;
   /** A command it is ("/name", nothing after it), without the slash. */
   command?: string | null;
   /** It names the bot, or replies to something the bot said (Telegram's own marks for both). */
@@ -1348,11 +1366,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // A topic is known from the first thing said in it (its name may come later).
       if (m.topic != null) this.seeTopic(m.topic, { found: m.topicName ?? "" });
       this.sql.exec(
-        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at, topic, picture)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, edited_at, topic, picture, media)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (tg_id) do update set
            text = excluded.text, kind = excluded.kind, edited_at = excluded.edited_at,
-           picture = excluded.picture
+           picture = excluded.picture, media = excluded.media
          where excluded.edited_at is not null
            and (messages.edited_at is null or excluded.edited_at > messages.edited_at)`,
         ulid(),
@@ -1366,6 +1384,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         m.editedAt,
         m.topic ?? null,
         m.picture ?? null,
+        m.media ?? null,
       );
       this.prune();
       // A form's command starts a run; a line from someone whose run waits for one answers it.
@@ -6678,6 +6697,300 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * Photos and videos sent in the chat, saved to a page's media block for the person who asked
+   * (decision "The bot saves photos and videos from the chat"): the ones with the message that
+   * asks, else the ones in the message it replies to (and those sent together with it), else
+   * that person's (or the named person's) of the last hours in this part of the chat. Each goes
+   * from Telegram to the app's Drive through here, one at a time, and is kept nowhere else.
+   * The answer says what was saved and, for each one that was not, why.
+   */
+  private async botSaveMedia(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    a: Record<string, unknown>,
+    asked: { tgIds: number[]; topic: number | null },
+    still: () => boolean,
+  ): Promise<string> {
+    type Kept = {
+      file: string;
+      kind: "photo" | "video";
+      mime: string;
+      name: string;
+      size: number;
+      group?: string;
+    };
+    type Row = { tg_id: number; from_id: string | null; from_name: string; media: string | null };
+    const low = (v: unknown) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ").toLowerCase() : "");
+    const no = (why: string) => `Not done: ${why} Nothing was saved.`;
+    if (!this.mayEdit(who.from_id))
+      return no(`${who.from_name} only reads this group's pages, and may not add to them.`);
+    const page = this.pageRow(pageId);
+    if (!page) return no("the page was taken down.");
+    const blocks = ((JSON.parse(page.body) as PageBody).blocks ?? []).flatMap((b) =>
+      b.type === "media" ? [b] : [],
+    );
+    const asks = low(a.part);
+    const named = blocks.filter((b) => low(b.heading) === asks);
+    const block = asks
+      ? named.length === 1
+        ? named[0]
+        : undefined
+      : blocks.length === 1
+        ? blocks[0]
+        : undefined;
+    if (!block)
+      return no(
+        blocks.length
+          ? `say which part of "${page.title}" (\`part\`): ${blocks.map((b) => b.heading || "(no heading)").join(", ")}.`
+          : `"${page.title}" has no part for photos and videos. The person who set the page up can add one.`,
+      );
+    const key = blockKey(block)!;
+    const heading = block.heading || "the photos and videos";
+
+    // Which ones.
+    const parsed = (r: Row | undefined): (Kept & { tg: number; from: string }) | null => {
+      if (!r?.media) return null;
+      try {
+        const k = JSON.parse(r.media) as Kept;
+        return typeof k.file === "string" && mediaKind(k.mime)
+          ? { ...k, tg: r.tg_id, from: r.from_name }
+          : null;
+      } catch {
+        return null;
+      }
+    };
+    const row = (tg: number) =>
+      this.sql
+        .exec<Row & { reply_to: number | null }>(
+          `select tg_id, from_id, from_name, media, reply_to from messages where tg_id = ?`,
+          tg,
+        )
+        .toArray()[0];
+    // A message and the ones sent together with it (Telegram numbers them one after another).
+    const withGroup = (tg: number) => {
+      const one = parsed(row(tg));
+      if (!one?.group) return one ? [one] : [];
+      return this.sql
+        .exec<Row>(
+          `select tg_id, from_id, from_name, media from messages
+           where tg_id between ? and ? and media is not null order by tg_id`,
+          tg - 12,
+          tg + 12,
+        )
+        .toArray()
+        .flatMap((r) => {
+          const k = parsed(r);
+          return k && k.group === one.group ? [k] : [];
+        });
+    };
+    const mine = asked.tgIds.map(row);
+    let found = asked.tgIds.flatMap(withGroup);
+    let where = "with the message that asked";
+    const replied = mine.find((m) => m?.reply_to != null)?.reply_to ?? null;
+    if (!found.length && replied !== null) {
+      found = withGroup(replied);
+      where = "in the message that one replied to";
+    }
+    if (!found.length && replied === null) {
+      let whose = who.from_id;
+      let name = who.from_name;
+      const from = low(a.from);
+      if (from && from !== low(who.from_name)) {
+        const people = this.people().filter((p) => low(p.name) === from);
+        if (people.length !== 1)
+          return no(
+            `"${String(a.from).slice(0, 80)}" is not one person of this group by that exact name. Its people: ${this.people()
+              .map((p) => p.name)
+              .join(", ")
+              .slice(0, 800)}.`,
+          );
+        whose = people[0]!.id;
+        name = people[0]!.name;
+      }
+      found = this.sql
+        .exec<Row>(
+          `select tg_id, from_id, from_name, media from messages
+           where topic is ? and tg_id < ? and media is not null and from_id = ? and at > ?
+           order by tg_id desc limit 60`,
+          asked.topic,
+          Math.min(...asked.tgIds),
+          whose,
+          new Date(Date.now() - MEDIA_SAVE_BACK_MS).toISOString(),
+        )
+        .toArray()
+        .reverse()
+        .flatMap((r) => parsed(r) ?? []);
+      where = `sent here by ${name} in the last six hours`;
+    }
+    const seen = new Set<number>();
+    found = found.filter((k) => !seen.has(k.tg) && !!seen.add(k.tg));
+    if (!found.length)
+      return no(
+        `no photo or video was found ${where}. They must come with the message that asks, be in the message that one replies to, or have been sent in this part of the chat in the last six hours by the person who asks (or the one named in \`from\`).`,
+      );
+    const saved = (tg: number) =>
+      this.sql
+        .exec(
+          `select 1 from page_media where page_id = ? and tg_id = ? and state = 'ready' and deleted_at is null`,
+          pageId,
+          tg,
+        )
+        .toArray().length > 0;
+    const had = found.filter((k) => saved(k.tg)).length;
+    const todo = found.filter((k) => !saved(k.tg));
+    const call = (k: Kept) =>
+      `${k.kind === "photo" ? "a photo" : "a video"}${/^(photo|video)-\d+\./.test(k.name) ? "" : ` "${k.name}"`}${
+        k.size ? ` (${(k.size / 1_000_000).toFixed(1)} MB)` : ""
+      }`;
+    const already = had ? ` ${had} of them ${had === 1 ? "was" : "were"} already on the page.` : "";
+    if (!todo.length)
+      return `Nothing to save: every photo and video ${where} is already in ${heading} of "${page.title}".`;
+
+    // Where they go: the app's Drive, only for a group linked to one of the app team's accounts.
+    let drive: MediaStore | null;
+    let folder: string | null = getMeta(this.sql, `media_folder:${pageId}`);
+    try {
+      drive = await openMedia(this.env as unknown as MediaEnv);
+      let theirs = false;
+      for (const u of drive ? this.owners() : []) {
+        const r = await this.env.DB.prepare(`select email from user where id = ?`).bind(u).first<{
+          email: string;
+        }>();
+        if (r && (await isAdmin(this.env, r.email))) theirs = true;
+      }
+      if (!drive || !theirs)
+        return no(
+          "photos and videos are kept in Google Drive, and it is not connected for this group. The person who runs the app connects it (Admin, Backups, Connect Google Drive).",
+        );
+      if (!folder) {
+        const root = await drive.folder(MEDIA_ROOT, null);
+        const of = await drive.folder(mediaName(getMeta(this.sql, "title") ?? "", "Group"), root);
+        const made = await drive.folder(`${mediaName(page.title, "Page")} (${pageId.slice(-6)})`, of);
+        folder = getMeta(this.sql, `media_folder:${pageId}`) ?? made;
+        setMeta(this.sql, `media_folder:${pageId}`, folder);
+      }
+      if (!folder) return no("Google Drive did not answer just now.");
+    } catch {
+      return no("Google Drive did not answer just now. Ask again in a little while.");
+    }
+
+    const by = { id: who.from_id, name: who.from_name };
+    const done: Kept[] = [];
+    const not: string[] = [];
+    // Ones known to be too heavy are never tried, so they take no place among the few tried
+    // at once; and one that failed the last time goes behind the ones not tried yet, so the
+    // same few failing again and again never keep the rest waiting.
+    const heavy = todo.filter((k) => k.size > MEDIA_SAVE_MAX);
+    for (const k of heavy.slice(0, 12))
+      not.push(
+        `${call(k)}: over 20 MB, the most Telegram hands over to a bot; it can be added from the page itself`,
+      );
+    if (heavy.length > 12) not.push(`${heavy.length - 12} more that are over 20 MB`);
+    const failedKey = `media_failed:${pageId}`;
+    const failed = new Set(JSON.parse(getMeta(this.sql, failedKey) ?? "[]") as number[]);
+    const light = todo.filter((k) => k.size <= MEDIA_SAVE_MAX);
+    const now = [...light.filter((k) => !failed.has(k.tg)), ...light.filter((k) => failed.has(k.tg))].slice(
+      0,
+      MEDIA_SAVE_AT_ONCE,
+    );
+    const fail = (k: { tg: number }, on: boolean) => {
+      if (on) failed.add(k.tg);
+      else failed.delete(k.tg);
+      setMeta(this.sql, failedKey, JSON.stringify([...failed].slice(-100)));
+    };
+    for (const k of now) {
+      if (!still() || !this.pageRow(pageId) || !this.mayEdit(who.from_id)) {
+        not.push(
+          `${call(k)}: answering here was turned off, the page was taken down, or ${who.from_name} may no longer add to it`,
+        );
+        break;
+      }
+      const got = await fetchFile(this.env, k.file, MEDIA_SAVE_MAX);
+      if (got === "heavy") {
+        fail(k, true);
+        not.push(
+          `${call(k)}: over 20 MB, the most Telegram hands over to a bot; it can be added from the page itself`,
+        );
+        continue;
+      }
+      if (!got) {
+        fail(k, true);
+        not.push(
+          `${call(k)}: Telegram did not hand it over just now (asking again may work; else it can be added from the page)`,
+        );
+        continue;
+      }
+      let driveId: string;
+      try {
+        driveId = await drive.put({ folderId: folder, name: k.name, mime: k.mime, bytes: got });
+      } catch {
+        fail(k, true);
+        not.push(`${call(k)}: Google Drive did not take it just now (asking again may work)`);
+        continue;
+      }
+      // Saved by someone else, or taken down, while it travelled: the file is not kept twice.
+      const kept = this.ctx.storage.transactionSync(() => {
+        const live = this.pageRow(pageId);
+        // (Or the asker made someone who only reads, meanwhile: the group's rule as it is now.)
+        if (!live || !still() || saved(k.tg) || !this.mayEdit(who.from_id)) return false;
+        this.sql.exec(
+          `insert into page_media (id, page_id, block, who, name, file_name, mime, size, drive_id, state, at, tg_id)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)`,
+          ulid(),
+          pageId,
+          key,
+          who.from_id,
+          who.from_name.slice(0, 200),
+          k.name,
+          k.mime,
+          got.length,
+          driveId,
+          nowIso(),
+          k.tg,
+        );
+        this.note(by, "media", { pageId }, { block: key, change: "add", item: k.name, in: "chat" });
+        this.tellMedia(pageId, JSON.parse(live.body) as PageBody, key, by, k.kind);
+        audit(
+          this.sql,
+          { userId: null, source: "link" },
+          { action: "telegram.page_media_add", entityType: "telegram_page", entityId: pageId, after: {} },
+        );
+        return true;
+      });
+      if (kept) {
+        done.push(k);
+        if (failed.has(k.tg)) fail(k, false);
+      } else {
+        await drive.trash(driveId).catch(() => undefined);
+        if (saved(k.tg)) continue;
+        not.push(
+          `${call(k)}: answering here was turned off, the page was taken down, or ${who.from_name} may no longer add to it`,
+        );
+        break;
+      }
+    }
+    if (done.length) this.tellSoon();
+    const left = light.length - now.length;
+    const count = (ks: Kept[]) => {
+      const p = ks.filter((k) => k.kind === "photo").length;
+      const v = ks.length - p;
+      return [p ? `${p} photo${p === 1 ? "" : "s"}` : "", v ? `${v} video${v === 1 ? "" : "s"}` : ""]
+        .filter(Boolean)
+        .join(" and ");
+    };
+    return (
+      (done.length
+        ? `Done: saved ${count(done)} to ${heading} of "${page.title}".`
+        : "Not done: none could be saved.") +
+      already +
+      (not.length ? ` Not saved: ${not.join("; ")}.` : "") +
+      (left
+        ? ` ${left} more ${left === 1 ? "was" : "were"} not tried: only ${MEDIA_SAVE_AT_ONCE} are saved in one go. Asking again saves the next ones.`
+        : "")
+    ).slice(0, 3000);
+  }
+
+  /**
    * What the bot may change when someone asks it in the chat (`set_label` and `set_time` in
    * replies.ts): the label or the time of day of a page in the topic it was asked in, as the
    * person who asked, under the very rule of the tap on the page. The answer is what the model
@@ -6694,6 +7007,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       name !== "set_time" &&
       name !== "set_own" &&
       name !== "set_backdrop" &&
+      name !== "save_media" &&
       name !== "change_page"
     )
       return null;
@@ -6725,6 +7039,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
+    if (name === "save_media")
+      return this.botSaveMedia(pageId, { from_id: who.from_id, from_name: who.from_name }, a, asked, still);
     if (name === "set_backdrop") {
       const viewer = { tgId: who.from_id, name: who.from_name };
       if (!this.listRights(pageId, who.from_id).owner)
