@@ -307,6 +307,25 @@ li:first-child > .pick { border-top: 0; }
 .pgs .line:first-of-type { border-top: 0; }
 .pgs .line .tx { overflow-wrap: anywhere; }
 .pgs .line .here { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upnext .line, .cal .line { width: 100%; border-left: 0; border-right: 0; border-bottom: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.upnext .line .tx, .cal .line .tx { overflow-wrap: anywhere; }
+.upnext .line.first .tx b { font: 700 19px/1.2 var(--display); letter-spacing: -0.01em; }
+.upnext .line .here { max-width: 40%; text-align: right; }
+.cal .calh { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; }
+.cal .calh h2 { flex: 1 1 auto; margin: 0; justify-content: center; font-size: 18px; }
+.cal .step { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 22px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; }
+.cal .step.prev .ic { transform: rotate(90deg); }
+.cal .step.next .ic { transform: rotate(-90deg); }
+.cal .calg { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal .wd { padding: 4px 0; text-align: center; font-size: 11px; font-weight: 600; color: var(--muted); }
+.cal .day { position: relative; min-height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 14px; font-size: 15px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.cal .day.has { color: var(--fg); font-weight: 600; background: var(--soft); }
+.cal .day.today { box-shadow: inset 0 0 0 2px var(--accent); color: var(--fg); }
+.cal .day.on { background: var(--fg); color: var(--bg); }
+.cal .day .dot { position: absolute; bottom: 6px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 3px; background: var(--muted); }
+.cal .day .dot.main { background: var(--coral); }
+.cal .calg + .line { margin-top: 10px; }
+.nums .mc b { font-variant-numeric: tabular-nums; }
 .pgs .old, .sheet .old { margin-top: 12px; border-top: 1px solid var(--line); }
 .pgs .old > .fold, .sheet .old > .fold { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .pgs .old .line, .sheet .old .line { opacity: 0.6; }
@@ -1586,6 +1605,149 @@ const SCRIPT = String.raw`
   }
   // The group's other pages, by themselves: the coming ones first (soonest on top), then the
   // ones with no day, and the ones gone by folded away. A tap moves to that page.
+  // ---- What the page that lists the others adds above its list: what comes next, a month to
+  // look through, and the numbers. All of it is worked out here from the other pages as they
+  // stand, by this phone's own clock and calendar.
+  function inr(paise) {
+    var neg = paise < 0, p = Math.abs(paise), r = String(Math.floor(p / 100)), last = r.slice(-3), head = r.slice(0, -3);
+    if (head) last = head.replace(/\B(?=(\d{2})+$)/g, ",") + "," + last;
+    var rest = p % 100;
+    return (neg ? "-" : "") + "₹" + last + (rest ? "." + two(rest) : "");
+  }
+  // Every dated thing of the other pages: a page's own moment (main), and the things on it.
+  function moments(b) {
+    var out = [];
+    (b.pages || []).forEach(function (p) {
+      var at = p.at ? new Date(p.at) : null;
+      if (at && !isNaN(at)) out.push({ at: at, title: p.title, sub: "", place: p.place || "", page: p, main: true });
+      (p.events || []).forEach(function (e) {
+        var when = new Date(e.at);
+        if (!isNaN(when)) out.push({ at: when, title: e.title, sub: p.title, place: e.place || "", page: p, main: false, minutes: e.minutes || 0 });
+      });
+    });
+    return out.sort(function (a, c) { return a.at - c.at; });
+  }
+  function upNext(b) {
+    var now = Date.now();
+    var soon = moments(b).filter(function (m) { return m.at.getTime() + (m.minutes ? m.minutes * 60000 : 6 * 3600000) > now; });
+    var box = card("Up next");
+    box.className += " upnext";
+    if (!soon.length) { box.appendChild(el("p", "Nothing coming up.", "by")); return box; }
+    soon.slice(0, 3).forEach(function (m, i) {
+      var r = btn(null, "line" + (i ? "" : " first"), function () { haptic("tap"); go(m.page.id); });
+      var d = el("div", null, "date");
+      d.appendChild(el("span", m.at.toLocaleDateString([], { month: "short" })));
+      d.appendChild(el("b", String(m.at.getDate())));
+      r.appendChild(d);
+      var t = el("div", null, "tx");
+      t.appendChild(el("b", m.title));
+      var left = until(m.at);
+      var bits = [m.at.toLocaleDateString([], { weekday: "short" }) + " " + clockOf(m.at)];
+      if (m.sub) bits.push(m.sub);
+      if (m.place) bits.push(m.place);
+      t.appendChild(el("small", bits.join(" · ")));
+      r.appendChild(t);
+      if (left) r.appendChild(el("span", left.text, "here"));
+      box.appendChild(r);
+    });
+    return box;
+  }
+  var calAt = null, calDay = "";
+  function dayKey(d) { return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()); }
+  function calendar(b) {
+    var all = moments(b), nowDay = new Date();
+    if (!calAt) calAt = new Date(nowDay.getFullYear(), nowDay.getMonth(), 1);
+    var y = calAt.getFullYear(), mo = calAt.getMonth();
+    var box = card(null);
+    box.className += " cal";
+    var top = el("div", null, "calh");
+    var prev = btn(null, "step", function () { calAt = new Date(y, mo - 1, 1); calDay = ""; if (shown) draw(shown); });
+    prev.appendChild(icon("chev")); prev.className += " prev"; prev.setAttribute("aria-label", "The month before");
+    var next = btn(null, "step", function () { calAt = new Date(y, mo + 1, 1); calDay = ""; if (shown) draw(shown); });
+    next.appendChild(icon("chev")); next.className += " next"; next.setAttribute("aria-label", "The month after");
+    top.appendChild(prev);
+    top.appendChild(el("h2", calAt.toLocaleDateString([], { month: "long", year: "numeric" })));
+    top.appendChild(next);
+    box.appendChild(top);
+    var by = {};
+    all.forEach(function (m) { var k = dayKey(m.at); (by[k] = by[k] || []).push(m); });
+    var grid = el("div", null, "calg");
+    // The week starts on Monday.
+    for (var w = 0; w < 7; w++) grid.appendChild(el("span", new Date(2024, 0, 1 + w).toLocaleDateString([], { weekday: "narrow" }), "wd"));
+    var lead = (new Date(y, mo, 1).getDay() + 6) % 7, days = new Date(y, mo + 1, 0).getDate();
+    for (var i = 0; i < lead; i++) grid.appendChild(el("span", null, "pad"));
+    for (var d = 1; d <= days; d++) (function (d) {
+      var k = y + "-" + two(mo + 1) + "-" + two(d), has = by[k] || [];
+      var cls = "day" + (k === dayKey(nowDay) ? " today" : "") + (k === calDay ? " on" : "") + (has.length ? " has" : "");
+      var c = has.length ? btn(String(d), cls, function () { haptic("tap"); calDay = calDay === k ? "" : k; if (shown) draw(shown); }) : el("span", String(d), cls);
+      if (has.length) {
+        c.setAttribute("aria-label", new Date(y, mo, d).toLocaleDateString([], { day: "numeric", month: "long" }) + ": " + has.length + (has.length === 1 ? " thing" : " things"));
+        c.setAttribute("aria-pressed", k === calDay ? "true" : "false");
+        c.appendChild(el("i", null, has.some(function (m) { return m.main; }) ? "dot main" : "dot"));
+      }
+      grid.appendChild(c);
+    })(d);
+    box.appendChild(grid);
+    var list = calDay && by[calDay] ? by[calDay] : null;
+    if (list) list.forEach(function (m) {
+      var r = btn(null, "line", function () { haptic("tap"); go(m.page.id); });
+      var t = el("div", null, "tx");
+      t.appendChild(el("b", m.title));
+      t.appendChild(el("small", [clockOf(m.at), m.sub, m.place].filter(Boolean).join(" · ")));
+      r.appendChild(t);
+      box.appendChild(r);
+    });
+    else if (!Object.keys(by).some(function (k) { return k.slice(0, 7) === y + "-" + two(mo + 1); })) box.appendChild(el("p", "Nothing this month.", "by"));
+    return box;
+  }
+  function numbers(b) {
+    // Gone by counts for a year from its day: a calendar year would empty the numbers each January.
+    var now = Date.now(), since = now - 365 * 86400000;
+    var coming = 0, done = 0, money = false, ahead = 0, waitIn = 0, left = 0, months = {};
+    (b.pages || []).forEach(function (p) {
+      var at = p.at ? new Date(p.at) : null;
+      if (!at || isNaN(at)) return;
+      var gone = at.getTime() + 12 * 3600000 < now, m = p.money;
+      if (gone && at.getTime() < since) return;
+      if (gone) done++; else coming++;
+      var k = at.getFullYear() + "-" + two(at.getMonth() + 1);
+      var row = months[k] = months[k] || { at: new Date(at.getFullYear(), at.getMonth(), 1), n: 0, left: 0, has: false };
+      row.n++;
+      if (!m) return;
+      money = true; row.has = true; row.left += m.left;
+      if (gone) left += m.left; else ahead += m.in;
+      waitIn += m.in - m.got;
+    });
+    var box = card("Numbers");
+    box.className += " nums money";
+    var sum = el("div", null, "msum");
+    var cell = function (k, v) {
+      var c = el("div", null, "mc");
+      c.appendChild(el("small", k));
+      c.appendChild(el("b", v));
+      sum.appendChild(c);
+    };
+    cell("Coming up", String(coming));
+    cell("Done, last 12 months", String(done));
+    if (money) {
+      cell("Left, last 12 months", inr(left));
+      cell("Coming in ahead", inr(ahead));
+      if (waitIn > 0) cell("Still to come in", inr(waitIn));
+    }
+    box.appendChild(sum);
+    var keys = Object.keys(months).sort();
+    if (keys.length) box.appendChild(el("h4", money ? "Left, month by month" : "Month by month"));
+    keys.forEach(function (k) {
+      var m = months[k], r = el("div", null, "line mrow");
+      var t = el("div", null, "tx");
+      t.appendChild(el("b", m.at.toLocaleDateString([], { month: "long", year: "numeric" })));
+      t.appendChild(el("small", m.n + (m.n === 1 ? " page" : " pages")));
+      r.appendChild(t);
+      if (m.has) r.appendChild(el("span", inr(m.left), "amt"));
+      box.appendChild(r);
+    });
+    return box;
+  }
   var oldOpen = false;
   function pagesList(b) {
     var box = card(b.heading);
@@ -2144,7 +2306,7 @@ const SCRIPT = String.raw`
     if (b.type === "own") return [own(b)];
     if (b.type === "money") return money(b);
     if (b.type === "polls") return polls(b);
-    if (b.type === "pages") return [pagesList(b)];
+    if (b.type === "pages") return (b.next ? [upNext(b)] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : []);
     if (b.type === "events") return [events(b)];
     if (b.type === "media") return [media(b)];
     if (b.type === "button" && /^https:\/\//.test(b.url)) {

@@ -3091,3 +3091,110 @@ test("paying from the page: how to pay me, written once; Pay only for the one wh
   await expect(page.locator("main")).toContainText("This link isn't complete.");
   await expect(page.getByRole("link", { name: "Open a UPI app" })).toHaveCount(0);
 });
+
+test("the page that lists the others: what comes next, a month to look through, and the numbers", async ({
+  page,
+}) => {
+  await telegram(page, "dark");
+  await page.clock.install({ time: NOW });
+  const long = "Test neighbourhood summer fair with the longest of names and Pneumonoultramicroscopic stalls";
+  const pages = [
+    {
+      id: "P1",
+      title: long,
+      at: at(200 * HOUR),
+      place: "Test Square",
+      label: "Maybe",
+      events: [
+        { title: "Test set-up", at: at(30 * HOUR), minutes: 120, place: "Test Hall" },
+        { title: "Test run-through", at: at(-2 * HOUR), minutes: 60 },
+      ],
+      money: { in: 123456700, got: 100000000, out: 20000000, left: 103456700 },
+    },
+    {
+      id: "P2",
+      title: "Test clean-up",
+      at: at(-240 * HOUR),
+      money: { in: 500000, got: 500000, out: 120050, left: 379950 },
+    },
+    {
+      id: "P3",
+      title: "Test old thing",
+      at: at(-24 * 400 * HOUR),
+      money: { in: 900000, got: 900000, out: 0, left: 900000 },
+    },
+    { id: "P4", title: "Test notes", at: null },
+  ];
+  const home = (more: Record<string, unknown>) => ({
+    page: {
+      id: "H",
+      title: "Test street",
+      group: "Test group",
+      others: [],
+      sections: [],
+      updated_at: at(0),
+      blocks: [{ type: "pages", heading: "Coming up", pages, ...more }],
+    },
+  });
+  let now = home({ next: true, calendar: true, numbers: true });
+  const asked: unknown[] = [];
+  await page.route("**/api/telegram/app/page", async (route) => {
+    asked.push((route.request().postDataJSON() as { page?: string }).page);
+    await route.fulfill({ json: now });
+  });
+  await page.goto("/api/telegram/app");
+
+  // Up next: the three soonest of the pages' moments and the things on them; one over is not there.
+  const next = page.locator(".upnext");
+  await expect(next.locator(".line .tx b")).toHaveText(["Test set-up", long]);
+  await expect(next.locator(".line").first()).toContainText("In 1 day, 5 h");
+  await expect(next.locator(".line").first()).toContainText("Test Hall");
+  await expectNoSideways(page);
+
+  // The month: a mark on each day with something; a tap on one lists it, a tap on that opens its page.
+  const cal = page.locator(".cal");
+  await expect(cal.locator("h2")).toHaveText("January 2030");
+  await expect(cal.locator(".day.has")).toHaveText(["10", "11", "18"]);
+  await expect(cal.locator(".day.today")).toHaveText("10");
+  for (const d of await cal.locator("button.day").all())
+    expect((await d.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await cal.getByRole("button", { name: /^(11 January|January 11)/ }).click();
+  await expect(cal.locator(".line")).toContainText("Test set-up");
+  await cal.getByRole("button", { name: "The month before" }).click();
+  await expect(cal.locator("h2")).toHaveText("December 2029");
+  await expect(cal.locator(".day.has")).toHaveText(["31"]);
+  await cal.getByRole("button", { name: "The month after" }).click();
+  await cal.getByRole("button", { name: "The month after" }).click();
+  await expect(cal).toContainText("Nothing this month.");
+  await expectNoSideways(page);
+
+  // The numbers: the last twelve months' and the coming ones; one older than that is not counted.
+  const nums = page.locator(".nums");
+  await expect(nums.locator(".mc")).toHaveText([
+    "Coming up1",
+    "Done, last 12 months1",
+    "Left, last 12 months₹3,799.50",
+    "Coming in ahead₹12,34,567",
+    "Still to come in₹2,34,567",
+  ]);
+  await expect(nums.locator(".mrow")).toHaveText([
+    "December 20291 page₹3,799.50",
+    "January 20301 page₹10,34,567",
+  ]);
+  await expectNoSideways(page);
+
+  // A tap on what is next opens that page.
+  await next.locator(".line").first().click();
+  await expect.poll(() => asked.at(-1)).toBe("P1");
+
+  // Asked for none of it: only the list, as before. A guest's pages carry no money: no amounts.
+  now = home({});
+  await page.goto("/api/telegram/app");
+  await expect(page.locator(".pgs")).toBeVisible();
+  await expect(page.locator(".upnext, .cal, .nums")).toHaveCount(0);
+  for (const p of pages) delete (p as { money?: unknown }).money;
+  now = home({ numbers: true });
+  await page.reload();
+  await expect(nums.locator(".mc")).toHaveText(["Coming up1", "Done, last 12 months1"]);
+  await expect(nums).not.toContainText("₹");
+});
