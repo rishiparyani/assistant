@@ -68,10 +68,24 @@ export function adminRoutes(modules: readonly ModuleDefinition[]) {
   // Starts the Google consent for Drive (files this app creates only).
   r.get("/api/admin/drive/connect", async (c) => {
     if (!c.env.GOOGLE_CLIENT_ID) throw new AppError("validation_failed", "Google sign-in isn't set up");
-    const state = crypto.randomUUID();
-    const expires = Date.now() + 10 * 60_000;
-    await setSetting(c.env.DB, "drive_oauth_state", `${state}|${c.get("userCtx").user.id}|${expires}`);
-    return c.redirect(authUrl(c.env.GOOGLE_CLIENT_ID, `${c.env.BASE_URL}/api/admin/drive/callback`, state));
+    try {
+      const state = crypto.randomUUID();
+      const expires = Date.now() + 10 * 60_000;
+      await setSetting(c.env.DB, "drive_oauth_state", `${state}|${c.get("userCtx").user.id}|${expires}`);
+      return c.redirect(authUrl(c.env.GOOGLE_CLIENT_ID, `${c.env.BASE_URL}/api/admin/drive/callback`, state));
+    } catch (err) {
+      // Admins only, and nothing of anyone's here: the reason is said, so it can be put right.
+      console.error("backup: couldn't start connecting Google Drive", err);
+      return c.json(
+        {
+          error: {
+            code: "internal",
+            message: `Couldn't start connecting Google Drive: ${String(err).slice(0, 300)}`,
+          },
+        },
+        500,
+      );
+    }
   });
   r.get("/api/admin/drive/callback", async (c) => {
     const saved = (await getSetting(c.env.DB, "drive_oauth_state"))?.split("|");

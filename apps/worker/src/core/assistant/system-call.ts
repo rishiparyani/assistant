@@ -5,7 +5,10 @@
 import { callModel, ModelError, type ChatMessage, type ToolSpec } from "./client.ts";
 import {
   FREE_NEURONS_PER_DAY,
+  MODELS,
+  type AiSettings,
   type ModelEntry,
+  canUse,
   costPaise,
   estimateTokens,
   keyed,
@@ -27,6 +30,13 @@ export function outputRoom(m: ModelEntry, answer: number): number {
   return m.thinking === false ? answer : Math.min(m.maxOutput, answer + THINKING_ROOM);
 }
 
+/** The models one of these calls asks, in order: the preferred one first when it can be paid for. */
+export function askOrder(s: AiSettings, prefer?: string): ModelEntry[] {
+  const everyday = modelsFor(1, s);
+  const first = prefer && !s.pinned ? MODELS.find((m) => m.id === prefer && canUse(m.id, s)) : undefined;
+  return first ? [first, ...everyday.filter((x) => x.id !== first.id)] : everyday;
+}
+
 export async function systemAsk(
   env: Env,
   userId: string,
@@ -37,6 +47,11 @@ export async function systemAsk(
    * caller runs it, against its own data only), and how many calls one answer may make.
    */
   look?: { tools: ToolSpec[]; run: (name: string, args: unknown) => Promise<string>; max: number },
+  /**
+   * A model asked before the everyday ones (an id from MODELS, of any level), when it can be
+   * paid for; the everyday ones stay behind it. Not with the scorecard's pinned model.
+   */
+  prefer?: string,
 ): Promise<{ content: string | null; why: string; cut?: boolean; looked?: number }> {
   const s = aiSettings(env);
   const keys = {
@@ -47,7 +62,7 @@ export async function systemAsk(
   const budget = env.BUDGET.get(env.BUDGET.idFromName("budget:global"));
   const size = estimateTokens(JSON.stringify(messages));
   let why = "no model could answer";
-  for (const m of modelsFor(1, s)) {
+  for (const m of askOrder(s, prefer)) {
     const model = { ...m, maxOutput: outputRoom(m, maxOutput) };
     if (m.provider === "cerebras") continue;
     if (keyed(m) && !keys[keyed(m)!]) continue;
