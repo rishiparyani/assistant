@@ -146,6 +146,7 @@ import {
   type MarkRow,
   type PageBody,
   type PageLive,
+  type OtherPage,
   type MediaRow,
   NO_LIVE,
   type PollSeen,
@@ -884,7 +885,7 @@ export interface PageSeen {
   title: string;
   group: string;
   /** The group's other pages that are up (newest first), to move between them: the moment each counts down to, if any. */
-  others: { id: string; title: string; at: string | null }[];
+  others: OtherPage[];
   sections: PageBody["sections"];
   blocks: BlockView[];
   /** Its reminders as they stand (pages.ts), where it has a moment; `can_set`: this person may add and take off. */
@@ -3701,24 +3702,32 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const body = this.bodied(pageId, JSON.parse(page.body) as PageBody);
     const blocks = body.blocks ?? [];
     const added = this.addedRows(pageId);
+    const others: OtherPage[] = this.sql
+      .exec<{
+        id: string;
+        title: string;
+        body: string;
+      }>(
+        `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit 30`,
+        pageId,
+      )
+      .toArray()
+      .map((r) => {
+        const head = ((JSON.parse(r.body) as PageBody).blocks ?? []).find((b) => b.type === "header");
+        const top = head?.type === "header" ? head : null;
+        return {
+          id: r.id,
+          title: r.title,
+          at: top?.at || null,
+          ...(top?.place ? { place: top.place } : {}),
+          ...(top?.label ? { label: top.label } : {}),
+        };
+      });
     return {
       id: pageId,
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
-      others: this.sql
-        .exec<{
-          id: string;
-          title: string;
-          body: string;
-        }>(
-          `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit 30`,
-          pageId,
-        )
-        .toArray()
-        .map((r) => {
-          const head = ((JSON.parse(r.body) as PageBody).blocks ?? []).find((b) => b.type === "header");
-          return { id: r.id, title: r.title, at: (head?.type === "header" && head.at) || null };
-        }),
+      others,
       sections: body.sections,
       // Where the page has a moment to remind of: its reminders, and whether this person may change them.
       ...(remindTargets(body).length
@@ -3735,6 +3744,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         added: (block) => added.filter((r) => r.block === block),
         people: () => this.people(),
         places: () => this.placeRows(),
+        pages: () => others,
       }),
       ...this.backdropSeen(pageId, viewer),
       ...(viewer === null ? {} : { places: { items: this.placeRows(), can_set: this.mayEdit(viewer) } }),
@@ -9679,7 +9689,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }>(`select id, title from pages where deleted_at is null ${where} order by id desc limit 6`, ...args)
         .toArray();
     const here = pages("and topic is ?", m.topic ?? null);
-    const shown = here.length ? here : pages("");
+    // The page that lists the others comes first: where it is, and where nothing else is up.
+    const lists = this.sql
+      .exec<{ id: string; title: string; topic: number | null }>(
+        `select id, title, topic from pages where deleted_at is null and body like '%"type":"pages"%' order by id desc limit 1`,
+      )
+      .toArray()
+      .filter((p) => !here.length || p.topic === (m.topic ?? null))
+      .map((p) => ({ id: p.id, title: p.title }));
+    const shown = [...lists, ...(here.length ? here : pages("")).filter((p) => p.id !== lists[0]?.id)].slice(
+      0,
+      6,
+    );
     if (!chatId || !bot || !shown.length) return { text: "No pages have been put up here yet.", links: [] };
     const base = pageLinkBase(bot, chatId);
     return {

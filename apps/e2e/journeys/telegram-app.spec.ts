@@ -2486,3 +2486,65 @@ test("places the group knows: a name of the group's opens the map where it reall
   await expect(page.getByRole("button", { name: /Add a place|Take off/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("a page that lists the group's other pages: the coming ones first, the gone ones folded away, each a tap away, and long names whole", async ({
+  page,
+}) => {
+  await telegram(page);
+  await page.clock.install({ time: NOW });
+  const long = "Test neighbourhood summer fair with the longest of names and Pneumonoultramicroscopic stalls";
+  const home = (pages: Record<string, unknown>[]) => ({
+    id: "H",
+    title: "Test street",
+    group: "Test group",
+    others: pages,
+    sections: [],
+    updated_at: at(0),
+    blocks: [
+      { type: "lines", heading: "About", items: ["Everyone on the street"] },
+      { type: "pages", heading: "Coming up", pages },
+    ],
+  });
+  const all = [
+    { id: "P4", title: "Test notes", at: null },
+    { id: "P3", title: "Test old clean-up", at: at(-240 * HOUR), place: "Test Yard" },
+    { id: "P5", title: long, at: at(480 * HOUR), place: "Test Square", label: "Maybe" },
+    { id: "P2", title: "Test picnic", at: at(72 * HOUR), place: "Test Park", label: "On" },
+  ];
+  let list = all;
+  const seen: unknown[] = [];
+  await page.route("**/api/telegram/app/page", (route) => {
+    const { page: id } = asked(route);
+    seen.push(id ?? null);
+    return route.fulfill({ json: { page: id === "P2" ? small() : home(list) } });
+  });
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".pgs");
+  await expect(card.getByRole("heading", { name: "Coming up" })).toBeVisible();
+  // Soonest first, then the one with no day; the one gone by is not shown until asked for.
+  await expect(card.locator("button.line b")).toHaveText(["13", "Test picnic", "30", long, "Test notes"]);
+  await expect(card.getByRole("button", { name: /Test picnic/ })).toContainText(/In 2 days, 23 h · Test Park|In 3 days · Test Park/);
+  await expect(card.getByRole("button", { name: /Test picnic/ })).toContainText("On");
+  await expect(card.getByText("Test old clean-up")).toHaveCount(0);
+  // Nothing runs off the side at a phone's width, however long a name is.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const fold = card.getByRole("button", { name: "Earlier (1)" });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await fold.click();
+  await expect(card.getByRole("button", { name: /Test old clean-up/ })).toContainText("Over · Test Yard");
+  await expect(card.getByRole("button", { name: "Earlier (1)" })).toHaveAttribute("aria-expanded", "true");
+
+  // A tap moves there; Telegram's back button comes back to the list.
+  await card.getByRole("button", { name: /Test picnic/ }).click();
+  await expect(page.getByRole("heading", { name: "Test picnic" })).toBeVisible();
+  expect(seen.at(-1)).toBe("P2");
+  await page.evaluate(() => (window as unknown as { __tg: { back: () => void } }).__tg.back());
+  await expect(page.getByRole("heading", { name: "Test street" })).toBeVisible();
+  await expect(page.locator(".pgs").getByRole("button", { name: /Test picnic/ })).toBeVisible();
+
+  // A page taken down meanwhile is gone at the next look; with none left, the card says so.
+  list = [];
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator(".pgs")).toContainText("No other pages yet");
+  await expect(page.locator(".pgs button.line")).toHaveCount(0);
+});

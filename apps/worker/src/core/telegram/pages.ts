@@ -74,6 +74,8 @@ export type PageBlock =
     } & Tab)
   /** Telegram's own polls posted in the page's topic through here, with who voted for what, as they stand. */
   | ({ type: "polls"; heading?: string } & Tab)
+  /** The group's other pages, listed by themselves: the coming ones first, each a tap away. */
+  | ({ type: "pages"; heading?: string } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
   | ({ type: "media"; id?: string; heading: string } & Tab)
   /**
@@ -531,6 +533,7 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
     )
       return "Each of a header's `labels` must be different";
   if (blocks.filter((b) => b.type === "polls").length > 1) return "A page has one polls block";
+  if (blocks.filter((b) => b.type === "pages").length > 1) return "A page has one pages block";
   if (new Set(blocks.map((b) => ("tab" in b ? b.tab : undefined)).filter(Boolean)).size > 5)
     return "A page has at most five tabs";
   return null;
@@ -593,6 +596,15 @@ export interface PollSeen {
   link: string | null;
 }
 
+/** Another page of the group, as a list of them shows it: what its top says. */
+export interface OtherPage {
+  id: string;
+  title: string;
+  at: string | null;
+  place?: string;
+  label?: string;
+}
+
 /** What a page shows that lives beside it in the group: the polls of its topic, and any poll by its message's id. */
 export interface PageLive {
   polls: PollSeen[];
@@ -611,6 +623,8 @@ export interface PageLive {
   people?: () => { id: string; name: string }[];
   /** The places the group knows by a name of its own. */
   places?: () => PlaceRow[];
+  /** The group's other pages that are up. */
+  pages?: () => OtherPage[];
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -702,6 +716,7 @@ export type BlockView =
       }[];
     } & Tab)
   | ({ type: "polls"; heading?: string; polls: PollSeen[] } & Tab)
+  | ({ type: "pages"; heading?: string; pages: OtherPage[] } & Tab)
   | ({
       type: "events";
       heading: string;
@@ -750,6 +765,13 @@ export function blocksView(
       };
     if (b.type === "polls")
       return { type: "polls", ...(b.heading ? { heading: b.heading } : {}), ...tab(b), polls: live.polls };
+    if (b.type === "pages")
+      return {
+        type: "pages",
+        ...(b.heading ? { heading: b.heading } : {}),
+        ...tab(b),
+        pages: live.pages?.() ?? [],
+      };
     if (b.type === "media") {
       const key = blockKey(b)!;
       return {
@@ -987,6 +1009,14 @@ export function plainSections(
   for (const b of blocksView(body.blocks ?? [], marks, null)) {
     // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
+    // The other pages are handed to the bot themselves; here only that this page lists them.
+    if (b.type === "pages") {
+      out.push({
+        ...(b.heading ? { heading: b.heading } : {}),
+        items: ["The group's other pages are listed here, the coming ones first"],
+      });
+      continue;
+    }
     // Nothing of a photo or video is words to hand on; only that the page has a place for them.
     if (b.type === "media") {
       out.push({ heading: b.heading, items: ["Photos and videos are added and looked at on the page"] });

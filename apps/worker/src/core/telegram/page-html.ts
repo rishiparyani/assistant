@@ -296,7 +296,14 @@ li:first-child > .pick { border-top: 0; }
 .sheet { width: 100%; max-width: 640px; max-height: 80vh; overflow-y: auto; background: var(--card); border-radius: 28px 28px 0 0; padding: 10px 18px calc(20px + var(--bottom)); }
 .sheet::before { content: ""; display: block; width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 16px; }
 .sheet h3 { font: 600 12px var(--body); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
-.sheet .line { width: 100%; min-height: 64px; }
+.sheet .line, .pgs .line { width: 100%; min-height: 64px; }
+.pgs .line { border-left: 0; border-right: 0; border-bottom: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pgs .line:first-of-type { border-top: 0; }
+.pgs .line .tx { overflow-wrap: anywhere; }
+.pgs .line .here { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pgs .old { margin-top: 12px; border-top: 1px solid var(--line); }
+.pgs .old > .fold { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.pgs .old .line { opacity: 0.6; }
 .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
 @media (min-width: 700px) { .shots { grid-template-columns: repeat(5, 1fr); } }
 .shot { position: relative; aspect-ratio: 1; min-width: 0; border-radius: 14px; overflow: hidden; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
@@ -1144,6 +1151,55 @@ const SCRIPT = String.raw`
     }
     return b.polls.map(poll);
   }
+  // The group's other pages, by themselves: the coming ones first (soonest on top), then the
+  // ones with no day, and the ones gone by folded away. A tap moves to that page.
+  var oldOpen = false;
+  function pagesList(b) {
+    var box = card(b.heading);
+    box.className += " pgs";
+    var now = Date.now();
+    var all = (b.pages || []).map(function (p) {
+      var at = p.at ? new Date(p.at) : null;
+      return { p: p, at: at && !isNaN(at) ? at : null };
+    });
+    function gone(x) { return !!x.at && x.at.getTime() + 12 * 3600000 < now; }
+    var soon = all.filter(function (x) { return x.at && !gone(x); }).sort(function (a, c) { return a.at - c.at; });
+    var open = all.filter(function (x) { return !x.at; });
+    var past = all.filter(gone).sort(function (a, c) { return c.at - a.at; });
+    function line(x) {
+      var r = btn(null, "line", function () { go(x.p.id); });
+      if (x.at) {
+        var d = el("div", null, "date");
+        d.appendChild(el("span", x.at.toLocaleDateString([], { month: "short" })));
+        d.appendChild(el("b", String(x.at.getDate())));
+        r.appendChild(d);
+      }
+      var t = el("div", null, "tx");
+      t.appendChild(el("b", x.p.title));
+      var bits = [];
+      if (x.at) { var left = until(x.at); bits.push(left ? left.text : "Over"); }
+      if (x.p.place) bits.push(x.p.place);
+      if (bits.length) t.appendChild(el("small", bits.join(" · ")));
+      r.appendChild(t);
+      if (x.p.label) r.appendChild(el("span", x.p.label, "here"));
+      return r;
+    }
+    if (!all.length) {
+      box.appendChild(el("p", "No other pages yet. One put up for this group shows here on its own.", "by"));
+      return box;
+    }
+    if (!soon.length && !open.length) box.appendChild(el("p", "Nothing coming up.", "by"));
+    soon.concat(open).forEach(function (x) { box.appendChild(line(x)); });
+    if (past.length) {
+      var old = el("div", null, "old");
+      var fold = btn("Earlier (" + past.length + ")", "fold", function () { oldOpen = !oldOpen; if (shown) draw(shown); });
+      fold.setAttribute("aria-expanded", oldOpen ? "true" : "false");
+      old.appendChild(fold);
+      if (oldOpen) past.forEach(function (x) { old.appendChild(line(x)); });
+      box.appendChild(old);
+    }
+    return box;
+  }
   // Dated things as a line through time: each day named once, a mark for each thing, the next
   // one lit with how long is left. Where the block takes them, people add one from the page.
   function events(b) {
@@ -1654,6 +1710,7 @@ const SCRIPT = String.raw`
     if (b.type === "checklist") return [checklist(b)];
     if (b.type === "own") return [own(b)];
     if (b.type === "polls") return polls(b);
+    if (b.type === "pages") return [pagesList(b)];
     if (b.type === "events") return [events(b)];
     if (b.type === "media") return [media(b)];
     if (b.type === "button" && /^https:\/\//.test(b.url)) {

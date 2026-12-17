@@ -1238,6 +1238,80 @@ describe("Telegram groups: pages", () => {
     expect((await at(two.id)).status).toBe(404);
   });
 
+  it("lists the group's other pages on a page that asks for it, as their tops read now, and offers that page first", async () => {
+    const me = await signUp("Test Tele Page Lists");
+    const { chat, group } = await link(me, newChat("Test Lists Flat"));
+    const post = async (key: string, title: string, blocks: Record<string, unknown>[]) =>
+      (
+        await json<{ page: Page }>(
+          await postPage(me.cookie, group.id, key, { title, sections: undefined, blocks }),
+        )
+      ).page;
+    const home = await post("tele-lists-home", "Test street", [
+      { type: "lines", items: ["Who we are"] },
+      { type: "pages", heading: "Coming up" },
+    ]);
+    const one = await post("tele-lists-1", "Test picnic", [
+      {
+        type: "header",
+        at: "2030-01-31T19:00:00+05:30",
+        place: "Test Park",
+        label: "Maybe",
+        labels: ["Maybe", "On"],
+      },
+    ]);
+    const two = await post("tele-lists-2", "Test clean-up", [{ type: "lines", items: ["Bring gloves"] }]);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const init = () => initData(ANU.id, paramOf(home.link), { name: "Test Anu" });
+    const listed = async () =>
+      (
+        (await json<Seen>(await call(`${APP}/page`, { body: { init_data: await init() } }))).page.blocks.find(
+          (b) => b.type === "pages",
+        ) as unknown as { heading: string; pages: Record<string, unknown>[] }
+      ).pages;
+    expect(await listed()).toEqual([
+      { id: two.id, title: "Test clean-up", at: null },
+      {
+        id: one.id,
+        title: "Test picnic",
+        at: "2030-01-31T19:00:00+05:30",
+        place: "Test Park",
+        label: "Maybe",
+      },
+    ]);
+    // Its label changed from that page: the list reads so the next time it is looked at.
+    expect(
+      (
+        await call(`${APP}/mark`, {
+          body: { init_data: await init(), page: one.id, block: "#label", item: "On", on: true, seq: 3 },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await listed())[1]).toMatchObject({ label: "On" });
+    // Taken down: gone from the list.
+    await call(`/api/telegram/groups/${group.id}/pages/${two.id}`, { method: "DELETE", cookie: me.cookie });
+    expect((await listed()).map((p) => p.title)).toEqual(["Test picnic"]);
+    // Two such lists on one page are refused.
+    expect(
+      (
+        await postPage(me.cookie, group.id, "tele-lists-bad", {
+          title: "Test twice",
+          sections: undefined,
+          blocks: [{ type: "pages" }, { type: "pages", heading: "Again" }],
+        })
+      ).status,
+    ).toBe(400);
+    // "/app" where nothing is up in that part of the chat: the page that lists the others first.
+    await post("tele-lists-3", "Test later", [{ type: "lines", items: ["x"] }]);
+    await hook(said(chat, 700, "/app", { from: ANU }));
+    expect(
+      fakeSent
+        .at(-1)!
+        .keyboard?.flat()
+        .map((k) => k.text),
+    ).toEqual(["Test street", "Test later", "Test picnic"]);
+  });
+
   it("makes a view's plain lines into a sheet when one of them says so, every word of them", async () => {
     const me = await signUp("Test Tele Page Lines Sheet");
     const { chat, group } = await link(me);
