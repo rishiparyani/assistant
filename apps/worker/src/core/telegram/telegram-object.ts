@@ -8402,6 +8402,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return this.mayEdit(tgId) ? "member" : "guest";
   }
 
+  /** `roleOf`, with the group's name: what a phone app lists it as for this person. */
+  async memberOf(tgId: string): Promise<{ role: "member" | "guest"; title: string } | null> {
+    const role = await this.roleOf(tgId);
+    return role ? { role, title: getMeta(this.sql, "title") ?? "" } : null;
+  }
+
   /**
    * The lists' counts go with the pages (the group is let go by everyone who linked it).
    * Numbers given out before are no longer answered from, and the group counts the letting

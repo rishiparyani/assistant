@@ -61,6 +61,7 @@ export function createApp({ modules }: AppOptions) {
   const ids = modules.map((m) => m.id);
   const userCreated = modules.flatMap((m) => (m.hooks?.userCreated ? [m.hooks.userCreated] : []));
   if (new Set(ids).size !== ids.length) throw new Error(`Duplicate module ids: ${ids.join(", ")}`);
+  const memberApps = modules.flatMap((m) => (m.memberApp ? [{ ...m.memberApp, id: m.id }] : []));
   const moduleSchemas = Object.assign({}, ...modules.map((m) => m.schema ?? {}));
   const operations: AnyOperation[] = [
     ...coreOperations,
@@ -83,6 +84,7 @@ export function createApp({ modules }: AppOptions) {
     c.set("moduleIds", ids);
     c.set("userCreated", userCreated);
     c.set("moduleSchemas", moduleSchemas);
+    c.set("memberApps", memberApps);
     await next();
   });
 
@@ -307,6 +309,8 @@ export function createApp({ modules }: AppOptions) {
   app.route("/", adminRoutes(modules));
   app.route("/", connectorRoutes);
   app.route("/", telegramRoutes);
+  // A module's own addresses (it checks who is asking itself).
+  for (const m of modules) if (m.routes) app.route(`/api/${m.routes.path}`, m.routes.app);
   registerOperations(app, operations);
 
   // Unknown API paths are JSON 404s, never the SPA's index.html.

@@ -20,6 +20,9 @@ import {
   webhookSecret,
 } from "./client.ts";
 import { finishSetup, groupMoved, pollVoted, readSetupParam, redeemCode } from "./service.ts";
+import { MEMBER_CODE_MINUTES, newMemberCode, noteMemberGroup, revokeMember } from "./member-keys.ts";
+import type { MemberApp } from "../module.ts";
+import { hashToken } from "../tokens.ts";
 import { PAGE_FONTS } from "./page-fonts.ts";
 import { pageHtml } from "./page-html.ts";
 import { payHtml } from "./pay-html.ts";
@@ -370,7 +373,48 @@ async function tapped(env: Env, tap: NonNullable<TgUpdate["callback_query"]>, se
   if (done.changed) await group.redraw(m.message_id);
 }
 
-async function handle(env: Env, update: TgUpdate): Promise<void> {
+/**
+ * "/name" or "/name word" (with "@bot" as Telegram writes it in groups) when the name is a
+ * phone app's command (`memberApp` of a module): which app, and the word after it.
+ */
+function memberCommand(
+  text: string | undefined,
+  apps: readonly MemberApp[],
+): { app: MemberApp; bot: string | null; word: string | null } | null {
+  const m = /^\/([a-z][a-z0-9_]{0,31})(?:@(\w+))?(?:\s+([a-z]{1,16}))?\s*$/i.exec(text?.trim() ?? "");
+  const app = m ? apps.find((a) => a.command === m[1]!.toLowerCase()) : undefined;
+  return m && app ? { app, bot: m[2] ?? null, word: m[3]?.toLowerCase() ?? null } : null;
+}
+
+/**
+ * Someone asked the bot to sign them in to a phone app (decision "A member's own key"). The
+ * answer goes to them alone, never into the group: it carries a code. False when the bot
+ * can't write to them (Telegram lets a bot write only to people who started a chat with it).
+ */
+async function sendMemberCode(env: Env, app: MemberApp, from: TgUser): Promise<boolean> {
+  const who = { id: String(from.id), name: personName(from) || "Someone" };
+  const code = await newMemberCode(env.DB, app.id, who);
+  if (!code) return false;
+  try {
+    await sendMessage(
+      env,
+      who.id,
+      `Sign in to ${app.name} on this phone. The button works once, for ${MEMBER_CODE_MINUTES} minutes. Don't pass it on: it signs in as you. To sign out everywhere, send me /${app.command} revoke`,
+      null,
+      null,
+      [[{ text: `Open ${app.name}`, url: `${env.BASE_URL}${app.page}?c=${code}` }]],
+    );
+    return true;
+  } catch {
+    // The code can't reach them: it is of no use to anyone.
+    await env.DB.prepare(`delete from telegram_member_codes where code_hash = ?`)
+      .bind(await hashToken(code))
+      .run();
+    return false;
+  }
+}
+
+async function handle(env: Env, update: TgUpdate, apps: readonly MemberApp[] = []): Promise<void> {
   if (update.callback_query) return tapped(env, update.callback_query, update.update_id);
   if (update.poll_answer) {
     const a = update.poll_answer;
@@ -407,6 +451,19 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
     // the same way (the first private message, only while none is saved).
     if (!(await getSetting(env.DB, "telegram_chat_id")))
       await setSetting(env.DB, "telegram_chat_id", String(m.chat.id));
+    const asked = edited ? null : memberCommand(m.text, apps);
+    if (asked && m.from && !m.from.is_bot) {
+      if (asked.word === "revoke") {
+        const n = await revokeMember(env.DB, String(m.from.id));
+        await say(
+          env,
+          String(m.chat.id),
+          n
+            ? `Done: signed out of ${asked.app.name} on ${n === 1 ? "1 phone" : `${n} phones`}.`
+            : `You weren't signed in to ${asked.app.name} anywhere.`,
+        );
+      } else if (asked.word === null) await sendMemberCode(env, asked.app, m.from);
+    }
     return;
   }
   if (!isGroup(m.chat)) return;
@@ -450,6 +507,33 @@ async function handle(env: Env, update: TgUpdate): Promise<void> {
     return;
   }
   const group = telegramGroupOf(env, chat.id);
+  const asked = edited ? null : memberCommand(m.text, apps);
+  if (
+    asked &&
+    asked.word === null &&
+    m.from &&
+    !m.from.is_bot &&
+    (!asked.bot || asked.bot.toLowerCase() === (await ourName(env)))
+  ) {
+    // Only for someone Telegram says is in a group that is linked; anyone else hears nothing.
+    const role = await group.roleOf(String(m.from.id)).catch(() => null);
+    if (role === null) return;
+    // The group is on their list from now on (Telegram gives a bot no list of a person's groups).
+    await noteMemberGroup(env.DB, String(m.from.id), chat.id);
+    const topic = m.is_topic_message && typeof m.message_thread_id === "number" ? m.message_thread_id : null;
+    const sent = await sendMemberCode(env, asked.app, m.from);
+    const bot = await ourName(env);
+    await sendMessage(
+      env,
+      chat.id,
+      sent
+        ? `${personName(m.from) || "Done"}: I sent you a private message to sign in to ${asked.app.name}.`
+        : `${personName(m.from) || "Sorry"}: I can't write to you yet. Open a chat with me${bot ? ` (@${bot})` : ""}, press Start, then send /${asked.app.command} again.`,
+      m.message_id,
+      topic,
+    ).catch(() => undefined);
+    return;
+  }
   if (typeof m.new_chat_title === "string") {
     await group.receive(chat, { type: "title", title: m.new_chat_title });
     return;
@@ -496,7 +580,7 @@ export const telegramRoutes = new Hono<AppEnv>()
       return c.json({ ok: true });
     }
     if (!update || typeof update !== "object") return c.json({ ok: true });
-    await handle(c.env, update);
+    await handle(c.env, update, c.get("memberApps"));
     return c.json({ ok: true });
   })
   // The page Telegram opens inside itself (the bot's "Mini App"): one small document for

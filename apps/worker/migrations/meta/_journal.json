@@ -120,6 +120,13 @@
       "when": 1797244406152,
       "tag": "0016_lean_purple_man",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797546783263,
+      "tag": "0017_thin_cyclops",
+      "breakpoints": true
     }
   ]
 }

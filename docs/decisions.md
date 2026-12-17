@@ -2175,6 +2175,21 @@ Step 3a of "A row knows its entry" (the phone songbook app's server side). Still
 - A group's song list goes then too. The list's own object compares that count each time it is used, and once a day while it holds anything (an alarm), so a list nobody opens is erased within a day; core never calls the music module (rule 15). After it, older numbers are refused and ids are free again. The answers remembered for keyed writes are blanked with it (they hold the words), their keys stay taken, and a late repeat of an old write is refused (`list_restarted`). A backup asks the same question first and reads only groups linked now, and a list put back from a backup is tied to the group's count at that moment.
 - A group's song list is in the nightly backup (`groups` in the music part, for groups linked now) and comes back only into an empty list, tied to its group; the group is still asked who may.
 
+## 2026-12-17: A member's own key
+
+Step 3b of "A row knows its entry": the phone songbook app signs in and reads. **A security change: built and tested, merged only on the owner's own OK.**
+
+- People in a linked Telegram group have no account here; Telegram says who they are. They send the bot `/songbook` (in the group, or privately), and the bot answers them **privately** with a button. The group hears only that a message was sent. If the bot can't write to them (they never started a chat with it), it says so in the group.
+- The button carries a code: 10 letters and digits, one use, ten minutes, tied to that Telegram person. The phone trades it for a key (`POST /api/songbook/v1/link`). One statement takes the code, so two phones can't both get in on it. Only hashes of codes and keys are kept (D1: `telegram_member_codes`, `telegram_member_tokens`; a migration), with the phone's name and the day last used (one write a day for each phone).
+- A key says who someone is, never what they may reach. Every call asks the group's own object what the person is to it now (`roleOf`: Telegram's word, remembered a minute): a guest reads, anyone else gets "not found". Leaving a group therefore takes effect within a minute; taking a key back (`DELETE /token`, or `/songbook revoke` to the bot for all phones) takes effect at once.
+- Telegram gives a bot no list of a person's groups, so a group is on someone's list only once they sent `/songbook` there (`telegram_member_groups`, written once per person and group, never per action).
+- Trying codes: ten tries a minute from one address, counted in memory by each running copy of the app (it slows guessing; the code's length, about 49 bits for ten minutes, is what makes guessing hopeless). No shared counter is written per try (rule 1).
+- Reading: `snapshot` (the group's songs and every list with its page) and `changes?since=` (songs first, 200 at a time, then lists, lists gone, and a change in what the person is to the group). The number to ask from is the song list's count, the lists' count and the role; one that can't be answered from is "read afresh" (410).
+- Core stays general (rule 15): a module names its phone app (`memberApp`: the command, the name, the page) and its own addresses (`routes`); the bot's part and the keys are core's (`member-keys.ts`), the songbook's addresses are the music module's.
+- The page the button opens is served at `/api/songbook/link` (not `/songbook/link` as the phone app's contract first said: that would need the site's config changed; the bot makes the link, so nothing depends on the address). It has no script, is never stored, and shows nothing but a well-formed code.
+- Not in the nightly backup: codes, keys, and who asked from where. After a restore people sign in again.
+- Not yet: writing from the phone (step 4); the bot's command in Telegram's menu; a group's admin taking back someone else's keys (removing them from the group does it within a minute).
+
 ## 2026-12-17: Quicker checks
 
 The owner (2026-12-17, through another session): "make dev work in the assistant repo as fast as possible … Don't weaken checks that catch real bugs." Measured on recent runs: a full pull request's CI took 12 minutes and a full `main` deploy 11; a Telegram-only one 3 and 4.
