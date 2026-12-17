@@ -637,6 +637,22 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index places_live on places (deleted_at);
   `,
+  // A question the bot posted that asks whether a thing is taken off a page (decision "The bot
+  // changes what a page says"): whose it is to answer, what goes (`off`, JSON), and what came of it.
+  `
+  create table bot_asks (
+    tg_id integer primary key,
+    page_id text not null,
+    who text not null,
+    name text not null,
+    heading text not null,
+    words text not null,
+    off text not null,
+    at text not null,
+    state text not null
+  );
+  create index bot_asks_at_idx on bot_asks (at);
+  `,
 ];
 
 /** How long a request to delete waits for its Approve before it runs out. */
@@ -977,6 +993,22 @@ export function keyboardOf(buttons: ButtonInput[], counts: Map<number, number>):
   const rows = choices.length <= 3 ? (choices.length ? [choices] : []) : choices.map((c) => [c]);
   return [...rows, ...links];
 }
+
+/** How long a question that asks whether a thing is taken off a page can be answered. */
+export const BOT_ASK_MS = 10 * 60_000;
+/** What such a question takes off when its asker says yes: enough to name the thing to the page's own method. */
+type BotOff =
+  | { type: "lines"; block: string; n?: number; was: string }
+  | {
+      type: "events";
+      block: string;
+      id: string;
+      was?: { title: string; at: string };
+      /** As it stood when asked about: one changed since is not taken off. */
+      stood?: { title: string; at: string };
+    }
+  | { type: "checklist"; block: string; text: string }
+  | { type: "list"; block: string; id: string; stood?: string };
 
 /** A message as Telegram delivered it, already reduced to what is kept. */
 export interface IncomingMessage {
@@ -1471,6 +1503,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
+        this.sql.exec(`delete from bot_asks`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
@@ -1807,6 +1840,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.tap(chat, tgId, from, data, tapId, seq);
     const gone = { toast: "These buttons are no longer in use.", changed: false };
     if (!this.owners().length || getMeta(this.sql, "moved_from") === chat.id) return gone;
+    const asked = await this.botAskTap(tgId, from, data);
+    if (asked) return asked;
     const done = this.ctx.storage.transactionSync(() => {
       const row = this.sql
         .exec<{ buttons: string | null }>(`select buttons from messages where tg_id = ?`, tgId)
@@ -6013,6 +6048,634 @@ export class TelegramGroupObject extends DurableObject<Env> {
     });
   }
 
+  /** One plain line of a page for the bot: another put in its place, or a new one added, as the person who asked. */
+  private botLine(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    a: { block?: string; was?: string; now?: string },
+  ): string {
+    // One plain line of the page: another put in its place, or a new one added. Never taken
+    // off from here, and never guessed: `was` is a line as it stands, whole.
+    const tidy = (x: unknown) => (typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "");
+    const now = tidy(a.now);
+    const was = tidy(a.was);
+    const asks = tidy(a.block).toLowerCase();
+    if (!this.mayEdit(who.from_id))
+      return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+    if (!now || now.length > LINE_MAX || was.length > LINE_MAX)
+      return `Not done: give \`now\`, the line as it should read (at most ${LINE_MAX} letters). Nothing changed.`;
+    // Letters and spare spaces apart: a line kept with two spaces in a row is still found.
+    const same = (x: string, y: string) => tidy(x).toLowerCase() === tidy(y).toLowerCase();
+    const by = { id: who.from_id, name: who.from_name };
+    const went = this.ctx.storage.transactionSync(() => {
+      const row = this.pageRow(pageId);
+      if (!row) return "Not done: the page was taken down. Nothing changed.";
+      const body = JSON.parse(row.body) as PageBody;
+      const all = (body.blocks ?? []).flatMap((b) => (b.type === "lines" ? [b] : []));
+      if (!all.length) return `Not done: "${row.title}" has no part of plain lines to change.`;
+      const named = all.filter((b) => (b.heading ?? "").toLowerCase() === asks);
+      const holding = was ? all.filter((b) => b.items.some((i) => same(i, was))) : [];
+      // The part named; else the only part that holds the line; else the only part there is.
+      const block =
+        (asks ? (named.length === 1 ? named[0] : undefined) : undefined) ??
+        (holding.length === 1 ? holding[0] : undefined) ??
+        (!asks && !was && all.length === 1 ? all[0] : undefined);
+      const parts = all.map((b) => b.heading ?? "(no heading)").join(", ");
+      if (!block)
+        return was && !holding.length
+          ? `Not done: no line of "${row.title}" reads exactly "${was}". Give \`was\` as a line stands in the notes, whole. Nothing changed.`
+          : `Not done: say which part of "${row.title}" (\`block\`): ${parts}. Nothing changed.`;
+      const heading = block.heading ?? row.title;
+      if (was) {
+        const at = block.items.findIndex((i) => same(i, was));
+        if (at < 0)
+          return `Not done: no line of ${heading} reads exactly "${was}". Its lines: ${block.items.join(" | ")}. Nothing changed.`;
+        if (block.items[at] === now) return `Nothing to change: that line of ${heading} already reads so.`;
+        block.items[at] = now;
+      } else {
+        if (block.items.some((i) => same(i, now)))
+          return `Nothing to change: ${heading} already has that line.`;
+        if (block.items.length >= LINES_MAX)
+          return `Not done: ${heading} is full (${LINES_MAX} lines). Nothing changed.`;
+        block.items.push(now);
+      }
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      this.note(by, "line", { pageId }, { block: heading, from: was || null, to: now, in: "chat" });
+      this.tell(
+        pageId,
+        body,
+        by,
+        was
+          ? `${who.from_name} changed a line in ${heading}: "${was}" is now "${now}"`
+          : `${who.from_name} added a line to ${heading}: ${now}`,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_line", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return was
+        ? `Done: in ${heading} of "${row.title}", "${was}" now reads "${now}".`
+        : `Done: ${heading} of "${row.title}" has a new line: "${now}".`;
+    });
+    if (went.startsWith("Done")) this.tellSoon();
+    return went;
+  }
+
+  /**
+   * The bot changes what a page says for the person who asked (decision "The bot changes what
+   * a page says"): one way in for every part people change from the page, each through the
+   * very method the page's own buttons use, so the same checks hold. Nothing is taken off from
+   * here: that is asked about with two buttons only the asker can answer (`botAskOff`). The
+   * answer is words for the model: what happened, and how the part now reads.
+   */
+  private async botChange(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    a: Record<string, unknown>,
+  ): Promise<string> {
+    const viewer = { tgId: who.from_id, name: who.from_name };
+    const str = (v: unknown, max = 300) =>
+      typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, max) : "";
+    const has = (k: string) => typeof a[k] === "string";
+    const low = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    const act = str(a.do, 12).toLowerCase();
+    const was = str(a.was);
+    // (Its new words are not cut to fit: too long is refused where it is kept.)
+    const now = str(a.now, 2000);
+    if (!["add", "change", "remove", "done", "undone", "move"].includes(act))
+      return "Not done: `do` is one of add, change, remove, done, undone, move. Nothing changed.";
+    if (!this.mayEdit(who.from_id))
+      return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+    const seen = this.pageSeen(pageId, who.from_id);
+    if (!seen) return "Not done: the page was taken down. Nothing changed.";
+    const title = seen.title;
+    type Part = Extract<BlockView, { type: "lines" | "events" | "checklist" | "list" | "header" }>;
+    const parts = seen.blocks.flatMap((b) =>
+      b.type === "lines" ||
+      b.type === "events" ||
+      b.type === "checklist" ||
+      b.type === "list" ||
+      b.type === "header"
+        ? [b as Part]
+        : [],
+    );
+    const nameOf = (b: Part) => (b.type === "header" ? "top" : (b.heading ?? ""));
+    // What a part holds, by the words each thing is known by.
+    const things = (b: Part): string[] =>
+      b.type === "lines"
+        ? b.items
+        : b.type === "events"
+          ? b.items.map((i) => i.title)
+          : b.type === "checklist"
+            ? b.items.map((i) => i.text)
+            : b.type === "list"
+              ? b.rows.map((r) => ("divider" in r ? r.divider : r.title))
+              : [];
+    const asks = low(str(a.part, 200));
+    const named = parts.filter((b) => low(nameOf(b)) === asks);
+    const holding = was ? parts.filter((b) => things(b).some((t) => low(t) === low(was))) : [];
+    // Several parts of one name: only the one of them holding the thing, never the first.
+    const among = named.filter((b) => holding.includes(b));
+    const part = asks
+      ? named.length === 1
+        ? named[0]
+        : among.length === 1
+          ? among[0]
+          : undefined
+      : holding.length === 1
+        ? holding[0]
+        : undefined;
+    const all = parts.map((b) => nameOf(b) || "(no heading)").join(", ");
+    if (!part && named.length > 1)
+      return `Not done: "${title}" has ${named.length} parts called ${nameOf(named[0]!)}, and ${among.length ? "more than one holds that" : "which one is meant can't be told from here"}. This is changed on the page. Nothing changed.`;
+    if (!part)
+      return was && !asks && !holding.length
+        ? `Not done: nothing on "${title}" is exactly "${was}". Give \`was\` as the thing stands in the notes, whole. Nothing changed.`
+        : `Not done: say which part of "${title}" (\`part\`): ${all}. Nothing changed.`;
+    const heading = nameOf(part) || title;
+    const reads = () => {
+      const after = this.pageSeen(pageId, who.from_id);
+      const b = after?.blocks.flatMap((x) =>
+        x.type === part.type &&
+        (x.type === "header" ? "top" : ((x as { heading?: string }).heading ?? "")) === nameOf(part)
+          ? [x as Part]
+          : [],
+      )[0];
+      if (!b) return "";
+      const lines =
+        b.type === "events"
+          ? b.items.map((i) => `${i.title}, ${stretchWords(i.at, i.minutes)}${i.place ? `, ${i.place}` : ""}`)
+          : b.type === "checklist"
+            ? b.items.map(
+                (i) =>
+                  `${i.text}${i.done ? " (done)" : ""}${i.for ? ` (for ${i.for})` : ""}${i.due ? ` (due ${i.due})` : ""}`,
+              )
+            : b.type === "header"
+              ? [b.place ? `Where: ${b.place}` : "No place"]
+              : things(b);
+      return ` ${heading} now reads: ${lines.join(" | ").slice(0, 1500)}`;
+    };
+    const no = (why: string) => `Not done: ${why} Nothing changed.`;
+    const none = (b: Part) =>
+      no(
+        `nothing in ${heading} is exactly "${was}". It holds: ${things(b).join(" | ").slice(0, 1500) || "nothing"}.`,
+      );
+    // The outcome of one of the page's own methods, said for the model.
+    const told = (before: string, page: unknown, done: string) =>
+      page === null
+        ? no(
+            "the app said no (this part does not take that change from the chat, or the words are too long).",
+          )
+        : page === "full"
+          ? no("the group has made as many changes to lists as fit in one day.")
+          : JSON.stringify(this.pageSeen(pageId, who.from_id)?.blocks) === before
+            ? `Nothing changed: it already stands so, or the change does not fit there.${reads()}`
+            : `Done: ${done}.${reads()}`;
+    const before = JSON.stringify(seen.blocks);
+
+    if (part.type === "lines") {
+      if (act === "remove") {
+        const line = part.items.find((i) => low(i) === low(was));
+        if (!line) return none(part);
+        return this.botAskOff(pageId, who, heading, line, {
+          type: "lines",
+          block: part.heading ?? "",
+          n: part.n,
+          was: line,
+        });
+      }
+      if (act !== "add" && act !== "change") return no("a plain line is added, changed or taken off.");
+      if (act === "change" && !was) return no("give `was`, the line as it stands, whole.");
+      return this.botLine(pageId, who, {
+        ...(part.heading ? { block: part.heading } : {}),
+        ...(act === "change" ? { was } : {}),
+        now,
+      });
+    }
+
+    if (part.type === "events") {
+      const day = (at: string) => !!dayOf(at) && !Number.isNaN(Date.parse(at));
+      const at = str(a.at, 40);
+      const ends = str(a.ends, 8).toLowerCase();
+      if (at && !day(at))
+        return no("`at` is a date and time with its offset, like 2030-01-31T19:00:00+05:30.");
+      if (ends && ends !== "none" && !/^\d{2}:\d{2}$/.test(ends))
+        return no("`ends` is a time of day like 21:30, or none.");
+      // From when it starts to when it ends, in minutes; an end before the start is the next day's.
+      const span = (start: string) => {
+        const from = timeOf(start);
+        if (!from || !/^\d{2}:\d{2}$/.test(ends)) return undefined;
+        const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+        return (mins(ends) - mins(from) + 1440) % 1440 || undefined;
+      };
+      if (act === "add") {
+        if (!now || !at) return no("give `now` (what it is) and `at` (when it starts).");
+        const minutes = span(at);
+        const place = str(a.place, 120);
+        return told(
+          before,
+          await this.eventPage(pageId, viewer, {
+            block: part.key,
+            id: ulid(),
+            add: {
+              title: now.slice(0, 80),
+              at,
+              ...(minutes ? { minutes } : {}),
+              ...(place ? { place } : {}),
+            },
+          }),
+          `${now} is on ${heading} of "${title}"`,
+        );
+      }
+      if (act !== "change" && act !== "remove") return no("a dated thing is added, changed or taken off.");
+      const wasAt = str(a.was_at, 40);
+      const called = part.items.filter((i) => low(i.title) === low(was));
+      const found = wasAt
+        ? called.filter(
+            (i) => i.at === wasAt || Date.parse(i.at) === Date.parse(wasAt) || i.at.startsWith(wasAt),
+          )
+        : called;
+      if (!called.length) return none(part);
+      if (found.length !== 1)
+        return no(
+          `say which "${was}" by \`was_at\`, its moment as it stands: ${called.map((i) => i.at).join(", ")}.`,
+        );
+      const it = found[0]!;
+      const name = { id: it.id ?? ulid(), ...(it.id ? {} : { was: { title: it.title, at: it.at } }) };
+      const words = `${it.title}, ${stretchWords(it.at, it.minutes)}`;
+      if (act === "remove")
+        return this.botAskOff(pageId, who, heading, words, {
+          type: "events",
+          block: part.key,
+          ...name,
+          stood: { title: it.title, at: it.at },
+        });
+      const start = at || it.at;
+      const minutes = ends ? span(start) : it.minutes;
+      const place = has("place") ? str(a.place, 120) : (it.place ?? "");
+      return told(
+        before,
+        await this.eventPage(pageId, viewer, {
+          block: part.key,
+          ...name,
+          set: {
+            title: (now || it.title).slice(0, 80),
+            at: start,
+            ...(minutes ? { minutes } : {}),
+            ...(place ? { place } : {}),
+          },
+        }),
+        `${words} in ${heading} of "${title}" was changed`,
+      );
+    }
+
+    if (part.type === "checklist") {
+      const seq = Date.now();
+      if (act === "add") {
+        if (!now) return no("give `now`, the thing to do.");
+        return told(
+          before,
+          await this.todoPage(pageId, viewer, { block: part.key, text: now, on: true, seq }),
+          `"${now}" is on ${heading} of "${title}"`,
+        );
+      }
+      const item = part.items.find((i) => low(i.text) === low(was));
+      if (!item) return none(part);
+      if (act === "remove")
+        return this.botAskOff(pageId, who, heading, item.text, {
+          type: "checklist",
+          block: part.key,
+          text: item.text,
+        });
+      if (act === "done" || act === "undone")
+        return told(
+          before,
+          await this.markPage(pageId, viewer, { block: part.key, item: item.text, on: act === "done", seq }),
+          `"${item.text}" in ${heading} is ${act === "done" ? "ticked" : "not ticked"}`,
+        );
+      const set: { to?: string; for?: string | null; due?: string | null; move?: -1 | 1 } = {};
+      if (act === "move") {
+        const way = low(str(a.after, 10));
+        if (way !== "up" && way !== "down")
+          return no("to move a thing to do, `after` is up or down (one place).");
+        set.move = way === "up" ? -1 : 1;
+      } else {
+        if (now) set.to = now;
+        if (has("for")) {
+          const whom = low(str(a.for, 200));
+          const person = this.people().filter((p) => low(p.name) === whom);
+          if (whom && whom !== "nobody" && person.length !== 1)
+            return no(
+              `"${str(a.for, 200)}" is not one person of this group by that exact name. Its people: ${this.people()
+                .map((p) => p.name)
+                .join(", ")
+                .slice(0, 800)}.`,
+            );
+          set.for = person[0]?.id ?? null;
+        }
+        if (has("due")) {
+          const due = str(a.due, 12).toLowerCase();
+          if (due !== "none" && !/^\d{4}-\d{2}-\d{2}$/.test(due))
+            return no("`due` is a day like 2030-01-31, or none.");
+          set.due = due === "none" ? null : due;
+        }
+        if (!Object.keys(set).length)
+          return no("give what should change: `now` (its words), `for` (whose it is) or `due` (its day).");
+      }
+      return told(
+        before,
+        await this.todoSet(pageId, viewer, { block: part.key, text: item.text, seq, ...set }),
+        `"${item.text}" in ${heading} of "${title}" was changed`,
+      );
+    }
+
+    if (part.type === "list") {
+      const called = (words: string) =>
+        part.rows.filter((r) => low("divider" in r ? r.divider : r.title) === low(words));
+      const one = (words: string) => {
+        const rows = called(words);
+        return rows.length === 1 ? rows[0]! : null;
+      };
+      const edit = async (e: ListEdit, done: string) =>
+        told(before, await this.editPage(pageId, viewer, { block: part.key, key: ulid(), edit: e }), done);
+      // Where a row goes: after the row named, first, or (said nothing) last.
+      const after = low(str(a.after));
+      const spot = (): string | null | undefined =>
+        !after
+          ? (part.rows.at(-1)?.id ?? null)
+          : after === "first"
+            ? null
+            : (one(str(a.after))?.id ?? undefined);
+      if (act === "add") {
+        if (!now) return no("give `now`, the row's title.");
+        const put = spot();
+        if (put === undefined)
+          return no(`no one row of ${heading} is exactly "${str(a.after)}" to put it after.`);
+        const sub = str(a.sub, 80);
+        const tag = str(a.tag, 12);
+        return edit(
+          {
+            kind: "add",
+            row: {
+              id: ulid().slice(-12),
+              title: now.slice(0, 80),
+              ...(sub ? { sub } : {}),
+              ...(tag ? { tag } : {}),
+            },
+            after: put,
+          },
+          `"${now}" is on ${heading} of "${title}"`,
+        );
+      }
+      const row = one(was);
+      if (!row)
+        return called(was).length
+          ? no(`more than one row of ${heading} is "${was}"; this one is changed on the page.`)
+          : none(part);
+      const words = "divider" in row ? row.divider : row.title;
+      if (act === "remove")
+        return this.botAskOff(pageId, who, heading, words, {
+          type: "list",
+          block: part.key,
+          id: row.id,
+          stood: words,
+        });
+      if (act === "move") {
+        const put = spot();
+        if (!after || put === undefined)
+          return no("to move a row, `after` is the title of the row it should follow, or first.");
+        return edit(
+          { kind: "move", id: row.id, after: put },
+          `"${words}" was moved in ${heading} of "${title}"`,
+        );
+      }
+      if (act !== "change") return no("a row is added, changed, moved or taken off.");
+      if ("divider" in row) {
+        if (!now) return no("give `now`, the words of the break.");
+        return edit(
+          { kind: "set", row: { id: row.id, divider: now.slice(0, 80) } },
+          `"${words}" was changed in ${heading}`,
+        );
+      }
+      const next = { ...row };
+      if (now) next.title = now.slice(0, 80);
+      for (const k of ["sub", "tag"] as const)
+        if (has(k)) {
+          const v = str(a[k], k === "tag" ? 12 : 80);
+          if (v) next[k] = v;
+          else delete next[k];
+        }
+      return edit({ kind: "set", row: next }, `"${words}" was changed in ${heading} of "${title}"`);
+    }
+
+    // The top of the page: where it is. (Its label and its time of day have tools of their own.)
+    if (act !== "change" || !has("place"))
+      return no(
+        "at the top of a page the place is changed here (`place`); its label and its time of day have their own tools.",
+      );
+    const place = str(a.place, 300);
+    const by = { id: who.from_id, name: who.from_name };
+    const went = this.ctx.storage.transactionSync(() => {
+      const row = this.pageRow(pageId);
+      const body = row ? (JSON.parse(row.body) as PageBody) : null;
+      const top = body?.blocks?.find((b) => b.type === "header");
+      if (!row || !body || top?.type !== "header") return "gone";
+      const old = top.place ?? "";
+      if (old === place) return "same";
+      if (place) top.place = place;
+      else delete top.place;
+      delete top.place_url;
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      this.note(by, "place", { pageId }, { change: "top", from: old || null, to: place || null });
+      this.tell(
+        pageId,
+        body,
+        by,
+        place ? `${who.from_name} changed the place to ${place}` : `${who.from_name} took the place off`,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        { action: "telegram.page_place", entityType: "telegram_page", entityId: pageId, after: {} },
+      );
+      return "done";
+    });
+    if (went === "gone") return no("the page was taken down.");
+    if (went === "done") this.tellSoon();
+    return went === "same"
+      ? `Nothing to change: the place of "${title}" already reads so.`
+      : `Done: the place of "${title}" is now ${place || "not given"}.`;
+  }
+
+  /**
+   * A thing is taken off a page from the chat only after the person who asked says so again:
+   * a message with two buttons that only they can answer, good for ten minutes (decision "The
+   * bot changes what a page says"; rule 9 in spirit). What to take off is kept with the message.
+   */
+  private async botAskOff(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    heading: string,
+    words: string,
+    off: BotOff,
+  ): Promise<string> {
+    const chatId = getMeta(this.sql, "chat_id");
+    const page = this.pageRow(pageId);
+    if (!chatId || !page) return "Not done: the page was taken down. Nothing changed.";
+    const text =
+      `Take "${words}" off ${heading} of "${page.title}"? Only ${who.from_name} can answer, in the next ten minutes.`.slice(
+        0,
+        1000,
+      );
+    const buttons: ButtonInput[] = [{ text: "Take it off" }, { text: "Keep it" }];
+    let sent;
+    try {
+      sent = await sendMessage(this.env, chatId, text, null, page.topic, keyboardOf(buttons, new Map()));
+    } catch {
+      return "Not done: Telegram could not post the question that asks them to confirm. Nothing changed.";
+    }
+    if (getMeta(this.sql, "chat_id") !== chatId)
+      return "Not done: the group was taken off the app. Nothing changed.";
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
+         values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
+        ulid(),
+        sent.messageId,
+        sent.at,
+        text,
+        this.owners()[0] ?? null,
+        page.topic,
+        JSON.stringify(buttons),
+      );
+      this.sql.exec(`delete from bot_asks where at < ?`, new Date(Date.now() - 86_400_000).toISOString());
+      this.sql.exec(
+        `insert into bot_asks (tg_id, page_id, who, name, heading, words, off, at, state)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'open') on conflict (tg_id) do nothing`,
+        sent.messageId,
+        pageId,
+        who.from_id,
+        who.from_name.slice(0, 200),
+        heading.slice(0, 200),
+        words.slice(0, 400),
+        JSON.stringify(off),
+        nowIso(),
+      );
+    });
+    return `Asked, not done yet: a message with two buttons now asks ${who.from_name} whether to take "${words}" off ${heading}. It stays until they tap "Take it off". Say only that, and that the buttons are theirs to tap.`;
+  }
+
+  /** A tap under a question that asks whether a thing is taken off a page: the asker's alone. Null: not such a message. */
+  private async botAskTap(
+    tgId: number,
+    from: { id: string; name: string },
+    data: string,
+  ): Promise<{ toast: string; changed: boolean } | null> {
+    const ask = this.sql
+      .exec<{
+        page_id: string;
+        who: string;
+        name: string;
+        heading: string;
+        words: string;
+        off: string;
+        at: string;
+        state: string;
+      }>(`select page_id, who, name, heading, words, off, at, state from bot_asks where tg_id = ?`, tgId)
+      .toArray()[0];
+    if (!ask) return null;
+    const say = (toast: string) => ({ toast: toast.slice(0, 190), changed: false });
+    if (ask.state !== "open") return say("This was already answered.");
+    if (from.id !== ask.who) return say(`Only ${ask.name} can answer this.`);
+    const yes = data === "c:0";
+    if (!yes && data !== "c:1") return say("These buttons are no longer in use.");
+    const late = Date.parse(ask.at) + BOT_ASK_MS < Date.now();
+    // Answered from here on, whatever comes of it: a second tap finds it closed.
+    this.sql.exec(
+      `update bot_asks set state = ? where tg_id = ? and state = 'open'`,
+      late ? "late" : yes ? "yes" : "no",
+      tgId,
+    );
+    const thing = `"${ask.words}"`;
+    let said = late
+      ? `Not taken off: ${thing} stays on ${ask.heading}. Nobody answered in time.`
+      : `Kept: ${thing} stays on ${ask.heading}.`;
+    if (yes && !late) {
+      const viewer = { tgId: ask.who, name: ask.name };
+      const off = JSON.parse(ask.off) as BotOff;
+      const seen = this.pageSeen(ask.page_id, ask.who);
+      const before = JSON.stringify(seen?.blocks ?? null);
+      // A row or a dated thing is taken off by its id, which a change to it keeps: it goes
+      // only while it still reads as it did when asked about.
+      const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+      const stands = (() => {
+        if (off.type === "list" && off.stood !== undefined) {
+          const b = seen?.blocks.find((x) => x.type === "list" && x.key === off.block);
+          const r = b?.type === "list" ? b.rows.find((x) => x.id === off.id) : undefined;
+          return !!r && same("divider" in r ? r.divider : r.title, off.stood);
+        }
+        if (off.type === "events" && off.stood && !off.was) {
+          const b = seen?.blocks.find((x) => x.type === "events" && x.key === off.block);
+          const i = b?.type === "events" ? b.items.find((x) => x.id === off.id) : undefined;
+          return !!i && same(i.title, off.stood.title) && i.at === off.stood.at;
+        }
+        return true;
+      })();
+      const page = await (
+        !stands
+          ? Promise.resolve(null)
+          : off.type === "lines"
+            ? this.linePage(ask.page_id, viewer, {
+                block: off.block,
+                ...(off.n === undefined ? {} : { n: off.n }),
+                was: off.was,
+              })
+            : off.type === "events"
+              ? this.eventPage(ask.page_id, viewer, {
+                  block: off.block,
+                  id: off.id,
+                  ...(off.was ? { was: off.was } : {}),
+                })
+              : off.type === "checklist"
+                ? this.todoPage(ask.page_id, viewer, {
+                    block: off.block,
+                    text: off.text,
+                    on: false,
+                    seq: Date.now(),
+                  })
+                : this.editPage(ask.page_id, viewer, {
+                    block: off.block,
+                    key: ulid(),
+                    edit: { kind: "remove", id: off.id },
+                  })
+      ).catch(() => null);
+      const gone =
+        !!page &&
+        page !== "full" &&
+        JSON.stringify(this.pageSeen(ask.page_id, ask.who)?.blocks ?? null) !== before;
+      said = gone
+        ? `Taken off ${ask.heading}: ${thing} (${ask.name}).`
+        : `Not taken off: ${thing} is no longer on ${ask.heading} as it was, or it can't be taken off from the chat.`;
+      if (!gone) this.sql.exec(`update bot_asks set state = 'failed' where tg_id = ?`, tgId);
+    }
+    // The question gives way to what came of it, and its buttons go.
+    this.sql.exec(`update messages set text = ?, buttons = null where tg_id = ?`, said, tgId);
+    const chatId = getMeta(this.sql, "chat_id");
+    if (chatId) await editMessage(this.env, chatId, tgId, said, []).catch(() => false);
+    return say(said);
+  }
+
   /**
    * What the bot may change when someone asks it in the chat (`set_label` and `set_time` in
    * replies.ts): the label or the time of day of a page in the topic it was asked in, as the
@@ -6030,7 +6693,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       name !== "set_time" &&
       name !== "set_own" &&
       name !== "set_backdrop" &&
-      name !== "set_line"
+      name !== "change_page"
     )
       return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
@@ -6156,79 +6819,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (set === "late") return "Not done: a newer change of theirs is already in. Nothing changed.";
       return "Not done: that part is no longer on the page.";
     }
-    if (name === "set_line") {
-      // One plain line of the page: another put in its place, or a new one added. Never taken
-      // off from here, and never guessed: `was` is a line as it stands, whole.
-      const tidy = (x: unknown) => (typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "");
-      const now = tidy(a.now);
-      const was = tidy(a.was);
-      const asks = tidy(a.block).toLowerCase();
-      if (!this.mayEdit(who.from_id))
-        return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
-      if (!now || now.length > LINE_MAX || was.length > LINE_MAX)
-        return `Not done: give \`now\`, the line as it should read (at most ${LINE_MAX} letters). Nothing changed.`;
-      // Letters and spare spaces apart: a line kept with two spaces in a row is still found.
-      const same = (x: string, y: string) => tidy(x).toLowerCase() === tidy(y).toLowerCase();
-      const by = { id: who.from_id, name: who.from_name };
-      const went = this.ctx.storage.transactionSync(() => {
-        const row = this.pageRow(pageId);
-        if (!row) return "Not done: the page was taken down. Nothing changed.";
-        const body = JSON.parse(row.body) as PageBody;
-        const all = (body.blocks ?? []).flatMap((b) => (b.type === "lines" ? [b] : []));
-        if (!all.length) return `Not done: "${row.title}" has no part of plain lines to change.`;
-        const named = all.filter((b) => (b.heading ?? "").toLowerCase() === asks);
-        const holding = was ? all.filter((b) => b.items.some((i) => same(i, was))) : [];
-        // The part named; else the only part that holds the line; else the only part there is.
-        const block =
-          (asks ? (named.length === 1 ? named[0] : undefined) : undefined) ??
-          (holding.length === 1 ? holding[0] : undefined) ??
-          (!asks && !was && all.length === 1 ? all[0] : undefined);
-        const parts = all.map((b) => b.heading ?? "(no heading)").join(", ");
-        if (!block)
-          return was && !holding.length
-            ? `Not done: no line of "${row.title}" reads exactly "${was}". Give \`was\` as a line stands in the notes, whole. Nothing changed.`
-            : `Not done: say which part of "${row.title}" (\`block\`): ${parts}. Nothing changed.`;
-        const heading = block.heading ?? row.title;
-        if (was) {
-          const at = block.items.findIndex((i) => same(i, was));
-          if (at < 0)
-            return `Not done: no line of ${heading} reads exactly "${was}". Its lines: ${block.items.join(" | ")}. Nothing changed.`;
-          if (block.items[at] === now) return `Nothing to change: that line of ${heading} already reads so.`;
-          block.items[at] = now;
-        } else {
-          if (block.items.some((i) => same(i, now)))
-            return `Nothing to change: ${heading} already has that line.`;
-          if (block.items.length >= LINES_MAX)
-            return `Not done: ${heading} is full (${LINES_MAX} lines). Nothing changed.`;
-          block.items.push(now);
-        }
-        this.sql.exec(
-          `update pages set body = ?, updated_at = ? where id = ?`,
-          JSON.stringify(body),
-          nowIso(),
-          pageId,
-        );
-        this.note(by, "line", { pageId }, { block: heading, from: was || null, to: now, in: "chat" });
-        this.tell(
-          pageId,
-          body,
-          by,
-          was
-            ? `${who.from_name} changed a line in ${heading}: "${was}" is now "${now}"`
-            : `${who.from_name} added a line to ${heading}: ${now}`,
-        );
-        audit(
-          this.sql,
-          { userId: null, source: "link" },
-          { action: "telegram.page_line", entityType: "telegram_page", entityId: pageId, after: {} },
-        );
-        return was
-          ? `Done: in ${heading} of "${row.title}", "${was}" now reads "${now}".`
-          : `Done: ${heading} of "${row.title}" has a new line: "${now}".`;
-      });
-      if (went.startsWith("Done")) this.tellSoon();
-      return went;
-    }
+    if (name === "change_page")
+      return this.botChange(pageId, who as { from_id: string; from_name: string }, a);
     if (name === "set_time") {
       const time = typeof a.time === "string" ? a.time.trim().slice(0, 5) : "";
       const set = this.setTime(pageId, { tgId: who.from_id, name: who.from_name }, time, Date.now());
@@ -8818,6 +9410,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
+        this.sql.exec(`delete from bot_asks`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);

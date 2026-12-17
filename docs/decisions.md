@@ -1965,3 +1965,15 @@ The owner, through another session: "The user should be able to modify the itine
 - **Look**: things of one title share a colour and a mark's shape, unlike the other titles (the names offered in `titles` first, then the rest by name). Drawn from the data; the app knows no kind of thing by name (rule 15).
 - Told in the page's topic when it has `notify`; kept in the activity (`line`, `event` with `change: set`); the audit holds no words.
 - Each change from the page carries a `key` of its own, kept a day with the page (`page_edit_keys`): one sent again after someone else's newer change is not made twice. A part of plain lines is named by its place among them (`n`) with its heading; with two of one heading and no place, nothing is guessed.
+
+## 2026-12-17: The bot changes what a page says
+
+The owner, through another session: "Whatever is in the ui, the bot should be able to edit except the ui itself"; and, of a reply that said it could not: "it forgot it's personality".
+
+- **One reply tool, `change_page`** (it takes the place of `set_line`): `{page, part, do, was, was_at, now, at, ends, place, for, due, sub, tag, after}`, `do` one of add, change, remove, done, undone, move. `part` is a part's heading (`top` for the top of the page); `was` is the thing as it stands, whole (letters and spare spaces apart), never a near match; several of one name are asked about, not guessed.
+- **Through the page's own methods** (`botChange` in the group's object calls `linePage`'s kin `botLine`, `eventPage`, `todoPage`, `todoSet`, `markPage`, `editPage`), as the person who asked: the same checks, activity and lines in the topic as a change made on the page. Never a guest. New here only: the place at the top of the page.
+- **Covers**: plain lines, dated things (name, start, end, place), things to do (words, whose, due day, tick, one place up or down), rows of a list (title, the line under it, its mark, where it stands), the place at the top. A person's own lines, the label and the time of day keep their tools. **Not**: parts and tabs themselves, a row's parts, notes and links, a list's undo.
+- **Taking off is asked about, never done by the tool** (rule 9 in spirit): the app posts a question in the topic with "Take it off" and "Keep it" (`bot_asks`, a new table), which only the asker can answer, within ten minutes, once. A thing changed meanwhile is not taken off. The question then reads what came of it and loses its buttons.
+- **The answer to the model** says what happened and how the part now reads, so the bot's reply says what changed.
+- **The voice** is told to hold in every answer, the ones that say no or "I can't" as much as any other (an instruction to the model, in general terms).
+- Not built here: saving photos and videos from the chat to a page.
