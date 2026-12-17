@@ -2019,3 +2019,7 @@ The owner, through another session (2026-12-16): "this needs to be like a templa
 - **People's own lines start from the group's:** each `own` part of the new page starts with what the page that lists the group's other pages (the `pages` block) has in its part of the same heading or `id`, as it stands at that moment. They are copied, so the new page is its own: changing it changes nothing else, and changing the group's changes only pages made later.
 - Operations `telegram_templates`, `telegram_template_save`, `telegram_template_remove` (confirmed, soft delete). No screen makes or changes a pattern ("Chat makes, screens use").
 - Not yet: a page from a pattern when a form's entry comes in; the setup link copying patterns, the listing page and the places to another group.
+
+## 2026-12-17: A voice's description up to 2,000 characters
+
+The owner, through another session: "Raise it to 2,000" (it was 600, and one voice stood at 596). `telegram_persona_set` takes a `style` of up to 2,000 characters; it goes whole into each answer's instructions, which adds a little to what an answer costs. Nothing else checks its length.

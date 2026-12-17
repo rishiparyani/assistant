@@ -641,7 +641,7 @@ export const telegramOperations = [
     id: "core.telegram_persona_set",
     tool: "telegram_persona_set",
     description:
-      "Add a voice the bot can answer in for a linked Telegram group, or replace the one with the same name: a name and a few lines on how it sounds (`style`), and optionally an `emoji` and other names it goes by (`also`). Each answer starts with the emoji and the name, put there by the app. A voice changes how answers sound, never what is true. Choose it with telegram_replies_set; in the group, anyone can also send /persona and any of its names, or /persona alone to pick from the voices as buttons.",
+      "Add a voice the bot can answer in for a linked Telegram group, or replace the one with the same name: a name and how it sounds (`style`, up to 2,000 characters), and optionally an `emoji` and other names it goes by (`also`). Answers carry no name before them. A voice changes how answers sound, never what is true. Choose it with telegram_replies_set; in the group, anyone can also send /persona and any of its names, or /persona alone to pick from the voices as buttons.",
     kind: "write",
     http: { method: "PUT", path: "/telegram/groups/:group_id/personas/:name" },
     input: GroupRef.extend({
@@ -651,7 +651,7 @@ export const telegramOperations = [
         .min(1)
         .max(40)
         .refine((n) => !/^(plain|off)$/i.test(n), { message: "This name means no voice" }),
-      style: z.string().trim().min(1).max(600),
+      style: z.string().trim().min(1).max(2000),
       emoji: z.string().trim().min(1).max(8).nullish(),
       also: z.array(z.string().trim().min(1).max(40)).max(3).nullish(),
     }),
