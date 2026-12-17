@@ -1203,7 +1203,7 @@ test("each person's own lines: theirs and anyone else's added, changed and taken
   expect(sent.at(-1)).toEqual({ block: "bring", role: "Cake stall", items: [] });
 
   // Someone else's: a name picked from the people of the chat or typed, then theirs.
-  await page.getByRole("button", { name: "Add someone else's" }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
   await sheet.getByLabel("Theirs, one on each line").fill("A tent");
   await sheet.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Write whose it is.")).toBeVisible();

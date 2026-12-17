@@ -715,7 +715,7 @@ const SCRIPT = String.raw`
       box.appendChild(add);
     }
     if (b.can_add) {
-      var other = btn("Add someone else's", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
+      var other = btn("Add", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
       other.insertBefore(icon("plus"), other.firstChild);
       box.appendChild(other);
     }
