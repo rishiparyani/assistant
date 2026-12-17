@@ -1238,6 +1238,126 @@ describe("Telegram groups: pages", () => {
     expect((await at(two.id)).status).toBe(404);
   });
 
+  it("lists the group's other pages on a page that asks for it, as their tops read now, and offers that page first", async () => {
+    const me = await signUp("Test Tele Page Lists");
+    const { chat, group } = await link(me, newChat("Test Lists Flat"));
+    const post = async (key: string, title: string, blocks: Record<string, unknown>[]) =>
+      (
+        await json<{ page: Page }>(
+          await postPage(me.cookie, group.id, key, { title, sections: undefined, blocks }),
+        )
+      ).page;
+    const home = await post("tele-lists-home", "Test street", [
+      { type: "lines", items: ["Who we are"] },
+      { type: "pages", heading: "Coming up" },
+    ]);
+    const one = await post("tele-lists-1", "Test picnic", [
+      {
+        type: "header",
+        at: "2030-01-31T19:00:00+05:30",
+        place: "Test Park",
+        label: "Maybe",
+        labels: ["Maybe", "On"],
+      },
+    ]);
+    const two = await post("tele-lists-2", "Test clean-up", [{ type: "lines", items: ["Bring gloves"] }]);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const init = () => initData(ANU.id, paramOf(home.link), { name: "Test Anu" });
+    const listed = async () =>
+      (
+        (await json<Seen>(await call(`${APP}/page`, { body: { init_data: await init() } }))).page.blocks.find(
+          (b) => b.type === "pages",
+        ) as unknown as { heading: string; pages: Record<string, unknown>[] }
+      ).pages;
+    expect(await listed()).toEqual([
+      { id: two.id, title: "Test clean-up", at: null },
+      {
+        id: one.id,
+        title: "Test picnic",
+        at: "2030-01-31T19:00:00+05:30",
+        place: "Test Park",
+        label: "Maybe",
+      },
+    ]);
+    // Its label changed from that page: the list reads so the next time it is looked at.
+    expect(
+      (
+        await call(`${APP}/mark`, {
+          body: { init_data: await init(), page: one.id, block: "#label", item: "On", on: true, seq: 3 },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await listed())[1]).toMatchObject({ label: "On" });
+    // Taken down: gone from the list.
+    await call(`/api/telegram/groups/${group.id}/pages/${two.id}`, { method: "DELETE", cookie: me.cookie });
+    expect((await listed()).map((p) => p.title)).toEqual(["Test picnic"]);
+    // Two such lists on one page are refused.
+    expect(
+      (
+        await postPage(me.cookie, group.id, "tele-lists-bad", {
+          title: "Test twice",
+          sections: undefined,
+          blocks: [{ type: "pages" }, { type: "pages", heading: "Again" }],
+        })
+      ).status,
+    ).toBe(400);
+    // "/app" where nothing is up in that part of the chat: the page that lists the others first.
+    await post("tele-lists-3", "Test later", [{ type: "lines", items: ["x"] }]);
+    await hook(said(chat, 700, "/app", { from: ANU }));
+    expect(
+      fakeSent
+        .at(-1)!
+        .keyboard?.flat()
+        .map((k) => k.text),
+    ).toEqual(["Test street", "Test later", "Test picnic"]);
+  });
+
+  it("lists every other page however many there are, and offers each part of the chat its own page of that kind", async () => {
+    const me = await signUp("Test Tele Page Lists Many");
+    const { chat, group } = await link(me, newChat("Test Lists Many"));
+    await hook(topicNotice(chat, 60, 60, { forum_topic_created: { name: "Street" } }));
+    await hook(topicNotice(chat, 61, 61, { forum_topic_created: { name: "Garden" } }));
+    const topics = await topicsOf(me.cookie, group.id);
+    const street = topics.find((t) => t.name === "Street")!;
+    const garden = topics.find((t) => t.name === "Garden")!;
+    const post = async (n: number, title: string, blocks: Record<string, unknown>[], topic_id?: string) =>
+      (
+        await json<{ page: Page }>(
+          await postPage(me.cookie, group.id, `tele-many-${n}`, {
+            title,
+            sections: undefined,
+            blocks,
+            ...(topic_id ? { topic_id } : {}),
+          }),
+        )
+      ).page;
+    const home = await post(0, "Test street", [{ type: "pages" }], street.id);
+    await post(1, "Test garden", [{ type: "pages" }], garden.id);
+    // The oldest of many is the one that comes soonest: it is still listed.
+    await post(2, "Test first", [{ type: "header", at: "2030-01-05T10:00:00+05:30" }], street.id);
+    for (let n = 3; n < 36; n++) await post(n, `Test day ${n}`, [{ type: "lines", items: ["x"] }], street.id);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const seen = await json<Seen>(
+      await call(`${APP}/page`, {
+        body: { init_data: await initData(ANU.id, paramOf(home.link), { name: "Test Anu" }) },
+      }),
+    );
+    const listed = (
+      seen.page.blocks.find((b) => b.type === "pages") as unknown as { pages: { title: string }[] }
+    ).pages.map((p) => p.title);
+    expect(listed).toHaveLength(35);
+    expect(listed).toContain("Test first");
+    // "/app" in a part of the chat with many newer pages and another part's page of the kind newer still.
+    await hook(said(chat, 700, "/app", { from: ANU, message_thread_id: 60, is_topic_message: true }));
+    const offered = fakeSent
+      .at(-1)!
+      .keyboard?.flat()
+      .map((k) => k.text);
+    expect(offered).toHaveLength(6);
+    expect(offered![0]).toBe("Test street");
+    expect(offered).not.toContain("Test garden");
+  });
+
   it("makes a view's plain lines into a sheet when one of them says so, every word of them", async () => {
     const me = await signUp("Test Tele Page Lines Sheet");
     const { chat, group } = await link(me);

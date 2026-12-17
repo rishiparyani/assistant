@@ -1999,3 +1999,13 @@ The owner, through another session: "Let's say that I upload a bunch of photos a
 - **Once**: a saved one carries the message it came from (`page_media.tg_id`), so asking again saves only what is not there yet.
 - **Eight in one go**: each file is three requests and one answer has about fifty to spend on the Free plan (its typing, the model's turns and Drive's folders come out of the same); the answer says how many wait, and asking again saves the next ones.
 - Not tried against the real Telegram or Drive.
+
+## 2026-12-17: A page that lists the group's other pages
+
+The owner, through another session (2026-12-16): "Should we also have a parent app in the general topic, which will have the list of the gigs and other stuff, and also the band profile and all?", then "Ask for it"; the plan sent back was a home page built from parts, the first of them this one.
+
+- **Block `{type:"pages", heading, tab}`** (pages.ts, operations.ts): the group's other pages that are up, as their tops read now (title, moment, place, label), read when the page is looked at (`PageLive.pages`, from the same rows as `others`). Nothing is kept for it and nothing is kept up by hand. One a page.
+- **Drawn** (`pagesList` in page-html.ts): the coming ones first, soonest on top, with the day, how long is left, the place and the label; then the ones with no day; the ones gone by (twelve hours past their moment) folded under "Earlier". A tap moves to the page the way the pages sheet does (never while a change is still saving).
+- **`/app`** offers the page that lists the others first, in its own part of the chat and wherever nothing else is up.
+- The bot is told only that the page lists the others (it is handed the pages themselves).
+- A general part, for any group: nothing in it knows what the pages are for. Still to come from the plan: the group's own lines of each person on the home page as the default for new pages, pages saved as templates, a page made from a template when a form comes in, and the setup link copying them.

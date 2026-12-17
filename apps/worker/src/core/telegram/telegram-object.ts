@@ -146,6 +146,7 @@ import {
   type MarkRow,
   type PageBody,
   type PageLive,
+  type OtherPage,
   type MediaRow,
   NO_LIVE,
   type PollSeen,
@@ -776,6 +777,8 @@ const TYPING_EVERY_MS = 4000;
 /** How many topics can have an answer waiting at once; more are not answered. */
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
+/** How many other pages a page that lists them reads at most. */
+const PAGES_LISTED = 1000;
 const HELP_GAP_MS = 10_000;
 const REPLY_DOWN = "I can't answer just now. Please try again in a while.";
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
@@ -884,7 +887,7 @@ export interface PageSeen {
   title: string;
   group: string;
   /** The group's other pages that are up (newest first), to move between them: the moment each counts down to, if any. */
-  others: { id: string; title: string; at: string | null }[];
+  others: OtherPage[];
   sections: PageBody["sections"];
   blocks: BlockView[];
   /** Its reminders as they stand (pages.ts), where it has a moment; `can_set`: this person may add and take off. */
@@ -3701,24 +3704,35 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const body = this.bodied(pageId, JSON.parse(page.body) as PageBody);
     const blocks = body.blocks ?? [];
     const added = this.addedRows(pageId);
+    const others: OtherPage[] = this.sql
+      .exec<{
+        id: string;
+        title: string;
+        body: string;
+      }>(
+        // A page that lists the others lists them all, soonest first on the screen; any other
+        // page only offers the newest to move to.
+        `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit ?`,
+        pageId,
+        blocks.some((b) => b.type === "pages") ? PAGES_LISTED : 30,
+      )
+      .toArray()
+      .map((r) => {
+        const head = ((JSON.parse(r.body) as PageBody).blocks ?? []).find((b) => b.type === "header");
+        const top = head?.type === "header" ? head : null;
+        return {
+          id: r.id,
+          title: r.title,
+          at: top?.at || null,
+          ...(top?.place ? { place: top.place } : {}),
+          ...(top?.label ? { label: top.label } : {}),
+        };
+      });
     return {
       id: pageId,
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
-      others: this.sql
-        .exec<{
-          id: string;
-          title: string;
-          body: string;
-        }>(
-          `select id, title, body from pages where deleted_at is null and id <> ? order by id desc limit 30`,
-          pageId,
-        )
-        .toArray()
-        .map((r) => {
-          const head = ((JSON.parse(r.body) as PageBody).blocks ?? []).find((b) => b.type === "header");
-          return { id: r.id, title: r.title, at: (head?.type === "header" && head.at) || null };
-        }),
+      others,
       sections: body.sections,
       // Where the page has a moment to remind of: its reminders, and whether this person may change them.
       ...(remindTargets(body).length
@@ -3735,6 +3749,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         added: (block) => added.filter((r) => r.block === block),
         people: () => this.people(),
         places: () => this.placeRows(),
+        pages: () => others,
       }),
       ...this.backdropSeen(pageId, viewer),
       ...(viewer === null ? {} : { places: { items: this.placeRows(), can_set: this.mayEdit(viewer) } }),
@@ -9679,7 +9694,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }>(`select id, title from pages where deleted_at is null ${where} order by id desc limit 6`, ...args)
         .toArray();
     const here = pages("and topic is ?", m.topic ?? null);
-    const shown = here.length ? here : pages("");
+    // The page that lists the others comes first: where it is, and where nothing else is up.
+    const listing = (where: string, ...args: (number | null)[]) =>
+      this.sql
+        .exec<{ id: string; title: string }>(
+          `select id, title from pages where deleted_at is null and body like '%"type":"pages"%' ${where} order by id desc limit 1`,
+          ...args,
+        )
+        .toArray();
+    const mine = listing("and topic is ?", m.topic ?? null);
+    const lists = mine.length || here.length ? mine : listing("");
+    const shown = [...lists, ...(here.length ? here : pages("")).filter((p) => p.id !== lists[0]?.id)].slice(
+      0,
+      6,
+    );
     if (!chatId || !bot || !shown.length) return { text: "No pages have been put up here yet.", links: [] };
     const base = pageLinkBase(bot, chatId);
     return {
