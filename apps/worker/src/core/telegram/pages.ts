@@ -6,6 +6,8 @@
 // by the people given that right for it. All of it is words and marks: data, never markup.
 
 import { z } from "zod";
+import { formatINR } from "@assistant/shared";
+import { type MoneyPerson, type MoneyRow, moneyKey, moneySum, moneyWords, standing } from "./money.ts";
 
 /**
  * Every block may name a `tab`: blocks with the same name are shown together under it, and a
@@ -87,6 +89,7 @@ export type PageBlock =
    * a person of that name writes their own.
    */
   | OwnBlock
+  | MoneyBlock
   /** Things with a moment of their own, in order of time; the next one is counted down to. */
   | ({
       type: "events";
@@ -118,6 +121,18 @@ export const FACT_TEXT_MAX = 80;
 /** The name changes to one of a page's facts are kept under: this, then the fact's name as `factKey` has it. */
 export const FACT_SLOT = "#fact:";
 export const factKey = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * Money: what comes in, what was spent and by whom, and who shares what is left (money.ts).
+ * `people` are those who share it, in equal parts unless they say otherwise; the entries are
+ * made on the page and kept apart from its words. Never shown to the group's guests.
+ */
+export type MoneyBlock = {
+  type: "money";
+  id?: string;
+  heading: string;
+  people?: MoneyPerson[];
+} & Tab;
 
 export type OwnBlock = {
   type: "own";
@@ -591,7 +606,8 @@ export const blockKey = (b: PageBlock): string | null =>
   b.type === "checklist" ||
   b.type === "list" ||
   b.type === "media" ||
-  b.type === "own"
+  b.type === "own" ||
+  b.type === "money"
     ? (b.id ?? b.heading)
     : null;
 
@@ -626,6 +642,13 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
   for (const b of blocks)
     if (b.type === "header" && b.facts && new Set(b.facts.map((f) => factKey(f.label))).size < b.facts.length)
       return "Each of a header's `facts` needs a `label` of its own";
+  for (const b of blocks)
+    if (
+      b.type === "money" &&
+      b.people &&
+      new Set(b.people.map((p) => moneyKey(p.name))).size < b.people.length
+    )
+      return `Each of the people who share "${b.heading}" needs a name of their own`;
   if (blocks.filter((b) => b.type === "polls").length > 1) return "A page has one polls block";
   if (blocks.filter((b) => b.type === "pages").length > 1) return "A page has one pages block";
   if (new Set(blocks.map((b) => ("tab" in b ? b.tab : undefined)).filter(Boolean)).size > 5)
@@ -719,6 +742,10 @@ export interface PageLive {
   places?: () => PlaceRow[];
   /** The group's other pages that are up. */
   pages?: () => OtherPage[];
+  /** The money entries of the block kept under that name, oldest first, and who shares it now. */
+  money?: (block: string, seeds: MoneyPerson[]) => { rows: MoneyRow[]; people: MoneyPerson[] };
+  /** The money is shown though nobody of the group is looking: to someone who has the group linked. */
+  moneyOpen?: boolean;
 }
 export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 
@@ -743,7 +770,9 @@ export type BlockView =
       | { type: "events" }
       | { type: "media" }
       | { type: "own" }
+      | { type: "money" }
     >
+  | MoneyView
   | ({
       type: "own";
       key: string;
@@ -844,6 +873,50 @@ export type BlockView =
         can_remove?: boolean;
       })[];
     } & Tab);
+
+/** An amount as the page shows it: whole paise, and the words for it. */
+export type Amount = { paise: number; text: string };
+const amount = (paise: number): Amount => ({ paise, text: formatINR(paise) });
+
+/** A money block as someone in the group sees it; a guest gets only `closed`. */
+export type MoneyView = {
+  type: "money";
+  key: string;
+  heading: string;
+} & Tab &
+  (
+    | { closed: true }
+    | {
+        can_set: boolean;
+        /** People of the group who are not sharing it yet, to pick from. */
+        names: string[];
+        entries: {
+          id: string;
+          kind: "in" | "out" | "pay";
+          what: string;
+          amount: Amount;
+          who: string;
+          to: string;
+          by: string;
+          at: string;
+        }[];
+        in: Amount;
+        got: Amount;
+        out: Amount;
+        left: Amount;
+        people: {
+          name: string;
+          /** Whether they share what is left, and how: by parts, or a set amount. */
+          shares: boolean;
+          parts: number;
+          fixed: Amount | null;
+          share: Amount;
+          owes: Amount;
+        }[];
+        pay: { from: string; to: string; amount: Amount }[];
+        why: "" | "nobody" | "waiting" | "even";
+      }
+  );
 
 /** The blocks as someone sees them: each markable one with what people have marked. */
 export function blocksView(
@@ -954,6 +1027,46 @@ export function blocksView(
             mine: viewer !== null && picked.some((m) => m.who === viewer),
           };
         }),
+      };
+    }
+    if (b.type === "money") {
+      const key = blockKey(b)!;
+      const head = { type: "money" as const, key, heading: b.heading, ...tab(b) };
+      // Only for the people of the group: a guest, or nobody known, sees that it is there and no more.
+      if (!live.moneyOpen && (viewer === null || !rights.canEdit)) return { ...head, closed: true };
+      const kept = live.money?.(key, b.people ?? []) ?? { rows: [], people: b.people ?? [] };
+      const s = moneySum(kept.people, kept.rows);
+      const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      return {
+        ...head,
+        can_set: rights.canEdit,
+        names: (live.people?.() ?? [])
+          .map((p) => p.name)
+          .filter((n, i, all) => !kept.people.some((p) => same(p.name, n)) && all.indexOf(n) === i),
+        entries: standing(kept.rows).map((r) => ({
+          id: r.id,
+          kind: r.kind as "in" | "out" | "pay",
+          what: r.what,
+          amount: amount(r.paise),
+          who: r.who,
+          to: r.to,
+          by: r.by_name,
+          at: r.at,
+        })),
+        in: amount(s.in_paise),
+        got: amount(s.got_paise),
+        out: amount(s.out_paise),
+        left: amount(s.left_paise),
+        people: s.people.map((p) => ({
+          name: p.name,
+          shares: kept.people.some((k) => same(k.name, p.name)),
+          parts: p.parts,
+          fixed: p.fixed_paise == null ? null : amount(p.fixed_paise),
+          share: amount(p.share_paise),
+          owes: amount(p.owes_paise),
+        })),
+        pay: s.pay.map((x) => ({ from: x.from, to: x.to, amount: amount(x.paise) })),
+        why: s.why,
       };
     }
     if (b.type === "own") {
@@ -1104,6 +1217,8 @@ export function plainSections(
   places: PlaceRow[] = [],
   /** What people wrote for themselves on the page, by block: without it only what the page was written with. */
   own?: (block: string) => OwnRow[],
+  /** The money entries of the page, by block: without it only that the block is there. */
+  money?: PageLive["money"],
 ): PageBody["sections"] {
   const out = [...body.sections];
   const where = (words: string | undefined) => {
@@ -1120,6 +1235,13 @@ export function plainSections(
   )) {
     // What people answered in the chat is handed to the bot apart (`ReplyContext.answered`).
     if (b.type === "polls") continue;
+    if (b.type === "money") {
+      const raw = (body.blocks ?? []).find((x) => x.type === "money" && blockKey(x) === b.key);
+      const seeds = raw?.type === "money" ? (raw.people ?? []) : [];
+      const kept = money?.(b.key, seeds) ?? { rows: [], people: seeds };
+      out.push({ heading: b.heading, items: moneyWords(b.heading, kept.people, kept.rows) });
+      continue;
+    }
     // The other pages are handed to the bot themselves; here only that this page lists them.
     if (b.type === "pages") {
       out.push({

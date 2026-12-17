@@ -335,6 +335,37 @@ li:first-child > .pick { border-top: 0; }
 .look .stage { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; padding: 8px 0; }
 .look .stage img, .look .stage video { max-width: 100%; max-height: 100%; object-fit: contain; }
 .look .cap { padding: 0 16px; font-size: 14px; opacity: 0.8; overflow-wrap: anywhere; }
+.money h4 { margin: 20px 0 6px; font: 600 12px var(--body); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.money .msum { display: flex; flex-wrap: wrap; gap: 8px; }
+.money .mc { flex: 1 1 auto; max-width: 100%; padding: 12px; border-radius: 16px; background: var(--soft); }
+.money .mc small { display: block; font-size: 12px; color: var(--muted); }
+.money .mc b { display: block; margin-top: 2px; font: 700 17px var(--display); letter-spacing: -0.01em; white-space: nowrap; }
+.money .mc.good b { color: var(--good); }
+.money .mc.bad b { color: var(--bad); }
+.money .mrow { width: 100%; border-top: 1px solid var(--line); padding: 10px 0; }
+.money h4 + .mrow { border-top: 0; }
+.money .mrow .av { flex: 0 0 34px; width: 34px; height: 34px; font-size: 12px; }
+.money .mrow .amt { flex: 0 0 auto; font: 600 15px var(--mono); white-space: nowrap; }
+.money .mrow .amt.wait { color: var(--warn); }
+.money .mrow.done { opacity: 0.6; }
+.money .mrow .chip { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
+.money .mrow .chip:disabled { opacity: 0.4; }
+.money .sure { display: flex; gap: 10px; }
+.money .sure .cta { flex: 1 1 0; }
+.ownsheet .chips .chip.on { background: var(--fg); color: var(--bg); }
+.ownsheet .chips .chip { display: block; max-width: 100%; line-height: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet .fl + .chips { margin-top: 16px; }
+.mpeople .mperson { padding: 12px 0; border-top: 1px solid var(--line); }
+.mpeople .mperson:first-child { border-top: 0; }
+.mpeople .mperson b { display: block; overflow-wrap: anywhere; }
+.mpeople .mset { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.mpeople .step { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 22px; background: var(--soft); font-size: 20px; font-weight: 600; text-align: center; }
+.mpeople .n { flex: 0 0 62px; text-align: center; font-size: 14px; color: var(--muted); }
+.mpeople .mset input.clock { flex: 1 1 0; min-width: 0; margin: 0; }
+.mpeople .off { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.madd { align-items: center; margin-top: 10px; }
+.madd .go { flex: 0 0 96px; margin: 0; }
+.madd input.clock { margin: 0; }
 .here { flex: 0 0 auto; padding: 4px 9px; border-radius: 10px; background: var(--tint); font-size: 12px; font-weight: 600; color: var(--accent); }
 `;
 
@@ -836,6 +867,288 @@ const SCRIPT = String.raw`
       });
       box.appendChild(off);
     }
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
+  // ---- Money: what comes in, what was spent, who shares it, and who sends what to whom.
+  // The page only shows what the app worked out; every change is one more entry, sent with a
+  // name of this phone's own so one sent twice is kept once.
+  function rupees(text) {
+    var t = String(text).replace(/[₹,\s]/g, "");
+    if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;
+    var parts = t.split(".");
+    var p = Number(parts[0]) * 100 + Number(((parts[1] || "") + "00").slice(0, 2));
+    return p > 0 ? p : null;
+  }
+  function plainRupees(paise) { return paise % 100 ? (paise / 100).toFixed(2) : String(paise / 100); }
+  function moneySend(b, m) {
+    pages(false);
+    haptic("tap");
+    m.block = b.key; m.id = newId();
+    change("/money", m);
+  }
+  function money(b) {
+    if (b.closed) return [];
+    var busy = waiting > 0;
+    var ins = b.entries.filter(function (e) { return e.kind === "in"; });
+    var outs = b.entries.filter(function (e) { return e.kind === "out"; });
+    var sent = b.entries.filter(function (e) { return e.kind === "pay"; });
+    var box = card(b.heading, busy ? "Saving…" : "");
+    box.className += " money";
+    if (ins.length || outs.length) {
+      var sum = el("div", null, "msum");
+      var cell = function (k, v, cls) {
+        var c = el("div", null, "mc" + (cls ? " " + cls : ""));
+        c.appendChild(el("small", k));
+        c.appendChild(el("b", v));
+        sum.appendChild(c);
+      };
+      if (ins.length) cell("Coming in", b.in.text);
+      cell("Spent", b.out.text);
+      if (ins.length) cell(b.left.paise < 0 ? "Short by" : "To share", b.left.text.replace("-", ""), b.left.paise < 0 ? "bad" : "good");
+      box.appendChild(sum);
+    }
+    var list = function (title, rows, kind, addWords) {
+      box.appendChild(el("h4", title));
+      rows.forEach(function (e) {
+        var under = kind === "in" ? (e.who ? "With " + e.who : "Still to come") : "Paid by " + e.who;
+        var r = b.can_set ? btn(null, "line mrow", function () { haptic("tap"); moneyEntry(b, kind, e); }) : el("div", null, "line mrow");
+        var t = el("div", null, "tx");
+        t.appendChild(el("b", e.what));
+        t.appendChild(el("small", under));
+        r.appendChild(t);
+        r.appendChild(el("span", e.amount.text, "amt" + (kind === "in" && !e.who ? " wait" : "")));
+        if (b.can_set) r.setAttribute("aria-label", "Change " + e.what + ", " + e.amount.text);
+        box.appendChild(r);
+      });
+      if (!rows.length) box.appendChild(el("p", "Nothing yet.", "by"));
+      if (b.can_set) {
+        var add = btn(addWords, "cta ghost", function () { haptic("tap"); moneyEntry(b, kind, null); });
+        add.insertBefore(icon("plus"), add.firstChild);
+        box.appendChild(add);
+      }
+    };
+    list("Spent", outs, "out", "Add something spent");
+    list("Coming in", ins, "in", "Add money coming in");
+    var sharers = b.people.filter(function (p) { return p.shares; });
+    box.appendChild(el("h4", b.left.paise < 0 ? "Each one's part" : "Each one's share"));
+    sharers.forEach(function (p) {
+      var r = el("div", null, "line mrow");
+      r.appendChild(el("span", initials(p.name), "av " + tint(p.name)));
+      var t = el("div", null, "tx");
+      t.appendChild(el("b", sameName(p.name, me()) ? p.name + " (you)" : p.name));
+      t.appendChild(el("small", p.fixed ? "A set amount" : p.parts === 1 ? "One part" : p.parts + " parts"));
+      r.appendChild(t);
+      r.appendChild(el("span", p.share.paise < 0 ? p.share.text.replace("-", "") : p.share.text, "amt"));
+      box.appendChild(r);
+    });
+    if (!sharers.length) box.appendChild(el("p", "Nobody shares this yet.", "by"));
+    if (b.can_set) {
+      var who = btn(sharers.length ? "Change who shares it" : "Say who shares it", "cta ghost", function () { haptic("tap"); moneyPeople(b); });
+      who.insertBefore(icon("people"), who.firstChild);
+      box.appendChild(who);
+    }
+    if (b.entries.length) {
+      box.appendChild(el("h4", "To be even"));
+      if (b.why === "waiting") box.appendChild(el("p", "Who sends what to whom shows once all the money coming in is with someone.", "by"));
+      else if (b.why === "nobody") box.appendChild(el("p", "Say who shares it first.", "by"));
+      else if (!b.pay.length) box.appendChild(el("p", "Everyone is even.", "by"));
+      b.pay.forEach(function (p) {
+        var r = el("div", null, "line mrow");
+        var t = el("div", null, "tx");
+        t.appendChild(el("b", p.from));
+        t.appendChild(el("small", "sends " + p.to));
+        r.appendChild(t);
+        r.appendChild(el("span", p.amount.text, "amt"));
+        if (b.can_set) {
+          var done = btn("Sent", "chip", function () {
+            moneySend(b, { add: { kind: "pay", what: "", paise: p.amount.paise, who: p.from, to: p.to } });
+          });
+          done.setAttribute("aria-label", "Mark " + p.amount.text + " from " + p.from + " to " + p.to + " as sent");
+          // While a change is on its way the row is as it was: a second tap would be a second payment.
+          done.disabled = busy;
+          r.appendChild(done);
+        }
+        box.appendChild(r);
+      });
+      sent.forEach(function (e) {
+        var r = el("div", null, "line mrow done");
+        var t = el("div", null, "tx");
+        t.appendChild(el("b", e.who));
+        t.appendChild(el("small", "sent " + e.to + " · marked by " + e.by));
+        r.appendChild(t);
+        r.appendChild(el("span", e.amount.text, "amt"));
+        if (b.can_set) {
+          var back = btn("Undo", "chip", function () { moneySend(b, { undo: e.id }); });
+          back.setAttribute("aria-label", "Take back " + e.amount.text + " from " + e.who + " to " + e.to);
+          back.disabled = busy;
+          r.appendChild(back);
+        }
+        box.appendChild(r);
+      });
+      if (b.can_set) {
+        var say = btn("Post this in the chat", "cta ghost", function () {
+          var sure = el("div", null, "sure");
+          sure.appendChild(btn("Post it", "cta", function () { moneySend(b, { say: true }); }));
+          sure.appendChild(btn("Not now", "cta ghost", function () { sure.replaceWith(say); }));
+          say.replaceWith(sure);
+        });
+        say.insertBefore(icon("up"), say.firstChild);
+        box.appendChild(say);
+      }
+    }
+    return [box];
+  }
+  // The names to pick from for an entry: those who share it, then anyone an entry names, then the rest of the group.
+  function moneyNames(b) {
+    var out = [];
+    b.people.map(function (p) { return p.name; }).concat(b.names || []).forEach(function (n) {
+      if (!out.some(function (x) { return sameName(x, n); })) out.push(n);
+    });
+    return out;
+  }
+  // Something that comes in or was spent: new (e null), or one that is there, changed or taken off.
+  function moneyEntry(b, kind, e) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    var title = e ? "Change " + e.what : kind === "in" ? "Money coming in" : "Something spent";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", title);
+    box.appendChild(el("h3", title));
+    var what = el("input", null, "clock"), amt = el("input", null, "clock"), other = el("input", null, "clock");
+    what.type = "text"; what.maxLength = 80; what.value = e ? e.what : "";
+    what.placeholder = kind === "in" ? "What it is for" : "What it was for";
+    what.setAttribute("aria-label", what.placeholder);
+    amt.type = "text"; amt.inputMode = "decimal"; amt.maxLength = 14; amt.value = e ? plainRupees(e.amount.paise) : "";
+    amt.placeholder = "Rupees";
+    amt.setAttribute("aria-label", "Rupees");
+    box.appendChild(what);
+    box.appendChild(amt);
+    var ask = kind === "in" ? "Who has it" : "Who paid";
+    box.appendChild(el("span", ask, "fl"));
+    var names = moneyNames(b), mine = names.filter(function (n) { return sameName(n, me()); })[0];
+    var picked = e ? e.who : kind === "in" ? "" : (mine || me() || "");
+    var chips = el("div", null, "chips");
+    function paint() {
+      chips.textContent = "";
+      var opts = (kind === "in" ? [""] : []).concat(names);
+      if (picked && !opts.some(function (n) { return sameName(n, picked); })) opts.push(picked);
+      opts.forEach(function (n) {
+        var c = btn(n || "Still to come", "chip" + (sameName(n, picked) ? " on" : ""), function () { haptic("tap"); picked = n; other.value = ""; paint(); });
+        c.setAttribute("aria-pressed", sameName(n, picked) ? "true" : "false");
+        chips.appendChild(c);
+      });
+    }
+    paint();
+    box.appendChild(chips);
+    other.type = "text"; other.maxLength = 60;
+    other.placeholder = "Or someone else";
+    other.setAttribute("aria-label", ask + ": someone else");
+    box.appendChild(other);
+    box.appendChild(btn("Save", "go", function () {
+      var w = what.value.trim().replace(/\s+/g, " "), p = rupees(amt.value);
+      var by = other.value.trim().replace(/\s+/g, " ") || picked;
+      if (!w) return oops("Write what it is for.");
+      if (p === null) return oops("Write the amount in rupees, like 1500.");
+      if (kind === "out" && !by) return oops("Say who paid.");
+      var m = { add: { kind: kind, what: w, paise: p, who: by } };
+      if (e) m.was = e.id;
+      moneySend(b, m);
+    }));
+    if (e) {
+      var off = btn("Take it off", "cta ghost", function () {
+        haptic("tap");
+        var sure = el("div", null, "sure");
+        sure.appendChild(btn("Take off", "cta ghost yes", function () { moneySend(b, { undo: e.id }); }));
+        sure.appendChild(btn("Keep", "cta ghost", function () { sure.replaceWith(off); }));
+        off.replaceWith(sure);
+      });
+      box.appendChild(off);
+      box.appendChild(el("small", "Added by " + e.by));
+    }
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
+  // Who shares it, each by parts (one when nothing is said) or a set amount.
+  function moneyPeople(b) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Who shares " + b.heading);
+    box.appendChild(el("h3", "Who shares it"));
+    box.appendChild(el("p", "Everyone has one part unless you say otherwise. A set amount is taken first.", "by"));
+    var rows = b.people.filter(function (p) { return p.shares; }).map(function (p) {
+      return { name: p.name, parts: p.fixed ? 1 : p.parts, fixed: p.fixed ? plainRupees(p.fixed.paise) : "" };
+    });
+    var list = el("div", null, "mpeople"), chips = el("div", null, "chips");
+    function paint() {
+      list.textContent = "";
+      rows.forEach(function (r, i) {
+        var line = el("div", null, "mperson");
+        line.appendChild(el("b", r.name));
+        var less = btn("−", "step", function () { if (r.parts > 0) r.parts--; paint(); });
+        less.setAttribute("aria-label", "Fewer parts for " + r.name);
+        var more = btn("+", "step", function () { if (r.parts < 100) r.parts++; paint(); });
+        more.setAttribute("aria-label", "More parts for " + r.name);
+        var n = el("span", r.fixed ? "set" : r.parts + (r.parts === 1 ? " part" : " parts"), "n");
+        var fixed = el("input", null, "clock");
+        fixed.type = "text"; fixed.inputMode = "decimal"; fixed.maxLength = 14; fixed.value = r.fixed;
+        fixed.placeholder = "Or set ₹";
+        fixed.setAttribute("aria-label", "A set amount for " + r.name + ", in rupees");
+        fixed.addEventListener("input", function () { r.fixed = fixed.value.trim(); n.textContent = r.fixed ? "set" : r.parts + (r.parts === 1 ? " part" : " parts"); });
+        var off = btn(null, "off", function () { rows.splice(i, 1); paint(); });
+        off.appendChild(icon("x"));
+        off.setAttribute("aria-label", "Take " + r.name + " out");
+        var set = el("div", null, "mset");
+        set.appendChild(less); set.appendChild(n); set.appendChild(more); set.appendChild(fixed); set.appendChild(off);
+        line.appendChild(set);
+        list.appendChild(line);
+      });
+      if (!rows.length) list.appendChild(el("p", "Nobody yet.", "by"));
+      chips.textContent = "";
+      var rest = moneyNames(b).filter(function (x) { return !rows.some(function (r) { return sameName(r.name, x); }); });
+      if (me() && !rest.concat(rows.map(function (r) { return r.name; })).some(function (x) { return sameName(x, me()); })) rest.unshift(me());
+      rest.slice(0, 16).forEach(function (x) {
+        chips.appendChild(btn("+ " + x, "chip", function () { haptic("tap"); rows.push({ name: x, parts: 1, fixed: "" }); paint(); }));
+      });
+    }
+    paint();
+    box.appendChild(list);
+    box.appendChild(chips);
+    var name = el("input", null, "clock");
+    name.type = "text"; name.maxLength = 60;
+    name.placeholder = "Someone else's name";
+    name.setAttribute("aria-label", "Someone else's name");
+    var pair = el("div", null, "pair madd");
+    pair.appendChild(name);
+    pair.appendChild(btn("Add", "go alt", function () {
+      var x = name.value.trim().replace(/\s+/g, " ");
+      if (!x) return oops("Write a name.");
+      if (rows.some(function (r) { return sameName(r.name, x); })) return oops(x + " is in already.");
+      if (rows.length >= 30) return oops("That's as many as it takes.");
+      rows.push({ name: x, parts: 1, fixed: "" });
+      name.value = "";
+      paint();
+    }));
+    box.appendChild(pair);
+    box.appendChild(btn("Save", "go", function () {
+      var out = [];
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        if (r.fixed) {
+          var p = rupees(r.fixed);
+          if (p === null) return oops("Write " + r.name + "'s set amount in rupees, like 1500.");
+          out.push({ name: r.name, fixed_paise: p });
+        } else out.push({ name: r.name, parts: r.parts });
+      }
+      moneySend(b, { people: out });
+    }));
     sheet.appendChild(box);
     document.body.appendChild(sheet);
     back();
@@ -1733,6 +2046,7 @@ const SCRIPT = String.raw`
     if (b.type === "choices") return [choices(b)];
     if (b.type === "checklist") return [checklist(b)];
     if (b.type === "own") return [own(b)];
+    if (b.type === "money") return money(b);
     if (b.type === "polls") return polls(b);
     if (b.type === "pages") return [pagesList(b)];
     if (b.type === "events") return [events(b)];
@@ -2531,7 +2845,7 @@ const SCRIPT = String.raw`
   // behind it are owed together, in that order.
   // (So do changes to a list of things to do: a thing moved twice must be moved in that order.)
   var line = [], sending = false;
-  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event" || path === "/place" || path === "/line"; }
+  function queued(path) { return path === "/edit" || path === "/todo" || path === "/todo/set" || path === "/event" || path === "/place" || path === "/line" || path === "/money"; }
   function change(path, body) {
     // A change belongs to the page it was made on, wherever the person is by the time it is sent again.
     if (cur) body.page = cur;

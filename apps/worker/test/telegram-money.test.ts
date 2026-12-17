@@ -1,0 +1,298 @@
+// Money on a page (decision "Money on a page"): entries that are only added, and everything
+// else worked out from them. Fake data only: made-up people, things and amounts.
+import { describe, expect, it, vi } from "vitest";
+import { call, json, signUp } from "./http.ts";
+import { fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
+import { ANU, BIJU, hook, link, newChat, said } from "./telegram-kit.ts";
+import { byParts, moneySum, type MoneyRow } from "../src/core/telegram/money.ts";
+import { plainSections } from "../src/core/telegram/pages.ts";
+
+const APP = "/api/telegram/app";
+async function initData(userId: number, startParam: string, name: string) {
+  const fields: [string, string][] = [
+    ["auth_date", String(Math.floor(Date.now() / 1000))],
+    ["user", JSON.stringify({ id: userId, first_name: name })],
+    ["start_param", startParam],
+  ];
+  const hash = (await initDataHash({ TELEGRAM_FAKE: "1" }, fields))!;
+  return new URLSearchParams([...fields, ["hash", hash]]).toString();
+}
+const row = (id: string, kind: MoneyRow["kind"], paise: number, who: string, to = ""): MoneyRow => ({
+  id,
+  kind,
+  what: id,
+  paise,
+  who,
+  to,
+  by_name: "Test",
+  at: `2030-01-01T00:00:${id.padStart(2, "0")}Z`,
+});
+
+describe("money on a page: the sums", () => {
+  it("splits to the paisa, by parts and set amounts, and says who sends what to whom", () => {
+    expect(byParts(1000, [1, 1, 1])).toEqual([334, 333, 333]);
+    expect(byParts(-1000, [1, 1, 1])).toEqual([-334, -333, -333]);
+    expect(byParts(900, [2, 1, 0])).toEqual([600, 300, 0]);
+    expect(byParts(900, [0, 0])).toEqual([0, 0]);
+
+    // Only things spent: each owes their part to the one who paid.
+    const trip = moneySum(
+      [{ name: "Test Anu" }, { name: "Test Biju" }, { name: "Test Chitra" }],
+      [row("1", "out", 90000, "Test Anu")],
+    );
+    expect(trip.left_paise).toBe(-90000);
+    expect(trip.pay).toEqual([
+      { from: "Test Biju", to: "Test Anu", paise: 30000 },
+      { from: "Test Chitra", to: "Test Anu", paise: 30000 },
+    ]);
+
+    // Money still to come: shares are a forecast, nobody is told to pay.
+    const early = moneySum(
+      [{ name: "Test Anu" }, { name: "Test Biju" }],
+      [row("1", "in", 500000, "Test Anu"), row("2", "in", 500000, ""), row("3", "out", 100000, "Test Biju")],
+    );
+    expect(early).toMatchObject({ in_paise: 1000000, got_paise: 500000, left_paise: 900000, why: "waiting" });
+    expect(early.pay).toEqual([]);
+    expect(early.people.map((p) => p.share_paise)).toEqual([450000, 450000]);
+
+    // All in: a set amount first, two parts to one, someone outside the split paid for a thing,
+    // and a payment already sent counts. An entry taken back counts for nothing.
+    const all = moneySum(
+      [{ name: "Test Anu", parts: 2 }, { name: "Test Biju" }, { name: "Test Dev", fixed_paise: 100000 }],
+      [
+        row("1", "in", 1000000, "test anu"),
+        row("2", "out", 100000, "Test Eve"),
+        row("3", "out", 999900, "Test Biju"),
+        row("4", "undo", 0, "", "3"),
+        row("5", "pay", 100000, "Test Anu", "Test Dev"),
+      ],
+    );
+    expect(all.left_paise).toBe(900000);
+    expect(all.people.map((p) => [p.name, p.share_paise, p.owes_paise])).toEqual([
+      ["Test Anu", 533334, 366666],
+      ["Test Biju", 266666, -266666],
+      ["Test Dev", 100000, 0],
+      ["Test Eve", 0, -100000],
+    ]);
+    expect(all.pay).toEqual([
+      { from: "Test Anu", to: "Test Biju", paise: 266666 },
+      { from: "Test Anu", to: "Test Eve", paise: 100000 },
+    ]);
+    expect(all.pay.reduce((n, p) => n + p.paise, 0)).toBe(366666);
+
+    // Nobody to share it: nothing is guessed.
+    expect(moneySum([], [row("1", "out", 5000, "Test Anu")]).why).toBe("nobody");
+  });
+});
+
+describe("Telegram groups: money on a page", () => {
+  it("keeps entries from the page once each, works out the rest, and never shows a guest", async () => {
+    const me = await signUp("Test Tele Money");
+    const { chat, group } = await link(me, newChat("Test Money Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    await hook(said(chat, 991, "Me too", { from: BIJU }));
+    const block = (people: unknown[]) => ({ type: "money", id: "pot", heading: "Trip money", people });
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Hill trip",
+        notify: true,
+        blocks: [block([{ name: "Test Anu" }, { name: "Test Biju" }])],
+      },
+      idempotencyKey: "tele-money-1",
+    });
+    expect(made.status).toBe(201);
+    // Two of one name sharing it would lose a share: refused when the page is written.
+    const twice = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { title: "Hill trip", blocks: [block([{ name: "Test Anu" }, { name: " test  anu " }])] },
+      idempotencyKey: "tele-money-twice",
+    });
+    expect(twice.status).toBe(400);
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    type Block = {
+      type: string;
+      closed?: boolean;
+      can_set: boolean;
+      names: string[];
+      entries: {
+        id: string;
+        kind: string;
+        what: string;
+        amount: { paise: number; text: string };
+        who: string;
+      }[];
+      left: { paise: number; text: string };
+      people: { name: string; shares: boolean; share: { paise: number }; owes: { paise: number } }[];
+      pay: { from: string; to: string; amount: { paise: number; text: string } }[];
+      why: string;
+    };
+    const money = async (who: typeof ANU, body: Record<string, unknown>) =>
+      call(`${APP}/money`, {
+        body: { init_data: await initData(who.id, param, who.first_name), block: "pot", ...body },
+      });
+    const seen = async (who: typeof ANU) =>
+      (
+        await json<{ page: { blocks: Block[] } }>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, param, who.first_name) } }),
+        )
+      ).page.blocks[0]!;
+
+    expect(await seen(ANU)).toMatchObject({ type: "money", can_set: true, entries: [], pay: [], why: "" });
+
+    // Something spent; the same id sent again (a retry, a double tap) is the same entry.
+    const cab = { add: { kind: "out", what: "  Cab   there ", paise: 120050, who: "Test Anu" } };
+    const before = fakeSent.length;
+    expect((await money(ANU, { id: "MONEYCAB0001", ...cab })).status).toBe(200);
+    expect((await money(ANU, { id: "MONEYCAB0001", ...cab })).status).toBe(200);
+    let now = await seen(BIJU);
+    expect(now.entries).toMatchObject([
+      { id: "MONEYCAB0001", kind: "out", what: "Cab there", amount: { paise: 120050, text: "₹1,200.50" } },
+    ]);
+    expect(now.pay).toEqual([
+      { from: "Test Biju", to: "Test Anu", amount: { paise: 60025, text: "₹600.25" } },
+    ]);
+    await vi.waitFor(() => expect(fakeSent.length).toBe(before + 1));
+    expect(fakeSent.at(-1)!.text).toBe("Test Anu added to Trip money: Cab there, ₹1,200.50 paid by Test Anu");
+
+    // Not an amount, nobody who paid, a kind there is none of, two things at once: nothing kept.
+    for (const bad of [
+      { add: { kind: "out", what: "Tea", paise: 0, who: "Test Anu" } },
+      { add: { kind: "out", what: "Tea", paise: 10.5, who: "Test Anu" } },
+      { add: { kind: "out", what: "Tea", paise: 1000, who: " " } },
+      { add: { kind: "gift", what: "Tea", paise: 1000, who: "Test Anu" } },
+      { add: { kind: "pay", what: "", paise: 1000, who: "Test Anu", to: "test anu" } },
+      { add: { kind: "out", what: "Tea", paise: 1000, who: "Test Anu" }, undo: "MONEYCAB0001" },
+    ])
+      expect((await money(ANU, { id: "MONEYBAD00001", ...bad })).status).toBe(404);
+    expect((await seen(ANU)).entries).toHaveLength(1);
+
+    // Changed: the old entry is taken back by another, the new one stands in its place. A change
+    // sent late against the entry that is no longer standing changes nothing.
+    const set = {
+      add: { kind: "out", what: "Cab there", paise: 100000, who: "Test Anu" },
+      was: "MONEYCAB0001",
+    };
+    expect((await money(BIJU, { id: "MONEYCAB0002", ...set })).status).toBe(200);
+    expect(
+      (
+        await money(ANU, {
+          id: "MONEYCAB0003",
+          add: { kind: "out", what: "Cab there", paise: 5, who: "Test Anu" },
+          was: "MONEYCAB0001",
+        })
+      ).status,
+    ).toBe(200);
+    now = await seen(ANU);
+    expect(now.entries.map((e) => [e.id, e.amount.paise])).toEqual([["MONEYCAB0002", 100000]]);
+
+    // The payment is an entry: marked as sent, both are even; taken back, it is owed again.
+    const sent = { add: { kind: "pay", what: "", paise: 50000, who: "Test Biju", to: "Test Anu" } };
+    expect((await money(BIJU, { id: "MONEYPAY0001", ...sent })).status).toBe(200);
+    // Marked again under another id (a second tap while the first was on its way, or someone
+    // else marking the same one): nothing is owed any more, so nothing more is kept.
+    expect((await money(ANU, { id: "MONEYPAY0002", ...sent })).status).toBe(200);
+    const more = { add: { kind: "pay", what: "", paise: 50001, who: "Test Anu", to: "Test Biju" } };
+    expect((await money(ANU, { id: "MONEYPAY0003", ...more })).status).toBe(200);
+    now = await seen(ANU);
+    expect(now.entries.filter((e) => e.kind === "pay").map((e) => e.id)).toEqual(["MONEYPAY0001"]);
+    expect(now.pay).toEqual([]);
+    expect(now.why).toBe("even");
+    expect((await money(ANU, { id: "MONEYUNDO001", undo: "MONEYPAY0001" })).status).toBe(200);
+    expect((await money(ANU, { id: "MONEYUNDO002", undo: "MONEYPAY0001" })).status).toBe(200);
+    expect((await seen(ANU)).pay).toHaveLength(1);
+
+    // Who shares it, set on the page: a third person, with a part twice the others'.
+    const people = [{ name: "Test Anu" }, { name: "Test Biju" }, { name: "Test Chitra", parts: 2 }];
+    expect((await money(ANU, { id: "MONEYWHO0001", people })).status).toBe(200);
+    expect((await money(ANU, { id: "MONEYWHO0002", people: [{ name: "A" }, { name: "a" }] })).status).toBe(
+      404,
+    );
+    now = await seen(ANU);
+    expect(now.people.map((p) => [p.name, p.share.paise])).toEqual([
+      ["Test Anu", -25000],
+      ["Test Biju", -25000],
+      ["Test Chitra", -50000],
+    ]);
+
+    // The page written afresh with the same people keeps the page's list and every entry; with
+    // other people, those are who shares it from then on. A block gone and back keeps its entries.
+    const write = (blocks: unknown[], key: string) =>
+      call(`/api/telegram/groups/${group.id}/pages/${page.id}`, {
+        method: "PUT",
+        cookie: me.cookie,
+        body: { title: "Hill trip", notify: true, blocks },
+        idempotencyKey: key,
+      });
+    expect((await write([block([{ name: "Test Anu" }, { name: "Test Biju" }])], "tele-money-2")).status).toBe(
+      200,
+    );
+    expect((await seen(ANU)).people).toHaveLength(3);
+    expect((await write([block([{ name: "Test Anu" }])], "tele-money-3")).status).toBe(200);
+    expect((await seen(ANU)).people.filter((p) => p.shares).map((p) => p.name)).toEqual(["Test Anu"]);
+    expect((await write([{ type: "lines", heading: "Notes", items: ["Soon"] }], "tele-money-4")).status).toBe(
+      200,
+    );
+    expect((await write([block([{ name: "Test Anu" }])], "tele-money-5")).status).toBe(200);
+    now = await seen(ANU);
+    expect(now.entries).toHaveLength(1);
+    expect(now.people.filter((p) => p.shares).map((p) => p.name)).toEqual(["Test Anu"]);
+
+    // Whoever linked the group reads it all through the app; the assistant gets it in words.
+    const read = await json<{ page: { blocks: Block[] } }>(
+      await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie }),
+    );
+    expect(read.page.blocks[0]).toMatchObject({
+      type: "money",
+      can_set: false,
+      entries: [{ what: "Cab there" }],
+    });
+    expect(
+      plainSections(
+        { sections: [], blocks: [block([{ name: "Test Anu" }, { name: "Test Biju" }]) as never] },
+        [],
+        false,
+        [],
+        undefined,
+        () => ({
+          rows: [row("1", "out", 100000, "Test Anu")],
+          people: [{ name: "Test Anu" }, { name: "Test Biju" }],
+        }),
+      ).at(-1)!.items,
+    ).toEqual([
+      "Spent: ₹1,000",
+      "- 1: ₹1,000, paid by Test Anu",
+      "Each one's part of it:",
+      "- Test Anu: ₹500",
+      "- Test Biju: ₹500",
+      "To be even:",
+      "- Test Biju sends Test Anu ₹500",
+    ]);
+
+    // Posted in the chat once for its id.
+    const posts = () => fakeSent.filter((m) => m.text.startsWith('Trip money, "Hill trip"')).length;
+    expect((await money(ANU, { id: "MONEYSAY0001", say: true })).status).toBe(200);
+    expect((await money(ANU, { id: "MONEYSAY0001", say: true })).status).toBe(200);
+    expect(posts()).toBe(1);
+
+    // A stranger gets nothing; a guest sees that it is there and no more, and changes nothing.
+    expect(
+      (await money({ id: 697, first_name: "Test Stranger" }, { id: "MONEYSTR0001", undo: "MONEYCAB0002" }))
+        .status,
+    ).toBe(404);
+    const guests = await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Biju"] },
+      idempotencyKey: "tele-money-guests",
+    });
+    expect(guests.status).toBe(200);
+    const closed = await seen(BIJU);
+    expect(closed).toEqual({ type: "money", key: "pot", heading: "Trip money", closed: true });
+    expect((await money(BIJU, { id: "MONEYGST0001", undo: "MONEYCAB0002" })).status).toBe(404);
+    expect((await seen(ANU)).entries).toHaveLength(1);
+  });
+});

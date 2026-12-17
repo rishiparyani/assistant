@@ -2777,3 +2777,180 @@ test("own lines that are counted: how many in all and each person's, and the who
   await expect(card).not.toContainText("in all");
   await expect(copy).toHaveCount(0);
 });
+
+test("money on a page: what was spent and by whom, each one's part, who sends what to whom, and nothing for a guest", async ({
+  page,
+}) => {
+  await telegram(page, "dark");
+  const long = "Test a-very-long-name-with-no-spaces-at-all-that-must-still-wrap-inside-its-row";
+  const amt = (paise: number, text: string) => ({ paise, text });
+  const person = (name: string, share: [number, string], owes: number, shares = true) => ({
+    name,
+    shares,
+    parts: shares ? 1 : 0,
+    fixed: null,
+    share: amt(...share),
+    owes: amt(owes, ""),
+  });
+  const block = (more: Record<string, unknown> = {}) => ({
+    type: "money",
+    key: "pot",
+    heading: "Test trip money",
+    can_set: true,
+    names: ["Test Chandra"],
+    entries: [
+      {
+        id: "E1",
+        kind: "out",
+        what: long,
+        amount: amt(12345678900, "₹12,34,56,789"),
+        who: "Test Ada",
+        to: "",
+        by: "Test Ada",
+        at: at(-2),
+      },
+      {
+        id: "E2",
+        kind: "in",
+        what: "Test deposit back",
+        amount: amt(600000, "₹6,000"),
+        who: "",
+        to: "",
+        by: "Test Bela",
+        at: at(-1),
+      },
+    ],
+    in: amt(600000, "₹6,000"),
+    got: amt(0, "₹0"),
+    out: amt(12345678900, "₹12,34,56,789"),
+    left: amt(-12345078900, "-₹12,34,50,789"),
+    people: [
+      person("Test Ada", [-6172539450, "-₹6,17,25,394.50"], 0),
+      person(long, [-6172539450, "-₹6,17,25,394.50"], 0),
+    ],
+    pay: [],
+    why: "waiting",
+    ...more,
+  });
+  let now = block();
+  const sent: Record<string, unknown>[] = [];
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: { id: "p1", title: "Test hill trip", group: "Test group", updated_at: at(0), blocks: [now] },
+      },
+    }),
+  );
+  await page.route("**/api/telegram/app/money", async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill({
+      json: {
+        page: { id: "p1", title: "Test hill trip", group: "Test group", updated_at: at(0), blocks: [now] },
+      },
+    });
+  });
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".money");
+  await expect(card.locator(".msum")).toContainText("Short by₹12,34,50,789");
+  await expect(card).toContainText("Still to come");
+  await expect(card).toContainText(
+    "Who sends what to whom shows once all the money coming in is with someone.",
+  );
+  await expectNoSideways(page);
+
+  // Something spent: what, the rupees, who paid (the person looking, to start with). Sent once.
+  await card.getByRole("button", { name: "Add something spent" }).click();
+  const sheet = page.getByRole("dialog", { name: "Something spent" });
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Write what it is for.");
+  await sheet.getByLabel("What it was for").fill("  Test   tea ");
+  await sheet.getByLabel("Rupees").fill("12.5.0");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Write the amount in rupees");
+  await sheet.getByLabel("Rupees").fill("₹1,250.5");
+  await expect(sheet.getByRole("button", { name: "Test Ada", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  for (const b of await sheet.getByRole("button").all())
+    expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+  now = block({
+    why: "",
+    pay: [{ from: long, to: "Test Ada", amount: amt(6172539450, "₹6,17,25,394.50") }],
+    entries: [block().entries[0]],
+  });
+  await sheet.getByRole("button", { name: "Save" }).dblclick();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({
+    block: "pot",
+    add: { kind: "out", what: "Test tea", paise: 125050, who: "Test Ada" },
+  });
+  expect(String(sent[0]!.id)).toMatch(/^[0-9A-Z]{20}$/);
+
+  // Who sends what to whom, with a payment marked as an entry of its own.
+  const owe = card.locator(".mrow", { hasText: "sends Test Ada" });
+  await expect(owe).toContainText("₹6,17,25,394.50");
+  await expectNoSideways(page);
+  // On a slow connection a second tap is not a second payment: the button waits for the first.
+  let slow = true;
+  await page.route("**/api/telegram/app/money", async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>);
+    if (slow) await new Promise((r) => setTimeout(r, 600));
+    await route.fulfill({
+      json: {
+        page: { id: "p1", title: "Test hill trip", group: "Test group", updated_at: at(0), blocks: [now] },
+      },
+    });
+  });
+  const mark = owe.getByRole("button", { name: /^Mark .* as sent$/ });
+  await mark.click();
+  await expect(mark).toBeDisabled();
+  await mark.click({ force: true });
+  await expect(mark).toBeEnabled();
+  slow = false;
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ add: { kind: "pay", paise: 6172539450, who: long, to: "Test Ada" } });
+  expect(sent[1]!.id).not.toBe(sent[0]!.id);
+
+  // An entry changed keeps the id of the one it stands in place of; taken off is asked once more.
+  await card.getByRole("button", { name: /^Change Test a-very-long/ }).click();
+  const change = page.getByRole("dialog");
+  await expect(change.getByLabel("Rupees")).toHaveValue("123456789");
+  await change.getByRole("button", { name: "Take it off" }).click();
+  await change.getByRole("button", { name: "Take off" }).click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]).toMatchObject({ undo: "E1" });
+
+  // Who shares it: parts, a set amount, someone of the group added.
+  await card.getByRole("button", { name: "Change who shares it" }).click();
+  const who = page.getByRole("dialog", { name: "Who shares Test trip money" });
+  await who.getByRole("button", { name: "More parts for Test Ada" }).click();
+  await who.getByLabel(`A set amount for ${long}, in rupees`).fill("500");
+  await who.getByRole("button", { name: "+ Test Chandra" }).click();
+  await expectNoSideways(page);
+  await who.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(4);
+  expect(sent[3]!.people).toEqual([
+    { name: "Test Ada", parts: 2 },
+    { name: long, fixed_paise: 50000 },
+    { name: "Test Chandra", parts: 1 },
+  ]);
+
+  // The connection drops while one is saving: said, and the page is read again.
+  await page.route("**/api/telegram/app/money", (route) => route.abort());
+  await card.getByRole("button", { name: "Add money coming in" }).click();
+  const coming = page.getByRole("dialog", { name: "Money coming in" });
+  await coming.getByLabel("What it is for").fill("Test refund");
+  await coming.getByLabel("Rupees").fill("300");
+  await coming.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("That didn't save");
+
+  // A guest's page has no money on it at all.
+  now = { type: "money", key: "pot", heading: "Test trip money", closed: true } as never;
+  await page.reload();
+  await expect(page.locator("h1")).toContainText("Test hill trip");
+  await expect(card).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Test trip money");
+});
