@@ -239,7 +239,15 @@ export function moneyWords(heading: string, people: MoneyPerson[], rows: MoneyRo
   if (sharers.length) {
     out.push(ins.length ? "Each one's share:" : "Each one's part of it:");
     for (const p of sharers)
-      out.push(`- ${p.name}: ${span(Math.abs(p.share_paise), Math.abs(p.share_upto_paise))}`);
+      // One figure, or two on the same side of nothing, read without their sign (the line above
+      // says which it is); a range that runs from short to over keeps both signs.
+      out.push(
+        `- ${p.name}: ${
+          p.share_paise < 0 !== p.share_upto_paise < 0 && p.share_paise !== 0 && p.share_upto_paise !== 0
+            ? span(p.share_paise, p.share_upto_paise)
+            : span(Math.abs(p.share_paise), Math.abs(p.share_upto_paise))
+        }`,
+      );
   }
   for (const r of live.filter((r) => r.kind === "pay"))
     out.push(`Sent: ${r.who} to ${r.to}, ${formatINR(r.paise)}`);

@@ -3333,6 +3333,22 @@ test("the page that lists the others: what comes next, a month to look through, 
   await next.locator(".line").first().click();
   await expect.poll(() => asked.at(-1)).toBe("P1");
 
+  // One gone by whose amounts were never confirmed: its sums stay an estimate, from one end to the other.
+  (pages[1] as { money: Record<string, unknown> }).money = {
+    in: 10000,
+    got: 10000,
+    out: 15000,
+    left: -5000,
+    in_to: 10000,
+    left_to: 5000,
+    rough: true,
+  };
+  now = home({ numbers: true });
+  await page.goto("/api/telegram/app");
+  await expect(nums.locator(".mc").nth(2)).toHaveText("Left, last 12 months, estimate-₹50 to ₹50");
+  await expect(nums.locator(".mrow").first()).toHaveText("December 20291 page · estimate-₹50 to ₹50");
+  await expectNoSideways(page);
+
   // Asked for none of it: only the list, as before. A guest's pages carry no money: no amounts.
   now = home({});
   await page.goto("/api/telegram/app");

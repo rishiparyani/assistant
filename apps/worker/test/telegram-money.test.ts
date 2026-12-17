@@ -112,6 +112,13 @@ describe("money on a page: amounts not confirmed yet", () => {
     // For each person counts those who share: someone with no part is not a head.
     const two = moneySum([{ name: "Test Anu" }, { name: "Test Biju", parts: 0 }], [{ ...fee, max_paise: 0 }]);
     expect(two.in_paise).toBe(1000000);
+    // A share that may come out short or over keeps both signs in the words.
+    const cross = moneyWords(
+      "Trip money",
+      [{ name: "Test Anu" }],
+      [row("1", "in", 10000, "Test Anu"), { ...row("2", "out", 5000, "Test Anu"), max_paise: 15000 }],
+    ).join("\n");
+    expect(cross).toContain("- Test Anu: -₹50 to ₹50");
     const words = moneyWords("Trip money", three, [fee]).join("\n");
     expect(words).toContain("₹10,000 to ₹12,000 each (not confirmed)");
     expect(words).toContain("Coming in: ₹30,000 to ₹36,000");

@@ -1764,7 +1764,9 @@ const SCRIPT = String.raw`
   function numbers(b) {
     // Gone by counts for a year from its day: a calendar year would empty the numbers each January.
     var now = Date.now(), since = now - 365 * 86400000;
-    var coming = 0, done = 0, money = false, ahead = 0, aheadTo = 0, guess = false, waitIn = 0, left = 0, months = {};
+    var coming = 0, done = 0, money = false, ahead = 0, aheadTo = 0, guess = false, waitIn = 0, left = 0, leftTo = 0, leftGuess = false, months = {};
+    // From one end to the other when they differ, the lesser first.
+    var range = function (a, b) { return a === b ? inr(a) : inr(Math.min(a, b)) + " to " + inr(Math.max(a, b)); };
     (b.pages || []).forEach(function (p) {
       var at = p.at ? new Date(p.at) : null;
       if (!at || isNaN(at)) return;
@@ -1772,11 +1774,12 @@ const SCRIPT = String.raw`
       if (gone && at.getTime() < since) return;
       if (gone) done++; else coming++;
       var k = at.getFullYear() + "-" + two(at.getMonth() + 1);
-      var row = months[k] = months[k] || { at: new Date(at.getFullYear(), at.getMonth(), 1), n: 0, left: 0, has: false };
+      var row = months[k] = months[k] || { at: new Date(at.getFullYear(), at.getMonth(), 1), n: 0, left: 0, leftTo: 0, guess: false, has: false };
       row.n++;
       if (!m) return;
-      money = true; row.has = true; row.left += m.left;
-      if (gone) left += m.left; else { ahead += m.in; aheadTo += m.in_to === undefined ? m.in : m.in_to; if (m.rough) guess = true; }
+      var mTo = m.left_to === undefined ? m.left : m.left_to;
+      money = true; row.has = true; row.left += m.left; row.leftTo += mTo; if (m.rough) row.guess = true;
+      if (gone) { left += m.left; leftTo += mTo; if (m.rough) leftGuess = true; } else { ahead += m.in; aheadTo += m.in_to === undefined ? m.in : m.in_to; if (m.rough) guess = true; }
       waitIn += m.in - m.got;
     });
     var box = card("Numbers");
@@ -1791,8 +1794,8 @@ const SCRIPT = String.raw`
     cell("Coming up", String(coming));
     cell("Done, last 12 months", String(done));
     if (money) {
-      cell("Left, last 12 months", inr(left));
-      cell(guess ? "Coming in ahead, estimate" : "Coming in ahead", aheadTo > ahead ? inr(ahead) + " to " + inr(aheadTo) : inr(ahead));
+      cell(leftGuess ? "Left, last 12 months, estimate" : "Left, last 12 months", range(left, leftTo));
+      cell(guess ? "Coming in ahead, estimate" : "Coming in ahead", range(ahead, aheadTo));
       if (waitIn > 0) cell("Still to come in", inr(waitIn));
     }
     box.appendChild(sum);
@@ -1804,7 +1807,8 @@ const SCRIPT = String.raw`
       t.appendChild(el("b", m.at.toLocaleDateString([], { month: "long", year: "numeric" })));
       t.appendChild(el("small", m.n + (m.n === 1 ? " page" : " pages")));
       r.appendChild(t);
-      if (m.has) r.appendChild(el("span", inr(m.left), "amt"));
+      if (m.has) r.appendChild(el("span", range(m.left, m.leftTo), "amt" + (m.guess ? " wait" : "")));
+      if (m.guess) t.lastChild.textContent += " · estimate";
       box.appendChild(r);
     });
     return box;
