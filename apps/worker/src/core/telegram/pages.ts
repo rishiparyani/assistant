@@ -313,6 +313,74 @@ export interface PageBody {
   remind_skip?: string[];
 }
 
+/** A pattern for pages as it is listed: its name and which parts it has, never their words. */
+export type TemplateView = {
+  id: string;
+  name: string;
+  at: string;
+  parts: { type: string; heading?: string; tab?: string }[];
+};
+
+/**
+ * A page as a pattern for new ones (decision "Pages from a pattern"): its parts and settings,
+ * without what belongs to the one occasion: the moment, place, subtitle and picture at the top and its label
+ * (the first of its labels again), the dated things, the rows of its lists, and what was
+ * written there for people.
+ */
+export function templateOf(body: PageBody): PageBody {
+  const blocks = (body.blocks ?? []).map((b): PageBlock => {
+    if (b.type === "header") {
+      const {
+        at: _at,
+        place: _place,
+        place_url: _url,
+        backdrop_url: _back,
+        image_url: _image,
+        subtitle: _sub,
+        tbc: _tbc,
+        label: _label,
+        ...rest
+      } = b;
+      return { ...rest, ...(b.labels?.length ? { label: b.labels[0]! } : {}) };
+    }
+    if (b.type === "events") {
+      const { items_replace: _r, ...rest } = b;
+      return { ...rest, items: [] };
+    }
+    if (b.type === "list") return { ...b, rows: [] };
+    if (b.type === "own") {
+      const { people: _people, ...rest } = b;
+      return rest;
+    }
+    return b;
+  });
+  return { ...body, blocks };
+}
+
+/**
+ * A new page's body from a pattern: the moment and the place at its top when given, and for
+ * each part of people's own lines what `own` has for it (the lines kept on the group's page
+ * that lists the others, so a new page starts with them and is then changed on its own).
+ */
+export function fromTemplate(
+  body: PageBody,
+  o: { at?: string; place?: string; own?: (b: OwnBlock) => OwnBlock["people"] },
+): PageBody {
+  const blocks = (body.blocks ?? []).map((b): PageBlock => {
+    if (b.type === "header")
+      return { ...b, ...(o.at ? { at: o.at } : {}), ...(o.place ? { place: o.place } : {}) };
+    if (b.type === "own") {
+      const people = o.own?.(b) ?? [];
+      return people.length ? { ...b, people } : b;
+    }
+    return b;
+  });
+  // A moment or a place with no top to carry it: the page gets one.
+  if ((o.at || o.place) && !blocks.some((b) => b.type === "header"))
+    blocks.unshift({ type: "header", ...(o.at ? { at: o.at } : {}), ...(o.place ? { place: o.place } : {}) });
+  return { ...body, blocks };
+}
+
 /** The night before at eleven, and an hour before. */
 export const REMIND_DEFAULT = ["d1@23:00", "m60"];
 /** The name changes to a page's reminders are kept under, where marks are kept by block. */

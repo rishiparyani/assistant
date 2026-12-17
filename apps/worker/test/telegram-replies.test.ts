@@ -1246,6 +1246,16 @@ describe("The bot answering when it is addressed", () => {
     expect((await json<Replies>(made)).personas).toEqual([
       { name: "Test Pip", style: "Short and cheerful.", emoji: "🙂", also: ["Test Cheerful One"] },
     ]);
+    // A long description of a voice is kept whole, up to 2,000 characters.
+    const long = "Warm and dry. ".repeat(142).trim();
+    expect(long.length).toBeGreaterThan(1900);
+    const kept = await json<Replies>(await voice(me.cookie, group.id, "Test Long", long));
+    expect(kept.personas.find((p) => p.name === "Test Long")!.style).toBe(long);
+    expect((await voice(me.cookie, group.id, "Test Longer", "x".repeat(2001))).status).toBe(400);
+    await call(`/api/telegram/groups/${group.id}/personas/${encodeURIComponent("Test Long")}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+    });
     // A name can only ever mean one voice: a second one can't take it, as its own or as another.
     expect((await voice(me.cookie, group.id, "test cheerful one", "x")).status).toBe(409);
     expect((await voice(me.cookie, group.id, "Test Dry", "Dry.", { also: ["TEST PIP"] })).status).toBe(409);
