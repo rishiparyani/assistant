@@ -136,4 +136,50 @@ describe("Telegram groups: what the pages can do", () => {
     await say(400, "/help");
     expect(fakeSent.at(-1)!.text).not.toContain("On this group's pages");
   });
+
+  it("keeps /help inside one message when the group has many long forms", async () => {
+    const me = await signUp("Test Tele Features Long");
+    const { chat, group } = await link(me, newChat("Test Feature Long Lane"));
+    for (let i = 0; i < 20; i++) {
+      const res = await call(
+        `/api/telegram/groups/${group.id}/forms/${`plan${String(i).padStart(2, "0")}`.padEnd(32, "x")}`,
+        {
+          method: "PUT",
+          cookie: me.cookie,
+          body: {
+            title: `Test plan ${i} `.padEnd(60, "y"),
+            steps: [{ label: "Meal", kind: "choice", choices: ["Dinner", "Lunch"] }],
+          },
+        },
+      );
+      expect(res.status).toBeLessThan(300);
+    }
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Test fair",
+        blocks: [
+          { type: "header", place: "Test Hall" },
+          { type: "checklist", heading: "To do", items: ["Test tent"], tab: "Do", add: true },
+          {
+            type: "events",
+            heading: "Test days",
+            items: [{ title: "Test party", at: "2030-01-05T19:00:00+05:30" }],
+            add: true,
+          },
+          { type: "pages", calendar: true },
+          { type: "money", id: "pot", heading: "Test money", tab: "Money" },
+        ],
+      },
+      idempotencyKey: "tele-features-long-1",
+    });
+    expect(made.status, await made.clone().text()).toBeLessThan(300);
+    const before = fakeSent.length;
+    await hook({ message: { message_id: 50, date: 1_800_000_050, chat, from: ANU, text: "/help" } });
+    expect(fakeSent.length).toBe(before + 1);
+    const help = fakeSent.at(-1)!.text;
+    expect(help).toContain("/help: this list.");
+    expect(help).toContain("On this group's pages you can:\n- Find the place.");
+    expect(help.length).toBeLessThanOrEqual(4096);
+  });
 });

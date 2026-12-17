@@ -776,6 +776,8 @@ export type MoneyAsk = {
 
 /** How many of the things the pages offer "/help" tells (a message has a length). */
 const HELP_FEATURES_MAX = 12;
+/** A message's length limit is 4,096; the help stays under it. */
+const HELP_MAX = 4000;
 /** How long a request to delete waits for its Approve before it runs out. */
 export const DELETE_REQUEST_MS = 30 * 60_000;
 /** How long a request that is over is still told. */
@@ -9052,18 +9054,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
     ];
     const user = getMeta(this.sql, "reply_user");
     // What the group's pages offer as they stand, from the one list of it (features.ts).
-    const can = this.featuresNow().slice(0, HELP_FEATURES_MAX);
-    return [
-      "Here is what you can send here:",
-      "",
-      ...lines,
-      ...(can.length
-        ? ["", "On this group's pages you can:", ...can.map((f) => `- ${f.name}. ${f.how}`)]
-        : []),
-      ...(user && this.owners().includes(user)
+    const tail =
+      user && this.owners().includes(user)
         ? ["", "To ask me something, write to me with @ and my name, or reply to one of my messages."]
-        : []),
-    ].join("\n");
+        : [];
+    const base = ["Here is what you can send here:", "", ...lines];
+    // Only as many as fit in one message: a longer one is refused whole, and nobody gets help.
+    const head = ["", "On this group's pages you can:"];
+    let room = HELP_MAX - [...base, ...head, ...tail].join("\n").length;
+    const can: string[] = [];
+    for (const f of this.featuresNow().slice(0, HELP_FEATURES_MAX)) {
+      const line = `- ${f.name}. ${f.how}`;
+      if (line.length + 1 > room) break;
+      can.push(line);
+      room -= line.length + 1;
+    }
+    return [...base, ...(can.length ? [...head, ...can] : []), ...tail].join("\n");
   }
 
   /** What the group's pages offer now (features.ts), newest page first. */
