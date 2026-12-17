@@ -189,3 +189,9 @@ export function moneyWords(heading: string, people: MoneyPerson[], rows: MoneyRo
   }
   return out;
 }
+
+/** A UPI id as banks write them: a name, an at sign, a handle. */
+export const UPI_ID = /^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9]{1,63}$/;
+export const PAY_BANK_MAX = 300;
+/** How a person likes to be paid: a UPI id, and bank details in their own words. Either may be empty. */
+export type PayDetails = { upi: string; bank: string };

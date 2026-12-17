@@ -2058,3 +2058,12 @@ The owner, through another session: "Let's add expenses too in the page. Gig fee
 - **Who sees it:** everyone in the group but its guests, who get only that the part is there (`closed`) and can change nothing; whoever linked the group reads it through the app's tools; the group's assistant gets it in plain words. Amounts are in the lines told to the group and in the post "Post this in the chat" makes, which the owner asked for. The audit line holds no words and no amounts; the activity only that the money changed.
 - **A page updated** keeps every entry (they are apart from its words, and stay even while the part is off the page); its `people` written anew are who shares it from then on. A page removed takes them with it.
 - **Not yet:** each person's payment details with a button to pay, the assistant reading "sent" messages and pictures, changing money through the assistant or the tools (those need the two-step confirm of rule 9), numbers across pages.
+
+## 2026-12-17: Paying from the page
+
+The owner, through another session: "people should be able to put their upi/bank details optionally so that whoever's sending can simply tap pay and send."
+
+- **How to pay me** (`pay_details` in the group's object): a UPI id, bank details in the person's own words, or both; theirs alone to write and take off, kept once for the group and used on all its pages. Never told to the group, never in the activity or the audit line, never given to the group's assistant or through the tools.
+- **Handed only to the one who owes** (`payTo`, `/app/money/pay`): asked for at the tap on "Pay", and answered only for someone of the group (never a guest) whom the page's money, as it stands, tells to send that person something, with how much. The page itself only says that the person can be paid (`payable`). Two people of one name who both wrote theirs are nobody: nothing is guessed. Someone of the group who took another's name in Telegram would be answered; they are people of the group all the same.
+- **Pay opens the phone's browser** (pay-html.ts, `/app/pay`): Telegram's own window does not open a payment app. The page reads who, the id, how much and a note from the part of its address after the #, which never reaches the app, and shows a link a payment app answers (`upi://pay`), the id to copy, and nothing else. The sheet in the app also shows the id and the bank details to copy.
+- **Paying marks nothing by itself:** the person says "I've sent it", which is the same payment entry as "Sent".

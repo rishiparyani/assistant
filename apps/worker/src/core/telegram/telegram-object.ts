@@ -100,6 +100,9 @@ import {
   MONEY_WHAT_MAX,
   type MoneyPerson,
   type MoneyRow,
+  PAY_BANK_MAX,
+  type PayDetails,
+  UPI_ID,
   moneyKey,
   moneySum,
   moneyWords,
@@ -721,6 +724,19 @@ const MIGRATIONS: Migrations = [
     at text not null
   ) without rowid;
   create index page_money_block_idx on page_money (page_id, block, at);
+  `,
+  // How a person of the group likes to be paid (decision "Paying from the page"): theirs alone
+  // to write, handed only to someone the page says owes them.
+  `
+  create table pay_details (
+    who text primary key,
+    name text not null,
+    name_key text not null,
+    upi text not null default '',
+    bank text not null default '',
+    at text not null
+  ) without rowid;
+  create index pay_details_name_idx on pay_details (name_key);
   `,
 ];
 
@@ -1595,6 +1611,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_money`);
+        this.sql.exec(`delete from pay_details`);
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
@@ -3850,7 +3867,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
         media: (block) => this.mediaOf(pageId, block),
         todo: (block) => this.todoReminders(pageId, block),
         own: (block) => this.ownRows(pageId, block),
-        money: (block, seeds) => this.moneyKept(pageId, block, seeds),
+        money: (block, seeds) => ({
+          ...this.moneyKept(pageId, block, seeds),
+          // Only for someone of the group who is looking: never through the tools.
+          ...(viewer === null
+            ? {}
+            : { mine: this.payOf(viewer), payable: (name: string) => this.payNamed(name) !== null }),
+        }),
         moneyOpen,
         added: (block) => added.filter((r) => r.block === block),
         people: () => this.people(),
@@ -5591,6 +5614,62 @@ export class TelegramGroupObject extends DurableObject<Env> {
     };
   }
 
+  /** How one person likes to be paid, as they wrote it. */
+  private payOf(tgId: string): PayDetails | null {
+    const r = this.sql
+      .exec<{ upi: string; bank: string }>(`select upi, bank from pay_details where who = ?`, tgId)
+      .toArray()[0];
+    return r && (r.upi || r.bank) ? { upi: r.upi, bank: r.bank } : null;
+  }
+
+  /** The one person who wrote how they like to be paid under that name; two of a name are nobody (never a guess). */
+  private payNamed(name: string): (PayDetails & { name: string }) | null {
+    const rows = this.sql
+      .exec<{
+        name: string;
+        upi: string;
+        bank: string;
+      }>(
+        `select name, upi, bank from pay_details where name_key = ? and (upi <> '' or bank <> '') limit 2`,
+        moneyKey(name),
+      )
+      .toArray();
+    return rows.length === 1 ? rows[0]! : null;
+  }
+
+  /**
+   * How the person someone owes likes to be paid: handed only to someone of the group (never a
+   * guest) whom the page's money, as it stands, tells to send `to` something, with how much.
+   * Null is every kind of "no".
+   */
+  async payTo(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ask: { block: string; to: string },
+  ): Promise<{ name: string; upi: string; bank: string; paise: number; text: string; note: string } | null> {
+    const home = this.home();
+    if (home) return home.stub.payTo(pageId, viewer, ask);
+    if (!(await this.pageFor(pageId, viewer.tgId)) || !this.mayEdit(viewer.tgId)) return null;
+    const page = this.pageRow(pageId)!;
+    const body = JSON.parse(page.body) as PageBody;
+    const block = (body.blocks ?? []).find((b) => b.type === "money" && blockKey(b) === ask.block);
+    if (!block || block.type !== "money") return null;
+    const kept = this.moneyKept(pageId, ask.block, block.people ?? []);
+    const due = moneySum(kept.people, kept.rows).pay.find(
+      (p) => moneyKey(p.from) === moneyKey(viewer.name) && moneyKey(p.to) === moneyKey(ask.to),
+    );
+    const how = due ? this.payNamed(due.to) : null;
+    if (!due || !how) return null;
+    return {
+      name: how.name,
+      upi: how.upi,
+      bank: how.bank,
+      paise: due.paise,
+      text: formatINR(due.paise),
+      note: page.title.slice(0, 40),
+    };
+  }
+
   /**
    * Someone in the group (never a guest) adds to a page's money: something that comes in or
    * was spent or sent (`add`; with `was`, in place of the entry of that id), takes an entry
@@ -5610,6 +5689,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       undo?: string;
       people?: MoneyPerson[];
       say?: boolean;
+      /** How they themselves like to be paid, for the whole group; both empty takes it away. */
+      details?: PayDetails;
     },
   ): Promise<PageSeen | null> {
     const home = this.home();
@@ -5651,13 +5732,39 @@ export class TelegramGroupObject extends DurableObject<Env> {
           return null;
       }
     }
-    if ([add, ask.undo, people, ask.say].filter((x) => x != null && x !== false).length !== 1) return null;
+    const details = ask.details && { upi: tidy(ask.details.upi), bank: ask.details.bank.trim() };
+    if (details && ((details.upi && !UPI_ID.test(details.upi)) || details.bank.length > PAY_BANK_MAX))
+      return null;
+    if ([add, ask.undo, people, ask.say, details].filter((x) => x != null && x !== false).length !== 1)
+      return null;
     let post: { text: string; topic: number | null } | null = null;
     const went = this.ctx.storage.transactionSync(() => {
       const page = this.pageRow(pageId)!;
       const body = JSON.parse(page.body) as PageBody;
       const block = (body.blocks ?? []).find((b) => b.type === "money" && blockKey(b) === ask.block);
       if (!block || block.type !== "money") return "closed";
+      if (details) {
+        // Theirs alone, and never told to the group or kept in the activity: only that they have some.
+        if (!details.upi && !details.bank)
+          this.sql.exec(`delete from pay_details where who = ?`, viewer.tgId);
+        else
+          this.sql.exec(
+            `insert into pay_details (who, name, name_key, upi, bank, at) values (?1, ?2, ?3, ?4, ?5, ?6)
+             on conflict (who) do update set name = ?2, name_key = ?3, upi = ?4, bank = ?5, at = ?6`,
+            viewer.tgId,
+            viewer.name.slice(0, 200),
+            moneyKey(viewer.name),
+            details.upi,
+            details.bank,
+            nowIso(),
+          );
+        audit(
+          this.sql,
+          { userId: null, source: "link" },
+          { action: "telegram.pay_details", entityType: "telegram_page", entityId: pageId, after: {} },
+        );
+        return "same";
+      }
       // Sent again: the same entry, kept once.
       if (this.sql.exec(`select 1 from page_money where id = ?`, ask.id).toArray().length) return "same";
       const kept = this.moneyKept(pageId, ask.block, block.people ?? []);
@@ -10349,6 +10456,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_marks`);
         this.sql.exec(`delete from page_own`);
         this.sql.exec(`delete from page_money`);
+        this.sql.exec(`delete from pay_details`);
         this.sql.exec(`delete from page_added`);
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);

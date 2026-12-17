@@ -350,6 +350,9 @@ li:first-child > .pick { border-top: 0; }
 .money .mrow.done { opacity: 0.6; }
 .money .mrow .chip { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
 .money .mrow .chip:disabled { opacity: 0.4; }
+.money .mrow .chip.on { background: var(--fg); color: var(--bg); }
+.paysheet .payamt { margin: 4px 0 0; font: 800 34px/1.1 var(--display); letter-spacing: -0.02em; }
+.paysheet .payid { margin: 14px 0 0; padding: 12px 14px; border-radius: 16px; background: var(--soft); font: 500 15px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .money .sure { display: flex; gap: 10px; }
 .money .sure .cta { flex: 1 1 0; }
 .ownsheet .chips .chip.on { background: var(--fg); color: var(--bg); }
@@ -473,7 +476,8 @@ const SCRIPT = String.raw`
     return s;
   }
   function open(url) {
-    if (!/^https:\/\//.test(url)) return;
+    // An https link, or the app's own address (the paying page).
+    if (!/^https:\/\//.test(url) && url.indexOf(location.origin + "/") !== 0) return;
     try { app.openLink(url); } catch (e) { window.open(url, "_blank", "noopener"); }
   }
   function skeleton() {
@@ -961,6 +965,12 @@ const SCRIPT = String.raw`
         t.appendChild(el("small", "sends " + p.to));
         r.appendChild(t);
         r.appendChild(el("span", p.amount.text, "amt"));
+        if (b.can_set && p.payable && sameName(p.from, me())) {
+          var payIt = btn("Pay", "chip on", function () { moneyPay(b, p); });
+          payIt.setAttribute("aria-label", "Pay " + p.to + " " + p.amount.text);
+          payIt.disabled = busy;
+          r.appendChild(payIt);
+        }
         if (b.can_set) {
           var done = btn("Sent", "chip", function () {
             moneySend(b, { add: { kind: "pay", what: "", paise: p.amount.paise, who: p.from, to: p.to } });
@@ -998,7 +1008,93 @@ const SCRIPT = String.raw`
         box.appendChild(say);
       }
     }
+    if (b.can_set) {
+      var mine = btn(b.mine ? "How to pay me: change" : "Add how to pay me", "cta ghost", function () { haptic("tap"); moneyMine(b); });
+      mine.insertBefore(icon("link"), mine.firstChild);
+      box.appendChild(mine);
+    }
     return [box];
+  }
+  // How the person looking likes to be paid: a UPI id, bank details in their own words, or both.
+  function moneyMine(b) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
+    var box = el("div", null, "sheet rem ownsheet");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "How to pay me");
+    box.appendChild(el("h3", "How to pay me"));
+    box.appendChild(el("p", "Shown only to someone this group's pages say should send you money.", "by"));
+    var upi = el("input", null, "clock"), bank = el("textarea", null, "clock");
+    upi.type = "text"; upi.maxLength = 320; upi.value = b.mine ? b.mine.upi : "";
+    upi.autocapitalize = "off"; upi.spellcheck = false;
+    upi.placeholder = "UPI ID, like name@bank";
+    upi.setAttribute("aria-label", "UPI ID");
+    bank.rows = 4; bank.maxLength = 300; bank.value = b.mine ? b.mine.bank : "";
+    bank.placeholder = "Bank details, if you like";
+    bank.setAttribute("aria-label", "Bank details");
+    box.appendChild(upi);
+    box.appendChild(bank);
+    box.appendChild(btn("Save", "go", function () {
+      var u = upi.value.trim(), k = bank.value.trim();
+      if (!u && !k) return oops("Write a UPI ID or bank details.");
+      if (u && !/^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9]{1,63}$/.test(u)) return oops("That doesn't look like a UPI ID. It reads like name@bank.");
+      moneySend(b, { details: { upi: u, bank: k } });
+    }));
+    if (b.mine) {
+      var off = btn("Take them off", "cta ghost", function () {
+        haptic("tap");
+        var sure = el("div", null, "sure");
+        sure.appendChild(btn("Take off", "cta ghost yes", function () { moneySend(b, { details: { upi: "", bank: "" } }); }));
+        sure.appendChild(btn("Keep", "cta ghost", function () { sure.replaceWith(off); }));
+        off.replaceWith(sure);
+      });
+      box.appendChild(off);
+    }
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
+  // Paying someone the page says to: their details are asked for only now, and only for this.
+  function copyBtn(words, text) {
+    return btn(words, "cta ghost", function () {
+      try { navigator.clipboard.writeText(text).then(function () { oops("Copied."); }, function () { oops("Couldn't copy here."); }); } catch (e) { oops("Couldn't copy here."); }
+    });
+  }
+  function moneyPay(b, p) {
+    haptic("tap");
+    var on = cur;
+    ask("/money/pay", { block: b.key, to: p.to }, 15000).then(function (r) {
+      // Another page was opened meanwhile: nothing of this one is shown on it.
+      if (cur !== on || sheet) return;
+      if (!(r.status === 200 && r.body && r.body.pay)) return oops("Their details aren't there any more.");
+      var d = r.body.pay;
+      sheet = el("div", null, "veil");
+      sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
+      var box = el("div", null, "sheet rem ownsheet paysheet");
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-label", "Pay " + d.name);
+      box.appendChild(el("h3", "Pay " + d.name));
+      box.appendChild(el("p", d.text, "payamt"));
+      if (d.upi) {
+        box.appendChild(el("p", d.upi, "payid"));
+        var q = new URLSearchParams();
+        q.set("pa", d.upi); q.set("pn", d.name); q.set("am", plainRupees(d.paise)); q.set("tn", d.note);
+        box.appendChild(btn("Open a UPI app", "go", function () { open(location.origin + base + "/pay#" + q.toString()); }));
+        box.appendChild(copyBtn("Copy the UPI ID", d.upi));
+      }
+      if (d.bank) {
+        box.appendChild(el("p", d.bank, "payid bank"));
+        box.appendChild(copyBtn("Copy the bank details", d.bank));
+      }
+      box.appendChild(el("small", "Once it has gone, mark it as sent."));
+      box.appendChild(btn("I've sent it", "go alt", function () {
+        moneySend(b, { add: { kind: "pay", what: "", paise: d.paise, who: p.from, to: p.to } });
+      }));
+      sheet.appendChild(box);
+      document.body.appendChild(sheet);
+      back();
+    }, function () { oops("Couldn't get their details. Check your connection."); });
   }
   // The names to pick from for an entry: those who share it, then anyone an entry names, then the rest of the group.
   function moneyNames(b) {

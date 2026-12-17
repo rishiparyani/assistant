@@ -295,4 +295,112 @@ describe("Telegram groups: money on a page", () => {
     expect((await money(BIJU, { id: "MONEYGST0001", undo: "MONEYCAB0002" })).status).toBe(404);
     expect((await seen(ANU)).entries).toHaveLength(1);
   });
+
+  it("hands how someone likes to be paid only to the one the page says owes them", async () => {
+    const me = await signUp("Test Tele Pay");
+    const { chat, group } = await link(me, newChat("Test Pay Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    const CHITRA = { id: 603, first_name: "Test Chitra" };
+    await hook(said(chat, 991, "Me too", { from: CHITRA }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Hill trip",
+        blocks: [
+          {
+            type: "money",
+            id: "pot",
+            heading: "Trip money",
+            people: [{ name: "Test Anu" }, { name: "Test Biju" }, { name: "Test Chitra" }],
+          },
+        ],
+      },
+      idempotencyKey: "tele-pay-1",
+    });
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    for (const p of [ANU, BIJU, CHITRA]) fakeMembers.add(`${chat.id}:${p.id}`);
+    const post = async (path: string, who: typeof ANU, body: Record<string, unknown>) =>
+      call(`${APP}${path}`, {
+        body: { init_data: await initData(who.id, param, who.first_name), block: "pot", ...body },
+      });
+    type Block = {
+      mine?: { upi: string; bank: string } | null;
+      pay: { from: string; to: string; payable?: boolean }[];
+    };
+    const seen = async (who: typeof ANU) =>
+      (
+        await json<{ page: { blocks: Block[] } }>(
+          await call(`${APP}/page`, { body: { init_data: await initData(who.id, param, who.first_name) } }),
+        )
+      ).page.blocks[0]!;
+    const spent = { add: { kind: "out", what: "Cab", paise: 90000, who: "Test Anu" } };
+    expect((await post("/money", ANU, { id: "PAYCAB000001", ...spent })).status).toBe(200);
+
+    // Nothing written yet: nobody can be paid from the page, and nothing is handed over.
+    expect((await seen(BIJU)).pay).toEqual([
+      { from: "Test Biju", to: "Test Anu", amount: { paise: 30000, text: "₹300" } },
+      { from: "Test Chitra", to: "Test Anu", amount: { paise: 30000, text: "₹300" } },
+    ]);
+    expect((await post("/money/pay", BIJU, { to: "Test Anu" })).status).toBe(404);
+
+    // Not a UPI id, or too long: not kept. A real one is theirs alone to see as written.
+    const details = (upi: string, bank = "") => ({ id: "PAYDETAILS01", details: { upi, bank } });
+    expect((await post("/money", ANU, details("not an id"))).status).toBe(404);
+    expect((await post("/money", ANU, details("", "x".repeat(301)))).status).toBe(404);
+    expect((await post("/money", ANU, details(" test.anu@testbank ", "Test Bank\nAcct 000111"))).status).toBe(
+      200,
+    );
+    expect((await seen(ANU)).mine).toEqual({ upi: "test.anu@testbank", bank: "Test Bank\nAcct 000111" });
+    const biju = await seen(BIJU);
+    expect(biju.mine).toBeNull();
+    expect(biju.pay.map((p) => p.payable)).toEqual([true, true]);
+    expect(JSON.stringify(biju)).not.toContain("testbank");
+
+    // The one who owes gets them, with how much; the one who is owed, a stranger and a guest do not.
+    const pay = await post("/money/pay", BIJU, { to: "test anu" });
+    expect(pay.status).toBe(200);
+    expect((await json<{ pay: unknown }>(pay)).pay).toEqual({
+      name: "Test Anu",
+      upi: "test.anu@testbank",
+      bank: "Test Bank\nAcct 000111",
+      paise: 30000,
+      text: "₹300",
+      note: "Hill trip",
+    });
+    expect((await post("/money/pay", ANU, { to: "Test Anu" })).status).toBe(404);
+    expect((await post("/money/pay", { id: 697, first_name: "Test Biju" }, { to: "Test Anu" })).status).toBe(
+      404,
+    );
+    // Whoever linked the group reads the money through the tools, never anyone's details.
+    const read = await call(`/api/telegram/groups/${group.id}/pages/${page.id}`, { cookie: me.cookie });
+    expect(await read.text()).not.toContain("testbank");
+
+    // Once they are even, nothing more is handed over; nor to a guest who owes.
+    const sent = { add: { kind: "pay", what: "", paise: 30000, who: "Test Biju", to: "Test Anu" } };
+    expect((await post("/money", BIJU, { id: "PAYSENT00001", ...sent })).status).toBe(200);
+    expect((await post("/money/pay", BIJU, { to: "Test Anu" })).status).toBe(404);
+    await call(`/api/telegram/groups/${group.id}/guests`, {
+      method: "PUT",
+      cookie: me.cookie,
+      body: { people: ["Test Chitra"] },
+      idempotencyKey: "tele-pay-guests",
+    });
+    expect((await post("/money/pay", CHITRA, { to: "Test Anu" })).status).toBe(404);
+
+    // Two people of one name who both said how: neither is guessed at.
+    const TWIN = { id: 604, first_name: "Test Anu" };
+    fakeMembers.add(`${chat.id}:${TWIN.id}`);
+    expect(
+      (await post("/money", TWIN, { id: "PAYDETAILS02", details: { upi: "other@testbank", bank: "" } }))
+        .status,
+    ).toBe(200);
+    expect((await post("/money", ANU, { id: "PAYUNDO00001", undo: "PAYSENT00001" })).status).toBe(200);
+    expect((await post("/money/pay", BIJU, { to: "Test Anu" })).status).toBe(404);
+    // Taken off again by one of them: the other's are the only ones of that name.
+    expect((await post("/money", TWIN, { id: "PAYDETAILS03", details: { upi: "", bank: "" } })).status).toBe(
+      200,
+    );
+    expect((await post("/money/pay", BIJU, { to: "Test Anu" })).status).toBe(200);
+  });
 });
