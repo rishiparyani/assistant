@@ -144,8 +144,13 @@ export function formPage(
   });
   for (const b of blocks)
     if (b.type === "events") b.items = b.items.filter((i) => i.at && !Number.isNaN(Date.parse(i.at)));
-  // (A short thing at the top that came to nothing was left out above, or reads as it usually does.)
-  for (const b of blocks) if (b.type === "header" && b.facts && !b.facts.length) delete b.facts;
+  // A short thing at the top whose words came to nothing was left out above, or reads as it
+  // usually does; one whose name came to nothing is left out here.
+  for (const b of blocks)
+    if (b.type === "header" && b.facts) {
+      b.facts = b.facts.filter((f) => f.label && f.text);
+      if (!b.facts.length) delete b.facts;
+    }
   const kept = blocks.filter((b) => b.type !== "events" || b.items.length > 0);
   const title = (page.title ? put(page.title) : "") || run.spec.title;
   if (!kept.length || blocksProblem(kept) !== null) return null;

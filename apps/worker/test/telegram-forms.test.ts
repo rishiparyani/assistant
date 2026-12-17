@@ -1219,6 +1219,26 @@ describe("Guided forms in a Telegram group", () => {
     expect(facts([null, null, null])).toEqual([
       { label: "Where to park", text: "On the street", usual: "On the street" },
     ]);
+    // One whose name came to nothing is left out, and the page is still a page.
+    const named = (answers: (string | null)[]) =>
+      run(
+        {
+          title: null,
+          pin: true,
+          blocks: [
+            {
+              type: "header",
+              place: "Test Hall",
+              facts: [
+                { label: "{Place}", text: "Somewhere" },
+                { label: "Bring", text: "A chair" },
+              ],
+            },
+          ],
+        },
+        answers,
+      )!.blocks[0] as { facts?: unknown };
+    expect(named([null, null, null]).facts).toEqual([{ label: "Bring", text: "A chair" }]);
   });
 
   it("takes the time a choice stands for when no time was picked, and the page says it is a guess", async () => {
