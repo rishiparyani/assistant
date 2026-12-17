@@ -76,6 +76,74 @@ function nextSeq(sql: SqlStorage): number {
   return n;
 }
 
+const FLOOR = "group_floor";
+/**
+ * Lets the whole list go (its group was unlinked from every account). Numbers given out
+ * before are no longer answered from, so nobody keeps showing what is gone.
+ */
+export function forgetGroupSongs(sql: SqlStorage): void {
+  sql.exec(`delete from group_song_fields`);
+  sql.exec(`delete from group_songs`);
+  setMeta(sql, FLOOR, String(nextSeq(sql)));
+}
+
+type FieldRow = {
+  song_id: string;
+  field: string;
+  version: number;
+  by: string | null;
+  by_id: string | null;
+  at: string;
+};
+type FullRow = Row & { created_at: string; updated_by_id: string | null };
+/** The list as it is kept, for a backup; null when there is nothing on it. */
+export interface GroupSongsKept {
+  seq: number;
+  songs: FullRow[];
+  fields: FieldRow[];
+}
+export function exportGroupSongs(sql: SqlStorage): GroupSongsKept | null {
+  const songs = sql.exec<FullRow>(`select * from group_songs order by seq`).toArray();
+  if (!songs.length) return null;
+  return {
+    seq: seqNow(sql),
+    songs,
+    fields: sql.exec<FieldRow>(`select * from group_song_fields`).toArray(),
+  };
+}
+/** Puts a kept list back into an empty one only; says whether it did. */
+export function importGroupSongs(sql: SqlStorage, kept: GroupSongsKept): boolean {
+  if (sql.exec(`select 1 from group_songs limit 1`).toArray().length) return false;
+  for (const r of kept.songs)
+    sql.exec(
+      `insert into group_songs (id, fields_json, version, seq, created_at, updated_at, updated_by, updated_by_id, deleted_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      r.id,
+      r.fields_json,
+      r.version,
+      r.seq,
+      r.created_at,
+      r.updated_at,
+      r.updated_by,
+      r.updated_by_id,
+      r.deleted_at,
+    );
+  for (const f of kept.fields)
+    sql.exec(
+      `insert into group_song_fields (song_id, field, version, by, by_id, at) values (?, ?, ?, ?, ?, ?)`,
+      f.song_id,
+      f.field,
+      f.version,
+      f.by,
+      f.by_id,
+      f.at,
+    );
+  // Numbers given out before the restore may not match what came back: all are refused once.
+  setMeta(sql, SEQ, String(Math.max(seqNow(sql), kept.seq)));
+  setMeta(sql, FLOOR, String(nextSeq(sql)));
+  return true;
+}
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /**
@@ -241,8 +309,8 @@ export function groupSongs(sql: SqlStorage): { cursor: number; songs: GroupSong[
 /**
  * What changed after `since`, oldest first, each song once as it is now. A removed song
  * stays as a mark (its id is never used again), so any older number can still be answered.
- * Null only when the number is ahead of the list (the list was wiped): the caller reads the
- * whole list again.
+ * Null when the number is not one this list can answer from (it is ahead of the list, or
+ * from before the list was let go, `forgetGroupSongs`): the caller reads the whole list again.
  */
 export function groupSongChanges(
   sql: SqlStorage,
@@ -250,7 +318,7 @@ export function groupSongChanges(
   limit: number = GROUP_SONG_LIMITS.changes,
 ): { cursor: number; changes: GroupSongChange[]; more: boolean } | null {
   forgetOld(sql);
-  if (since > seqNow(sql)) return null;
+  if (since > seqNow(sql) || since < Number(getMeta(sql, FLOOR) ?? "0")) return null;
   const rows = sql
     .exec<Row>(`select * from group_songs where seq > ? order by seq limit ?`, since, limit + 1)
     .toArray();

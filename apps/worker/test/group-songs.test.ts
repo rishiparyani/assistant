@@ -2,8 +2,9 @@
 // own library object. Fake data only: made-up people, titles and words.
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, signUp } from "./http.ts";
+import { exportMusic, importMusic } from "../src/modules/music/backup.ts";
 import { fakeMembers, forgetMembers } from "../src/core/telegram/client.ts";
 import { groupLibraryName } from "../src/modules/music/objects/names.ts";
 import type { LibraryObject } from "../src/modules/music/objects/library.ts";
@@ -282,5 +283,68 @@ describe("a group's shared song list", () => {
     expect(await refusal(list.putGroupSong(biju, key(), "testsong0007", { fields: { key: "G" } }))).toBe(
       "not_found",
     );
+  });
+
+  it("goes when its group is unlinked from every account: linked again, the list starts empty", async () => {
+    const { me, chat, group, list, anu } = await setUp("Gone");
+    await list.putGroupSong(anu, key(), "testsong0201", { fields: { title: "Test Old", chart: "Am F C G" } });
+    const before = await list.groupSongs(anu);
+    expect(before.songs).toHaveLength(1);
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBeLessThan(300);
+    expect(await refusal(list.groupSongs(anu))).toBe("not_found");
+    // Nobody opens it: the daily look lets it go all the same, words and all.
+    expect(await runDurableObjectAlarm(list)).toBe(true);
+    const left = await runInDurableObject(list, (_o, state) => [
+      state.storage.sql.exec(`select 1 from group_songs`).toArray().length,
+      state.storage.sql.exec(`select 1 from group_song_fields`).toArray().length,
+    ]);
+    expect(left).toEqual([0, 0]);
+    // Linked again (by the same person or another), it is a new, empty list; a phone that
+    // still holds the old one is told to read afresh, and the old song's id is free again.
+    await link(me, chat);
+    const after = await list.groupSongs(anu);
+    expect(after.songs).toEqual([]);
+    expect(await list.groupSongChanges(anu, before.cursor)).toBeNull();
+    expect((await list.groupSongChanges(anu, after.cursor))!.changes).toEqual([]);
+    await list.putGroupSong(anu, key(), "testsong0201", { fields: { title: "Test New" } });
+    expect((await list.groupSongs(anu)).songs.map((s) => s.title)).toEqual(["Test New"]);
+  });
+
+  it("goes on the first look after a relink even when the daily look never ran", async () => {
+    const { me, chat, group, list, anu } = await setUp("Relink");
+    await list.putGroupSong(anu, key(), "testsong0211", { fields: { title: "Test Old" } });
+    await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie });
+    await link(me, chat);
+    expect((await list.groupSongs(anu)).songs).toEqual([]);
+  });
+
+  it("is in the nightly backup, and comes back only into an empty list", async () => {
+    const { chat, list, anu } = await setUp("Backup");
+    await list.putGroupSong(anu, key(), "testsong0221", { fields: { title: "Test Kept", key: "Dm" } });
+    await list.putGroupSong(anu, key(), "testsong0222", { fields: { title: "Test Dropped" } });
+    await list.removeGroupSong(anu, key(), "testsong0222");
+    const ctx = { d1: (env as unknown as { DB: D1Database }).DB, objects: env as never };
+    const file = await exportMusic(ctx);
+    const kept = file.groups![`tg:${chat.id}`]!;
+    expect(kept.songs).toHaveLength(2);
+    // Over a list that has songs: nothing.
+    expect(await list.importGroup(`tg:${chat.id}`, kept)).toBe(0);
+    await runInDurableObject(list, (_o, state) => {
+      state.storage.sql.exec(`delete from group_songs`);
+      state.storage.sql.exec(`delete from group_song_fields`);
+    });
+    const cursor = (await list.groupSongs(anu)).cursor;
+    expect(await importMusic(ctx, { songs: {}, groups: { [`tg:${chat.id}`]: kept } })).toBe(1);
+    const back = await list.groupSongs(anu);
+    expect(back.songs).toMatchObject([{ id: "testsong0221", title: "Test Kept", key: "Dm", version: 1 }]);
+    // A number from before the restore is refused once; the removed song's id stays taken.
+    expect(await list.groupSongChanges(anu, cursor)).toBeNull();
+    expect(await refusal(list.putGroupSong(anu, key(), "testsong0222", { fields: { title: "Again" } }))).toBe(
+      "id_taken",
+    );
+    // A list kept for one group never lands in another's.
+    expect(await list.importGroup("tg:-999", kept)).toBe(0);
   });
 });
