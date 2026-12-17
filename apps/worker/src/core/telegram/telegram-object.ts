@@ -6033,7 +6033,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
       if (!now || now.length > LINE_MAX || was.length > LINE_MAX)
         return `Not done: give \`now\`, the line as it should read (at most ${LINE_MAX} letters). Nothing changed.`;
-      const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
+      // Letters and spare spaces apart: a line kept with two spaces in a row is still found.
+      const same = (x: string, y: string) => tidy(x).toLowerCase() === tidy(y).toLowerCase();
       const by = { id: who.from_id, name: who.from_name };
       const went = this.ctx.storage.transactionSync(() => {
         const row = this.pageRow(pageId);

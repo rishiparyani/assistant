@@ -72,6 +72,16 @@ describe("Telegram groups: the bot changes a page's line", () => {
     const set = (args: Record<string, unknown>, id = page.id) =>
       `Test look up set_line ${JSON.stringify({ page: id, ...args })}`;
 
+    // A line kept with spare spaces inside it is found by its words, as it stands or tidied.
+    const spaced = await post("tele-botline-3", "Street stall", [
+      { type: "lines", heading: "Hours", items: ["Open  from   noon", "Shut  at  nine"] },
+    ]);
+    expect(await ask(ANU, set({ was: "Open  from   noon", now: "Open from one" }, spaced.id))).toContain(
+      "Done",
+    );
+    expect(await ask(ANU, set({ was: "shut at nine", now: "Shut at ten" }, spaced.id))).toContain("Done");
+    expect(await lines(spaced.id)).toEqual([["Open from one", "Shut at ten"]]);
+
     // A guest asks: refused by the app, and nothing changes.
     expect(await ask(BIJU, set({ was: "Entry: 50 a head", now: "Entry: free" }))).toContain(
       "only reads this group's pages",
