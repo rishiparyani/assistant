@@ -41,6 +41,8 @@ import {
 } from "./service.ts";
 import {
   ListBlockSchema,
+  LINE_MAX,
+  LINES_MAX,
   OWN_ITEM_MAX,
   OWN_ITEMS_MAX,
   OWN_ROLE_MAX,
@@ -62,7 +64,7 @@ const Sections = z
   )
   .max(20);
 const PageTitle = z.string().trim().min(1).max(100);
-const Line = z.string().trim().min(1).max(300);
+const Line = z.string().trim().min(1).max(LINE_MAX);
 const Heading = z.string().trim().min(1).max(80);
 /** A link people open from a page: https only. */
 const Https = z
@@ -78,7 +80,7 @@ const Blocks = z
       z.object({
         type: z.literal("lines"),
         heading: Heading.optional(),
-        items: z.array(Line).min(1).max(60),
+        items: z.array(Line).min(1).max(LINES_MAX),
         pdf: z.boolean().optional(),
         ...Tab,
       }),

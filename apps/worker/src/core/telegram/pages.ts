@@ -463,6 +463,9 @@ export function clock(time: string): string {
 export const timeOf = (at: string): string | null => MOMENT.exec(at)?.[2] ?? null;
 
 export const BLOCKS_MAX = 30;
+/** How long a plain line of a page may be, and how many a part of them holds. */
+export const LINE_MAX = 300;
+export const LINES_MAX = 60;
 
 /** One mark as kept: `who` is a person for a pick, and "" for a tick (a tick is the group's). */
 export type MarkRow = {
