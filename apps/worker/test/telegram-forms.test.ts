@@ -1120,6 +1120,93 @@ describe("Guided forms in a Telegram group", () => {
     expect((await setForm(me.cookie, group.id, DINNER, "app")).status).toBe(400);
   });
 
+  it("makes its page from a pattern of the group as the pattern stands when the form is finished", async () => {
+    const page = {
+      title: "{Meal} at {Place}",
+      template: "Outing",
+      place: "{Place}",
+      facts: [
+        { label: "bring", text: "{Note}" },
+        { label: "Wear", text: "{Meal} clothes" },
+      ],
+    };
+    const { me, chat, group, msg } = await toSummary("Test Form Pattern", { ...DINNER, page });
+    // A pattern or blocks, never both; a place only with a pattern.
+    const both = { ...DINNER, page: { ...page, blocks: [{ type: "lines", items: ["x"] }] } };
+    expect((await setForm(me.cookie, group.id, both, "both")).status).toBe(400);
+    const stray = { ...DINNER, page: { blocks: [{ type: "lines", items: ["x"] }], place: "Test Hall" } };
+    expect((await setForm(me.cookie, group.id, stray, "stray")).status).toBe(400);
+    // The pattern is saved after the form was set up: the form only holds its name.
+    const source = await json<{ page: { id: string } }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: {
+          title: "Test first outing",
+          blocks: [
+            {
+              type: "header",
+              at: "2030-01-31T19:00:00+05:30",
+              place: "Test Old Place",
+              facts: [
+                { label: "Bring", text: "A cake", usual: "Nothing" },
+                { label: "Wear", text: "Boots", usual: "Anything" },
+              ],
+            },
+            { type: "lines", heading: "House rules", items: ["Be kind"] },
+          ],
+        },
+        idempotencyKey: "form-pattern-source",
+      }),
+    );
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/templates`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: { page_id: source.page.id, name: "Outing" },
+          idempotencyKey: "form-pattern-save",
+        })
+      ).status,
+    ).toBe(200);
+    const create = button(shown(msg).keyboard, "Create");
+    await tap(chat, msg, ANU, create);
+    await tap(chat, msg, ANU, create);
+    const { pages } = await json<{ pages: { id: string; title: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+    );
+    const made = pages.filter((p) => p.title === "Dinner at Test Cafe");
+    expect(made).toHaveLength(1);
+    const read = await json<{ page: { blocks: Record<string, unknown>[] } }>(
+      await call(`/api/telegram/groups/${group.id}/pages/${made[0]!.id}`, { cookie: me.cookie }),
+    );
+    // The pattern's parts; the form's moment and place; the note was skipped, so that short thing
+    // reads as the pattern usually has it, and the other what the form gave it.
+    expect(read.page.blocks.map((b) => b.type)).toEqual(["header", "lines"]);
+    expect(read.page.blocks[0]).toMatchObject({
+      place: "Test Cafe",
+      facts: [
+        { label: "Bring", text: "Nothing", usual: "Nothing" },
+        { label: "Wear", text: "Dinner clothes", usual: "Anything" },
+      ],
+    });
+    expect(String(read.page.blocks[0]!.at)).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00\+05:30$/);
+    expect(read.page.blocks[1]).toMatchObject({ heading: "House rules", items: ["Be kind"] });
+  });
+
+  it("puts up no page when the pattern its form names is not there, and still makes the rest", async () => {
+    const page = { title: "{Meal}", template: "Nowhere" };
+    const { me, chat, group, msg } = await toSummary("Test Form No Pattern", { ...DINNER, page });
+    const before = fakeSent.length;
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Create"));
+    expect(fakeSent.slice(before).some((m) => m.keyboard?.flat().some((b) => b.text === "I'm in"))).toBe(
+      true,
+    );
+    const { pages } = await json<{ pages: unknown[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+    );
+    expect(pages).toHaveLength(0);
+  });
+
   it("makes what the form asks for even when its page can't be put up, and says so when there are no pages", async () => {
     const PAGE = { ...DINNER, topic: null, page: { blocks: [{ type: "polls" }] } };
     fakeBot.miniApp = false;

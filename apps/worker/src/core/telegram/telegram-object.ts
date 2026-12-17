@@ -10393,11 +10393,37 @@ export class TelegramGroupObject extends DurableObject<Env> {
         ? undefined
         : this.sql.exec<{ id: string }>(`select id from topics where tg_id = ?`, topicTg).toArray()[0]?.id;
     if (!owner || (topicTg !== null && !topic)) return;
+    // Made from a pattern of the group as it stands now; with none of that name, no page.
+    let made: PageBody | null = null;
+    if (page.from) {
+      try {
+        made = this.patternPage({
+          name: page.from.name,
+          ...(page.from.at ? { at: page.from.at } : {}),
+          ...(page.from.place ? { place: page.from.place } : {}),
+          ...(page.notify ? { notify: true } : {}),
+          ...(page.reminders ? { reminders: page.reminders } : {}),
+          ...(page.remind === false ? { remind: false } : {}),
+          ...(page.remind_skip.length ? { remind_skip: page.remind_skip } : {}),
+        });
+      } catch {
+        return;
+      }
+      for (const b of made.blocks ?? []) {
+        if (b.type !== "header") continue;
+        // A moment that is only what a choice stands for says so, until someone sets the time.
+        if (page.from.rough && page.from.at) b.tbc = true;
+        for (const f of b.facts ?? []) {
+          const set = page.from.facts.find((x) => factKey(x.label) === factKey(f.label));
+          if (set) f.text = set.text;
+        }
+      }
+    }
     await this.postPage(
       { userId: owner, source: "system" },
       {
         title: page.title,
-        body: {
+        body: made ?? {
           sections: [],
           blocks: page.blocks,
           ...(page.notify ? { notify: true } : {}),

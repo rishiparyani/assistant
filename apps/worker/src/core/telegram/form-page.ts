@@ -3,7 +3,7 @@
 // step's answer goes and {when} for the moment its date and time steps name. Nothing here
 // knows what a form is for.
 import { fill, type FormRun, type FormSpec } from "./forms.ts";
-import { blocksProblem, type PageBlock } from "./pages.ts";
+import { FACT_TEXT_MAX, blocksProblem, type PageBlock } from "./pages.ts";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const two = (n: number) => String(n).padStart(2, "0");
@@ -113,6 +113,14 @@ export function formPage(
 ): {
   title: string;
   blocks: PageBlock[];
+  /** Made from a pattern of the group instead of `blocks`: its name, the moment and place, and what its short things read. */
+  from?: {
+    name: string;
+    at?: string;
+    rough: boolean;
+    place?: string;
+    facts: { label: string; text: string }[];
+  };
   pin: boolean;
   notify: boolean;
   remind?: boolean;
@@ -124,6 +132,27 @@ export function formPage(
   const moment = momentOf(run.spec, run.answers, now);
   const when = moment?.at ?? null;
   const put = (s: string) => fill(s.replaceAll("{when}", when ?? ""), run.spec, run.answers);
+  if (page.template) {
+    const place = page.place ? put(page.place).trim() : "";
+    return {
+      title: ((page.title ? put(page.title) : "") || run.spec.title).slice(0, 120),
+      blocks: [],
+      from: {
+        name: page.template,
+        ...(when ? { at: when } : {}),
+        rough: !!moment?.rough,
+        ...(place ? { place: place.slice(0, 200) } : {}),
+        facts: (page.facts ?? [])
+          .map((f) => ({ label: f.label, text: put(f.text).trim().slice(0, FACT_TEXT_MAX) }))
+          .filter((f) => f.text),
+      },
+      pin: page.pin,
+      notify: page.notify === true,
+      ...(page.remind === false ? { remind: false } : {}),
+      ...(page.reminders ? { reminders: page.reminders } : {}),
+      remind_skip: page.remind_skip ?? [],
+    };
+  }
   // A header whose moment is only what a choice stands for says so, until someone sets the time.
   const guessed = (b: PageBlock) => b.type === "header" && !!moment?.rough && !!b.at?.includes("{when}");
   const blocks = (
