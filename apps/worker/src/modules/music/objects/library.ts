@@ -20,6 +20,10 @@ import {
 import { ObjectError } from "../../../core/objects/errors.ts";
 import {
   GROUP_SONGS_TABLES,
+  type GroupSongsKept,
+  exportGroupSongs,
+  forgetGroupSongs,
+  importGroupSongs,
   groupSongChanges,
   groupSongs,
   putGroupSong,
@@ -266,6 +270,46 @@ export class LibraryObject extends DurableObject<Env> {
     if (write && role !== "member")
       throw new ObjectError("forbidden", "You can read this list, not change it", { reason: "read_only" });
     if (bound === null) setMeta(this.sql, "group", caller.group);
+    await this.keepPace(caller.group);
+  }
+
+  /**
+   * A group unlinked from every account lets go of what it kept; so does its song list. The
+   * group counts each time that happens (`linkRun`): a count other than the one this list
+   * was filled under means the list is from before, and it goes.
+   */
+  private async keepPace(group: string): Promise<void> {
+    const run = await this.env.TELEGRAM.getByName(group).linkRun();
+    const was = getMeta(this.sql, "group_run");
+    if (was === run) return;
+    this.ctx.storage.transactionSync(() => {
+      if (was !== null) {
+        forgetGroupSongs(this.sql);
+        // The answers remembered for keyed writes hold the songs' words too: those go, and
+        // each key stays taken, so a late repeat of an old write is refused, not made again.
+        this.sql.exec(`update _idempotency set response_json = 'null'`);
+      }
+      setMeta(this.sql, "group_run", run);
+    });
+  }
+
+  /** A keyed write to a group's list; a repeat of one made before the list was let go is refused. */
+  private stillThere<T>(storage: DurableObjectStorage, key: string, hash: string, write: () => T): T {
+    const done = idempotent(storage, key, hash, write);
+    if (done === null)
+      throw new ObjectError("conflict", "This list was started again; read it afresh", {
+        reason: "list_restarted",
+      });
+    return done;
+  }
+
+  /** Looked at once a day while the list holds anything, so a list nobody opens goes too. */
+  override async alarm(): Promise<void> {
+    const group = getMeta(this.sql, "group");
+    if (group === null) return;
+    await this.keepPace(group);
+    if (this.sql.exec(`select 1 from group_songs limit 1`).toArray().length)
+      await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
   }
 
   async groupSongs(caller: GroupCaller): Promise<{ cursor: number; songs: GroupSong[] }> {
@@ -289,8 +333,10 @@ export class LibraryObject extends DurableObject<Env> {
     patch: GroupSongPatch,
   ): Promise<{ song: GroupSong; overwrote: GroupSongOverwrite[] }> {
     await this.groupRole(caller, true);
+    if ((await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
     const actor: Actor = { userId: null, source: "link" };
-    return idempotent(
+    return this.stillThere(
       this.ctx.storage,
       key,
       await hashOf(["group_song_put", caller.id, songId, patch]),
@@ -316,20 +362,50 @@ export class LibraryObject extends DurableObject<Env> {
   async removeGroupSong(caller: GroupCaller, key: string, songId: string): Promise<{ removed: boolean }> {
     await this.groupRole(caller, true);
     const actor: Actor = { userId: null, source: "link" };
-    return idempotent(this.ctx.storage, key, await hashOf(["group_song_remove", caller.id, songId]), () => {
-      const removed = removeGroupSong(this.sql, caller, songId);
-      if (removed)
-        audit(this.sql, actor, {
-          action: "group_song_remove",
-          entityType: "group_song",
-          entityId: songId,
-          after: { by: caller.id },
-        });
-      return { removed };
-    });
+    return this.stillThere(
+      this.ctx.storage,
+      key,
+      await hashOf(["group_song_remove", caller.id, songId]),
+      () => {
+        const removed = removeGroupSong(this.sql, caller, songId);
+        if (removed)
+          audit(this.sql, actor, {
+            action: "group_song_remove",
+            entityType: "group_song",
+            entityId: songId,
+            after: { by: caller.id },
+          });
+        return { removed };
+      },
+    );
   }
 
   // --- Backups (core/backup): the whole library, and putting it back ---------------------
+
+  /** A group's list as kept (null: none, or this is a person's library). */
+  async exportGroup(): Promise<GroupSongsKept | null> {
+    const group = getMeta(this.sql, "group");
+    // A list from before its group was let go is not kept anywhere, a backup included.
+    if (group !== null) await this.keepPace(group);
+    return exportGroupSongs(this.sql);
+  }
+
+  /** Back into an empty list only, tied to its group; the group is still asked who may. */
+  async importGroup(group: string, kept: GroupSongsKept): Promise<number> {
+    const bound = getMeta(this.sql, "group");
+    if (bound !== null && bound !== group) return 0;
+    // Tied to the group as it is linked now, so a later unlink is seen (`keepPace`).
+    const run = await this.env.TELEGRAM.getByName(group).linkRun();
+    const done = this.ctx.storage.transactionSync(() => {
+      if (!importGroupSongs(this.sql, kept)) return false;
+      setMeta(this.sql, "group", group);
+      setMeta(this.sql, "group_run", run);
+      return true;
+    });
+    if (!done) return 0;
+    await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
+    return 1;
+  }
 
   async exportAll(): Promise<SongRow[]> {
     return this.sql.exec<SongRow>(`select * from songs`).toArray();

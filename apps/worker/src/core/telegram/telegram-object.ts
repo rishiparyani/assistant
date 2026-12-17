@@ -752,7 +752,58 @@ const MIGRATIONS: Migrations = [
   alter table page_money add column max_paise integer not null default 0;
   alter table page_money add column each integer not null default 0;
   `,
+  // Each list on a page counts its own changes, and the group counts them all (decision
+  // "A list counts its changes"): another app can ask what changed since a number.
+  `
+  create table list_revs (
+    page_id text not null,
+    block text not null,
+    rev integer not null,
+    seq integer not null,
+    digest text not null,
+    updated_at text not null,
+    updated_by text,
+    removed_at text,
+    primary key (page_id, block)
+  ) without rowid;
+  create unique index list_revs_seq_idx on list_revs (seq);
+  `,
 ];
+
+/** A list of a page as another app reads it (decision "A list counts its changes"). */
+export interface ListSeen {
+  /** `<page>:<the list's key>`, the same for the list's life. */
+  id: string;
+  heading: string;
+  /** The page it is on: its id, its title, and its moment and place when its top has them. */
+  page: { id: string; title: string; at?: string; place?: string };
+  /** Goes up by one with every change to this list. */
+  rev: number;
+  rows: ListRow[];
+  updated_at: string;
+  updated_by?: string;
+}
+export interface ListsSeen {
+  role: "member" | "guest";
+  title: string;
+  /** Ask with this next time for what changed after it. */
+  cursor: number;
+  lists: ListSeen[];
+  /** Lists that are gone (with their page, or taken off it), when asked what changed. */
+  removed: string[];
+}
+
+/** A short mark of some words: the same words give the same mark (not a secret, not a lock). */
+function digestOf(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x1b873593;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x85ebca6b) ^ (b >>> 13);
+  }
+  return `${text.length}.${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
+}
 
 /** One change to a page's money (`moneyPage`). */
 export type MoneyAsk = {
@@ -1666,6 +1717,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from notes`);
         this.sql.exec(`delete from page_changes`);
+        this.forgetLists();
         this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from activity`);
         this.sql.exec(`delete from page_tells`);
@@ -8350,6 +8402,166 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return this.mayEdit(tgId) ? "member" : "guest";
   }
 
+  /**
+   * The lists' counts go with the pages (the group is let go by everyone who linked it).
+   * Numbers given out before are no longer answered from, and the group counts the letting
+   * go (`linkRun`), so what other objects keep for it can go too.
+   */
+  private forgetLists() {
+    this.sql.exec(`delete from list_revs`);
+    const n = Number(getMeta(this.sql, "lists_seq") ?? "0") + 1;
+    setMeta(this.sql, "lists_seq", String(n));
+    setMeta(this.sql, "lists_floor", String(n));
+    setMeta(this.sql, "link_run", String(Number(getMeta(this.sql, "link_run") ?? "0") + 1));
+  }
+
+  /** How many times this group has been let go by everyone who linked it. */
+  async linkRun(): Promise<string> {
+    return getMeta(this.sql, "link_run") ?? "0";
+  }
+
+  /**
+   * Brings each list's count up to date with the pages as they stand. A list is changed in
+   * many ways (its page's form, the bot, a tool, the page saved whole), so the count is not
+   * kept by each of them: the lists are looked at when someone asks.
+   */
+  private countLists() {
+    const linked = this.owners().length > 0;
+    const next = () => {
+      const n = Number(getMeta(this.sql, "lists_seq") ?? "0") + 1;
+      setMeta(this.sql, "lists_seq", String(n));
+      return n;
+    };
+    const known = new Map(
+      this.sql
+        .exec<{
+          page_id: string;
+          block: string;
+          rev: number;
+          digest: string;
+          removed_at: string | null;
+        }>(`select page_id, block, rev, digest, removed_at from list_revs`)
+        .toArray()
+        .map((r) => [`${r.page_id}:${r.block}`, r]),
+    );
+    const seen = new Set<string>();
+    const pages = linked
+      ? this.sql
+          .exec<{
+            id: string;
+            body: string;
+            updated_at: string;
+          }>(`select id, body, updated_at from pages where deleted_at is null`)
+          .toArray()
+      : [];
+    for (const page of pages) {
+      for (const b of (JSON.parse(page.body) as PageBody).blocks ?? []) {
+        if (b.type !== "list") continue;
+        const block = blockKey(b)!;
+        const id = `${page.id}:${block}`;
+        seen.add(id);
+        const digest = digestOf(JSON.stringify([b.heading, b.rows]));
+        const was = known.get(id);
+        if (was && was.digest === digest && was.removed_at === null) continue;
+        const by = this.sql
+          .exec<{
+            name: string;
+          }>(
+            `select name from page_changes where page_id = ? and block = ? order by n desc limit 1`,
+            page.id,
+            block,
+          )
+          .toArray()[0]?.name;
+        this.sql.exec(
+          `insert into list_revs (page_id, block, rev, seq, digest, updated_at, updated_by, removed_at)
+           values (?, ?, ?, ?, ?, ?, ?, null)
+           on conflict (page_id, block) do update set rev = excluded.rev, seq = excluded.seq,
+             digest = excluded.digest, updated_at = excluded.updated_at, updated_by = excluded.updated_by,
+             removed_at = null`,
+          page.id,
+          block,
+          (was?.rev ?? 0) + 1,
+          next(),
+          digest,
+          page.updated_at,
+          by ?? null,
+        );
+      }
+    }
+    for (const [id, was] of known)
+      if (!seen.has(id) && was.removed_at === null)
+        this.sql.exec(
+          `update list_revs set removed_at = ?, seq = ? where page_id = ? and block = ?`,
+          nowIso(),
+          next(),
+          was.page_id,
+          was.block,
+        );
+  }
+
+  /**
+   * The group's lists for someone in it (decision "A list counts its changes"): all of them,
+   * or with `since` the ones that changed after that number and the ids of those now gone.
+   * Null when this person is nothing to the group; `expired` when the number is not one this
+   * group can answer from (it is ahead of the count, or from before the group was last let go).
+   */
+  async listsSeen(tgId: string, since: number | null): Promise<ListsSeen | "expired" | null> {
+    const role = await this.roleOf(tgId);
+    if (role === null) return null;
+    this.countLists();
+    const cursor = Number(getMeta(this.sql, "lists_seq") ?? "0");
+    const floor = Number(getMeta(this.sql, "lists_floor") ?? "0");
+    if (since !== null && (since > cursor || since < floor)) return "expired";
+    const revs = this.sql
+      .exec<{
+        page_id: string;
+        block: string;
+        rev: number;
+        updated_at: string;
+        updated_by: string | null;
+        removed_at: string | null;
+      }>(
+        `select page_id, block, rev, updated_at, updated_by, removed_at from list_revs where seq > ? order by seq`,
+        since ?? 0,
+      )
+      .toArray();
+    const lists: ListSeen[] = [];
+    const removed: string[] = [];
+    const bodies = new Map<string, { title: string; body: PageBody } | null>();
+    for (const r of revs) {
+      const id = `${r.page_id}:${r.block}`;
+      if (r.removed_at !== null) {
+        if (since !== null) removed.push(id);
+        continue;
+      }
+      if (!bodies.has(r.page_id)) {
+        const row = this.pageRow(r.page_id);
+        bodies.set(r.page_id, row ? { title: row.title, body: JSON.parse(row.body) as PageBody } : null);
+      }
+      const page = bodies.get(r.page_id);
+      const blocks = page?.body.blocks ?? [];
+      const list = blocks.find((b) => b.type === "list" && blockKey(b) === r.block);
+      if (!page || !list || list.type !== "list") continue;
+      const top = blocks.find((b) => b.type === "header");
+      const head = top?.type === "header" ? top : null;
+      lists.push({
+        id,
+        heading: list.heading,
+        page: {
+          id: r.page_id,
+          title: page.title,
+          ...(head?.at ? { at: head.at } : {}),
+          ...(head?.place ? { place: head.place } : {}),
+        },
+        rev: r.rev,
+        rows: list.rows,
+        updated_at: r.updated_at,
+        ...(r.updated_by ? { updated_by: r.updated_by } : {}),
+      });
+    }
+    return { role, title: getMeta(this.sql, "title") ?? "", cursor, lists, removed };
+  }
+
   private mayEdit(tgId: string): boolean {
     return this.sql.exec(`select 1 from guests where who = ?`, tgId).toArray().length === 0;
   }
@@ -10944,6 +11156,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from guests`);
         this.sql.exec(`delete from notes`);
         this.sql.exec(`delete from page_changes`);
+        this.forgetLists();
         this.sql.exec(`delete from page_edit_keys`);
         this.sql.exec(`delete from activity`);
         this.sql.exec(`delete from page_tells`);

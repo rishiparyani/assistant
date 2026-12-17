@@ -2163,7 +2163,17 @@ Step 2 of "A row knows its entry" (the phone songbook app's server side). No one
 - Last write wins field by field. Each field remembers the version it last changed at and who by; a write made from an older copy (`base_version`) is applied and answers what it replaced that someone else had set.
 - One counter per list goes up with every change and each song holds the number of its latest one. "What changed since N" is one indexed read, each song once as it is now, 200 at a time. A removed song stays as a mark, so its id is never used again and any older number can be answered; its words go after 30 days.
 - Every write has an idempotency key. The audit log holds which fields were sent and the versions, never the words.
-- Not yet: a group's list in the nightly backup (it must be there before step 3 is merged); the lists of a page in the same count (step 3).
+- Not yet (done in "A list counts its changes"): a group's list in the nightly backup; the lists of a page in a count.
+
+## 2026-12-17: A list counts its changes
+
+Step 3a of "A row knows its entry" (the phone songbook app's server side). Still no address reaches any of it: the sign-in and the addresses come next and wait for the owner's own OK.
+
+- Each list on a group's pages has a count (`rev`) that goes up by one with every change to it, and the group has one counter over all its lists (`list_revs`, a migration appended). `listsSeen` gives someone in the group every list with its page, or with a number the lists changed after it and the ids of those gone (taken off a page, or the page removed).
+- A list is changed in many ways (the page's form, the bot, a tool, the page saved whole), so no one of them keeps the count: the lists are looked at when someone asks, each against a short mark of its heading and rows. The table holds marks and numbers, never the words. A list put back on its page is the same list going on.
+- When a group is unlinked from every account its counts go with its pages, numbers given out before are refused ("read afresh"), and the group counts the letting go (`linkRun`).
+- A group's song list goes then too. The list's own object compares that count each time it is used, and once a day while it holds anything (an alarm), so a list nobody opens is erased within a day; core never calls the music module (rule 15). After it, older numbers are refused and ids are free again. The answers remembered for keyed writes are blanked with it (they hold the words), their keys stay taken, and a late repeat of an old write is refused (`list_restarted`). A backup asks the same question first and reads only groups linked now, and a list put back from a backup is tied to the group's count at that moment.
+- A group's song list is in the nightly backup (`groups` in the music part, for groups linked now) and comes back only into an empty list, tied to its group; the group is still asked who may.
 
 ## 2026-12-17: Quicker checks
 
