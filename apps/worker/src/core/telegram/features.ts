@@ -119,12 +119,18 @@ export const FEATURES: Feature[] = [
   },
 ];
 
+/** Where a thing's how-to picture is served (made by apps/e2e/pictures, shipped with the site). */
+export const featurePicture = (base: string, id: string) => `${base}/tips/${id}.jpg`;
+
+/** The words that go with a thing's picture: its name, then how it is done. */
+export const featureWords = (f: { name: string; how: string }) => `${f.name}\n\n${f.how}`;
+
 export interface FeatureSeen {
   id: string;
   name: string;
   how: string;
-  /** The pages that have it, newest first, and the view of each where it is (0: the first one). */
-  pages: { id: string; title: string; tab: number }[];
+  /** The pages that have it, newest first, and the view of each where it is (0 and no name: the first one). */
+  pages: { id: string; title: string; tab: number; view: string }[];
 }
 
 /**
@@ -145,7 +151,34 @@ export function featuresOf(pages: { id: string; title: string; blocks: PageBlock
       }
       const at = p.blocks.find(f.on);
       const t = at && tabOf(at);
-      return at ? [{ id: p.id, title: p.title, tab: t ? tabs.indexOf(t) + 1 : 0 }] : [];
+      return at ? [{ id: p.id, title: p.title, tab: t ? tabs.indexOf(t) + 1 : 0, view: t ?? "" }] : [];
     }),
   })).filter((f) => f.pages.length);
 }
+
+/** A thing the pages can do as the group's home page tells it: its picture, and a page to try it on. */
+export interface Tip {
+  id: string;
+  name: string;
+  how: string;
+  /** Where its picture is, on the site the page is served from. */
+  picture: string;
+  /** A page that has it, and the view of that page it is on ("" for the first). */
+  page: string;
+  view: string;
+}
+
+/** What is about money: never told to a group's guests, who never see any. */
+const MONEY_FEATURES = new Set(["money", "pay"]);
+
+export const tipsOf = (seen: FeatureSeen[], guest: boolean): Tip[] =>
+  seen
+    .filter((f) => !guest || !MONEY_FEATURES.has(f.id))
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      how: f.how,
+      picture: featurePicture("", f.id),
+      page: f.pages[0]!.id,
+      view: f.pages[0]!.view,
+    }));

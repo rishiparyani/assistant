@@ -116,6 +116,8 @@ export const fakeSent: {
   keyboard?: Keyboard;
   mentions?: Mention[];
   poll?: { options: string[]; multiple: boolean };
+  /** The address of the picture the words went under, when it was sent as one. */
+  photo?: string;
 }[] = [];
 /** The messages the fake was asked to rewrite (words and buttons), newest last. */
 export const fakeRewrites: { chatId: string; messageId: number; text: string; keyboard: Keyboard }[] = [];
@@ -190,6 +192,44 @@ export async function sendMessage(
           })),
         }
       : {}),
+  });
+  return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString() };
+}
+
+/** TESTS ONLY: the stand-in can't fetch the next picture (and says no to nothing else). */
+export const fakePhotoDown = { on: false };
+
+/**
+ * Posts a picture with words under it (Telegram fetches the picture from its address itself,
+ * so nothing is uploaded from here). The words are at most 1,024 characters.
+ */
+export async function sendPhoto(
+  env: TelegramClientEnv,
+  chatId: string,
+  photo: string,
+  caption: string,
+  replyTo: number | null = null,
+  topic: number | null = null,
+  keyboard: Keyboard | null = null,
+): Promise<{ messageId: number; at: string }> {
+  if (isFake(env)) {
+    if (fakePhotoDown.on) {
+      fakePhotoDown.on = false;
+      throw new TelegramError(400, "refused");
+    }
+    return fakeCall(
+      () =>
+        fakeSent.push({ chatId, text: caption, replyTo, topic, photo, ...(keyboard ? { keyboard } : {}) }),
+      () => ({ messageId: ++fakeMessageId, at: new Date().toISOString() }),
+    );
+  }
+  const sent = await post<{ message_id: number; date: number }>(env, "sendPhoto", {
+    chat_id: chatId,
+    photo,
+    caption,
+    ...(topic ? { message_thread_id: topic } : {}),
+    ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
+    ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
   });
   return { messageId: sent.message_id, at: new Date(sent.date * 1000).toISOString() };
 }

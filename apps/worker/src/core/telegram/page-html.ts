@@ -306,6 +306,13 @@ li:first-child > .pick { border-top: 0; }
 .pgs .line { border-left: 0; border-right: 0; border-bottom: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .pgs .line:first-of-type { border-top: 0; }
 .pgs .line .tx { overflow-wrap: anywhere; }
+.tips .line { min-height: 52px; display: flex; align-items: center; gap: 10px; }
+.tips .line .tx { flex: 1; min-width: 0; }
+.tips .line svg { flex: none; opacity: .5; transform: rotate(-90deg); }
+.sheet.howto h3 { font: 700 19px/1.25 var(--display); letter-spacing: -0.01em; text-transform: none; color: var(--fg); overflow-wrap: anywhere; }
+.sheet.howto .how { margin: 8px 0 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.sheet.howto .cta, .sheet.howto .go { width: 100%; margin-top: 10px; }
+.sheet.howto img { display: block; width: 100%; max-height: 46vh; object-fit: contain; border-radius: 14px; margin: 0 0 12px; background: rgba(127,127,127,.12); }
 .pgs .line .here { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upnext .line, .cal .line { width: 100%; border-left: 0; border-right: 0; border-bottom: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .upnext .line .tx, .cal .line .tx { overflow-wrap: anywhere; }
@@ -1814,6 +1821,48 @@ const SCRIPT = String.raw`
     return box;
   }
   var oldOpen = false;
+  // What the group's pages can do: each a tap away from its picture, its steps and a page to try it on.
+  function tips(b) {
+    var box = card("Tips", b.tips.length + " things you can do");
+    box.className += " pgs tips";
+    b.tips.forEach(function (t) {
+      var row = btn(null, "line", function () { haptic("tap"); tipSheet(t); });
+      var tx = el("div", null, "tx");
+      tx.appendChild(el("b", t.name));
+      row.appendChild(tx);
+      row.appendChild(icon("chev"));
+      box.appendChild(row);
+    });
+    return box;
+  }
+  function tipSheet(t) {
+    if (sheet) { sheet.remove(); sheet = null; }
+    sheet = el("div", null, "veil");
+    sheet.addEventListener("click", function (x) { if (x.target === sheet) pages(false); });
+    var box = el("div", null, "sheet howto");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", t.name);
+    box.appendChild(el("h3", t.name));
+    box.appendChild(el("p", t.how, "how"));
+    var img = el("img");
+    img.alt = "An example page with the thing to tap ringed";
+    img.loading = "lazy";
+    // A picture that can't be had (no connection just now) leaves the words, which say it all.
+    img.addEventListener("error", function () { img.remove(); });
+    img.src = t.picture;
+    box.appendChild(img);
+    if (t.page && shown && t.page !== shown.id) box.appendChild(btn("Show me", "go", function () {
+      haptic("tap");
+      if (waiting || owed.length) return oops("Still saving. Try again in a moment.");
+      pages(false);
+      tabs[t.page] = t.view || "";
+      go(t.page);
+    }));
+    box.appendChild(btn("Close", "cta ghost", function () { pages(false); }));
+    sheet.appendChild(box);
+    document.body.appendChild(sheet);
+    back();
+  }
   function pagesList(b) {
     var box = card(b.heading);
     box.className += " pgs";
@@ -2371,7 +2420,7 @@ const SCRIPT = String.raw`
     if (b.type === "own") return [own(b)];
     if (b.type === "money") return money(b);
     if (b.type === "polls") return polls(b);
-    if (b.type === "pages") return (b.next ? [upNext(b)] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : []);
+    if (b.type === "pages") return (b.next ? [upNext(b)] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : [], b.tips && b.tips.length ? [tips(b)] : []);
     if (b.type === "events") return [events(b)];
     if (b.type === "media") return [media(b)];
     if (b.type === "button" && /^https:\/\//.test(b.url)) {
