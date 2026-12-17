@@ -2152,3 +2152,14 @@ For this step:
 - `song_id` is 8 to 40 letters, digits, - and _ (made on a device). The page shows nothing of it.
 - It stays while the title stays: the page's form and the bot's `change_page` keep it when the title is as it was, and drop it when the title changes (another title is another thing). A part the same.
 - The steps of an entry will live on the entry; a row's own `steps` win for that day (the owner's earlier "attached to a song").
+
+## 2026-12-17: Quicker checks
+
+The owner (2026-12-17, through another session): "make dev work in the assistant repo as fast as possible … Don't weaken checks that catch real bugs." Measured on recent runs: a full pull request's CI took 12 minutes and a full `main` deploy 11; a Telegram-only one 3 and 4.
+
+- **The whole worker suite ran a second time.** The `check` job's "other packages' tests" (`pnpm -r --filter '!@assistant/worker' test`) also matched the repo root, whose own `test` script runs every package's tests, the worker's included, in one part: 8 to 9.5 of that job's minutes, on every full run, in CI and on `main`. The root is now left out (`--filter '!assistant'`); the worker's tests still run, in their parts.
+- **Four worker-test parts instead of three**, in CI and on `main` (about 3.5 minutes became about 2.5 in a full run).
+- **The journeys run in three parts at once** (`playwright --shard`), each job with its own built site and local server, so they stay independent (one at a time they took 6.5 minutes). A Telegram-only change runs its journeys in the first part; the other two do nothing.
+- **`main` doesn't check again what its pull request already passed.** When a push to `main` is a merged pull request whose head held all of `main` before it (so CI tested that head itself), whose CI passed, and whose files are exactly the merged commit's, the deploy skips its checks and only deploys. Anything else (main moved on, a commit pushed straight to main, any doubt) runs them all. The `scope` job reads the pull request for that (`pull-requests: read`, that job only, no secrets).
+
+No check was dropped or loosened: each test still runs on every change it ran on before, once.

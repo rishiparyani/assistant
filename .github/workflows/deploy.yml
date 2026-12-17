@@ -33,6 +33,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
     steps:
@@ -42,7 +43,10 @@ jobs:
           fetch-depth: 0
       # A deploy started by hand (a new secret, say) changes no code: when this same commit
       # already went through this workflow's checks on its push and passed, they are not run
-      # again. Anything else, or any doubt, runs them all.
+      # again. A merged pull request's code that its CI already passed (a superset of these
+      # checks) isn't checked again either, but only when it is exactly that code: the PR's
+      # head held all of main before it (so CI tested the head itself) and the merged commit
+      # has the same files. Anything else, or any doubt, runs them all.
       - id: scope
         env:
           BASE: ${{ github.event.before }}
@@ -56,10 +60,22 @@ jobs:
             passed="$(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?branch=main&head_sha=$SHA&event=push&status=success&per_page=1" --jq '.total_count' 2>/dev/null || echo 0)"
             [ "$passed" -ge 1 ] 2>/dev/null && scope=none
           fi
+          if [ "$EVENT" = "push" ] && [ "$scope" != none ] && git rev-parse -q --verify "$SHA^" > /dev/null; then
+            for head in $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[] | select(.merged_at != null) | .head.sha' 2>/dev/null); do
+              ok="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=1" --jq '.total_count' 2>/dev/null || echo 0)"
+              [ "$ok" -ge 1 ] 2>/dev/null || continue
+              git fetch -q origin "$head" 2>/dev/null || continue
+              if git merge-base --is-ancestor "$SHA^" "$head" \
+                && [ "$(git rev-parse "$head^{tree}")" = "$(git rev-parse "$SHA^{tree}")" ]; then
+                echo "Pull request head $head passed CI with exactly this code."
+                scope=none
+              fi
+            done
+          fi
           echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
   # The checks, on main only (a branch's run the PR's CI already; the dev app holds fake data).
-  # The worker's tests are the slow part, so they run in three parts at once (decision
-  # 2026-10-22 "A quicker pipeline").
+  # The worker's tests are the slow part, so they run in four parts at once (decisions
+  # 2026-10-22 "A quicker pipeline", 2026-12-17 "Quicker checks").
   check:
     needs: scope
     if: github.ref_name == 'main' && needs.scope.outputs.scope != 'none'
@@ -78,8 +94,10 @@ jobs:
           pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      # The other packages' tests. Not the root (`assistant`): its own "test" runs every
+      # package's, the whole worker suite again in one go (8 of this job's 9 minutes).
       - if: needs.scope.outputs.scope != 'telegram'
-        run: pnpm -r --filter '!@assistant/worker' --if-present test
+        run: pnpm -r --filter '!@assistant/worker' --filter '!assistant' --if-present test
   worker-tests:
     needs: scope
     if: github.ref_name == 'main' && needs.scope.outputs.scope != 'none'
@@ -88,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,10 +119,10 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile
       - if: needs.scope.outputs.scope != 'telegram'
-        run: pnpm --filter @assistant/worker exec vitest run --shard=${{ matrix.part }}/3
+        run: pnpm --filter @assistant/worker exec vitest run --shard=${{ matrix.part }}/4
       # The feature's own tests, and the ones that read every tool and table.
       - if: needs.scope.outputs.scope == 'telegram'
-        run: pnpm --filter @assistant/worker exec vitest run test/telegram test/mcp.test.ts test/admin.test.ts test/schema.test.ts --shard=${{ matrix.part }}/3 --passWithNoTests
+        run: pnpm --filter @assistant/worker exec vitest run test/telegram test/mcp.test.ts test/admin.test.ts test/schema.test.ts --shard=${{ matrix.part }}/4 --passWithNoTests
 
   deploy:
     needs: [scope, check, worker-tests]

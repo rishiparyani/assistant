@@ -45,13 +45,15 @@ jobs:
           pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      # The other packages' tests. Not the root (`assistant`): its own "test" runs every
+      # package's, the whole worker suite again in one go (8 of this job's 10 minutes).
       - if: needs.scope.outputs.scope != 'telegram'
-        run: pnpm -r --filter '!@assistant/worker' --if-present test
+        run: pnpm -r --filter '!@assistant/worker' --filter '!assistant' --if-present test
       # The whole site: the app's web build first, then the old site's and the Worker.
       - if: needs.scope.outputs.scope != 'telegram'
         run: pnpm build
-  # The worker's tests are the slow part, so they run in three parts at once (decision
-  # 2026-10-22 "A quicker pipeline").
+  # The worker's tests are the slow part, so they run in four parts at once (decisions
+  # 2026-10-22 "A quicker pipeline", 2026-12-17 "Quicker checks").
   worker-tests:
     needs: scope
     runs-on: ubuntu-latest
@@ -59,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,34 +74,56 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile
       - if: needs.scope.outputs.scope != 'telegram'
-        run: pnpm --filter @assistant/worker exec vitest run --shard=${{ matrix.part }}/3
+        run: pnpm --filter @assistant/worker exec vitest run --shard=${{ matrix.part }}/4
       # The feature's own tests, and the ones that read every tool and table.
       - if: needs.scope.outputs.scope == 'telegram'
-        run: pnpm --filter @assistant/worker exec vitest run test/telegram test/mcp.test.ts test/admin.test.ts test/schema.test.ts --shard=${{ matrix.part }}/3 --passWithNoTests
+        run: pnpm --filter @assistant/worker exec vitest run test/telegram test/mcp.test.ts test/admin.test.ts test/schema.test.ts --shard=${{ matrix.part }}/4 --passWithNoTests
   # The journeys (decision 2026-10-31 "Journeys guard every change"): the built site run on the
   # local test server with made-up accounts, used by a robot browser at phone size. Fake data only.
+  # In three parts at once, each with its own site and server (one at a time, they took 6.5
+  # minutes); a change to the Telegram feature alone runs its journeys in the first part only.
   journeys:
     needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      # Parts 2 and 3 have nothing to do when only the Telegram feature changed.
+      RUN: ${{ needs.scope.outputs.scope != 'telegram' || matrix.part == 1 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: env.RUN == 'true'
         with:
           node-version-file: .nvmrc
       - name: Install
+        if: env.RUN == 'true'
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-          pnpm --filter @assistant/e2e exec playwright install --with-deps chromium
+          # The runner's own Chrome when it has one (Playwright drives it as it does its own
+          # Chromium): fetching Playwright's browser and its system packages took 30 s to 4.5
+          # minutes, by how busy the package mirror was.
+          if chrome="$(command -v google-chrome || command -v google-chrome-stable)"; then
+            echo "PW_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+            "$chrome" --version
+          else
+            pnpm --filter @assistant/e2e exec playwright install --with-deps chromium
+          fi
       - name: Build the site (test settings, no secrets)
+        if: env.RUN == 'true'
         run: |
           cp apps/worker/.dev.vars.example apps/worker/.dev.vars
           pnpm build
           pnpm db:migrate
       - name: Start the built site on the local test server
+        if: env.RUN == 'true'
         run: |
           cd apps/worker
           nohup pnpm exec wrangler dev --local -c ../web/dist/assistant_dev/wrangler.json --port 8787 \
@@ -108,9 +132,9 @@ jobs:
           tail -50 "$RUNNER_TEMP/site.log"; exit 1
       - name: Journeys
         if: needs.scope.outputs.scope != 'telegram'
-        run: pnpm --filter @assistant/e2e e2e
+        run: pnpm --filter @assistant/e2e e2e --shard=${{ matrix.part }}/3
       - name: Journeys (the Telegram page only)
-        if: needs.scope.outputs.scope == 'telegram'
+        if: needs.scope.outputs.scope == 'telegram' && matrix.part == 1
         run: pnpm --filter @assistant/e2e exec playwright test telegram-
       - name: The test server's log (on failure)
         if: failure()
