@@ -8745,6 +8745,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           this.pageMarks(r.id),
           false,
           this.placeRows(),
+          (block) => this.ownRows(r.id, block),
         ),
       })),
       entries: entries.map((r) => {
@@ -8830,6 +8831,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           this.pageMarks(id),
           true,
           this.placeRows(),
+          (block) => this.ownRows(id, block),
         ).flatMap((s) => [...(s.heading ? [`  ${s.heading}`] : []), ...s.items.map((i) => `  - ${i}`)]),
       ].join("\n");
     }

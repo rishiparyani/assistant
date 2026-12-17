@@ -77,6 +77,11 @@ input.tag { width: 76px; outline: 2px solid var(--accent); }
 .ed .chip { background: var(--soft); box-shadow: none; }
 .ed .chip.main { background: var(--accent); color: var(--on); }
 .chip.warn, .ed .chip.warn { color: var(--bad); background: var(--badsoft); }
+/* A hint under the top of a list, said once and put away with a tap. */
+.tip { display: flex; align-items: center; gap: 4px; margin: 10px 0 0; padding: 0 0 0 14px; border-radius: 16px; background: var(--soft); color: var(--muted); font-size: 13px; }
+.tip > span { flex: 1 1 auto; min-width: 0; padding: 8px 0; }
+.tip > button { flex: 0 0 auto; min-width: 44px; min-height: 44px; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.tip > button.try { padding: 0 8px; color: var(--accent); }
 /* Compact: one line a row, nothing but the number, the name and the tag. */
 .compact ol.rows { gap: 0; padding: 4px 0; border-radius: 22px; background: var(--card); box-shadow: var(--shadow); }
 .compact .row { padding: 3px 12px 3px 4px; border-radius: 0; background: none; box-shadow: none; border: 0; }
@@ -121,6 +126,10 @@ function PageList(h) {
   var lock = null;
   var compact = false;
   try { compact = localStorage.getItem("list-compact") === "1"; } catch (e) {}
+  // The hint that rows move more easily in Compact: gone for good once put away or tried.
+  var tipOff = false;
+  try { tipOff = localStorage.getItem("list-tip-off") === "1"; } catch (e) {}
+  function tipDone() { tipOff = true; try { localStorage.setItem("list-tip-off", "1"); } catch (e) {} }
   function st(key) { return ui[key] || (ui[key] = { filter: "all", big: false, editing: null, tag: null, sure: false, at: null }); }
   // A button that is a small drawing, with its name for whoever can't see it; or a drawing and words.
   function tool(name, label, cls, tap) {
@@ -420,6 +429,23 @@ function PageList(h) {
       top.appendChild(view);
     }
     box.appendChild(top);
+    if (edits && !compact && !tipOff && b.rows.length > 5) {
+      var tip = el("div", null, "tip");
+      tip.setAttribute("role", "note");
+      tip.appendChild(el("span", "Moving rows is easier in Compact."));
+      var tryIt = btn("Try it", "try", function () {
+        tipDone();
+        compact = true;
+        try { localStorage.setItem("list-compact", "1"); } catch (e) {}
+        h.redraw();
+      });
+      tip.appendChild(tryIt);
+      var put = btn(null, null, function () { tipDone(); h.redraw(); });
+      put.setAttribute("aria-label", "Hide this tip");
+      put.appendChild(document.createTextNode("\u00d7"));
+      tip.appendChild(put);
+      box.appendChild(tip);
+    }
     var people = b.people || [];
     if (people.length && !s.big) {
       if (s.filter !== "all" && !people.some(function (p) { return p.name === s.filter; })) s.filter = "all";

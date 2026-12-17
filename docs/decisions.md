@@ -2032,3 +2032,17 @@ The owner, through another session: "Dress code should also be there in the page
 - **Drawn** as badges under the moment and place (`hero` in page-html.ts): the icon (one of eight) and the words, or the label in small letters where no icon is given.
 - **Changed** by anyone in the group but its guests: a tap on the badge opens a sheet with its words (and "Back to" its `usual`), sent through `/mark` under `#fact:<label>` with the person's own order per fact; or asked of the bot (`change_page`, `part` top, `was` the label, `now` the words). `setFact` in the group's object is the one place for both; kept in the activity as kind `fact`, told to the group where the page says so, and the audit line holds no words.
 - **In a pattern** a fact goes back to its `usual`; **in a form's page** one that came to nothing reads its `usual`, or is left out.
+
+## 2026-12-17: The pages sheet in order, and one hint on long lists
+
+The owner, through another session, on the sheet that moves between a group's pages: "All gigs past/present will be too much", then "Fix"; and "Put a tip in the set list page that reordering becomes easy in compact mode".
+
+- **The pages sheet** (`pages` in page-html.ts) lists like the `pages` block: the coming ones soonest first (the page open now in its own place), the ones with no day after, the ones gone by (twelve hours past their moment) folded under "Earlier".
+- **The hint** (`page-list.ts`): a list of more than five rows says "Moving rows is easier in Compact." to those who may move them, with "Try it" and a cross. Tried or put away, it is gone for good on that phone (`list-tip-off`); in Compact it is not shown. Part of how every list is drawn, not of any page's words.
+
+## 2026-12-17: Lines people write can be counted
+
+The owner, through another session: "Let's add a guest list feature", then "Both" to the plan (an `own` part with a count).
+
+- **`count: true` on an `own` part** (pages.ts, operations.ts): its lines are one to a line, so the part says how many there are in all and by how many people, each person's lines show their number, and "Copy the list" puts the lines on the clipboard as plain words. Nothing about guests is in the code: the heading and the words are the page's.
+- **The assistant in the group reads what people wrote** in every `own` part (`plainSections` takes the live lines), and for a counted one the number in all and for each person. Before this it saw only the part's heading.
