@@ -269,6 +269,18 @@ describe("a group's shared song list", () => {
     fakeMembers.delete(`${chat.id}:${ANU.id}`);
     forgetMembers();
     expect(await refusal(list.groupSongs(anu))).toBe("not_found");
-    expect((await list.groupSongs(biju)).songs.map((s) => s.title)).toEqual(["Test Tune"]);
+    expect((await list.groupSongs(biju)).songs.map((s) => s.title)).toEqual(["Test Tune"]); // The group's link to the app taken off (its last one): no one has the list any more,
+    // and one who only read is not thereby let to write.
+    const off = await call(`/api/telegram/groups/${group.id}`, {
+      method: "DELETE",
+      cookie: me.cookie,
+      idempotencyKey: key(),
+    });
+    expect(off.status).toBe(200);
+    forgetMembers();
+    expect(await refusal(list.groupSongs(biju))).toBe("not_found");
+    expect(await refusal(list.putGroupSong(biju, key(), "testsong0007", { fields: { key: "G" } }))).toBe(
+      "not_found",
+    );
   });
 });

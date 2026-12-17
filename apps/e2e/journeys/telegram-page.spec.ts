@@ -491,16 +491,20 @@ test("a part of a list row keeps its note and link when it is given another name
   await page.getByLabel(/^Parts/).fill("Test broth | 5m\nTest salad | ");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Test broth")).toBeVisible();
-  expect(rows[0]!.parts).toEqual([
-    // Under another name it is another thing: no longer that entry.
-    { title: "Test broth", tag: "5m", note: "Test note", url: "https://example.test/soup" },
-    { title: "Test salad", sub: "Test line", song_id: "testentry03" },
-  ]);
+  // The page shows a change at once; what was sent is looked at once it has arrived.
+  await expect
+    .poll(() => rows[0]!.parts)
+    .toEqual([
+      // Under another name it is another thing: no longer that entry.
+      { title: "Test broth", tag: "5m", note: "Test note", url: "https://example.test/soup" },
+      { title: "Test salad", sub: "Test line", song_id: "testentry03" },
+    ]);
   expect(rows[0]!.song_id).toBe("testentry01");
   await page.getByRole("button", { name: "Edit" }).first().click();
   await page.getByLabel(/^Title/).fill("Test mains");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Test mains")).toBeVisible();
+  await expect.poll(() => rows[0]!.title).toBe("Test mains");
   expect(rows[0]!.song_id).toBeUndefined();
   await expectNoSideways(page);
 });

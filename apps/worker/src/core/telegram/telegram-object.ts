@@ -8341,9 +8341,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   async roleOf(tgId: string): Promise<"member" | "guest" | null> {
     const chatId = getMeta(this.sql, "chat_id");
-    if (!chatId || getMeta(this.sql, "left_at") !== null || !/^\d{1,20}$/.test(tgId)) return null;
+    // Linked to someone's account still, and the bot still in it: as a page asks (`pageRow`).
+    const linked = () => this.owners().length > 0 && getMeta(this.sql, "left_at") === null;
+    if (!chatId || !linked() || !/^\d{1,20}$/.test(tgId)) return null;
     if (!(await isMember(this.env, chatId, tgId))) return null;
-    if (getMeta(this.sql, "left_at") !== null) return null;
+    // Looked at again after waiting on Telegram: the link may have gone meanwhile.
+    if (!linked()) return null;
     return this.mayEdit(tgId) ? "member" : "guest";
   }
 
