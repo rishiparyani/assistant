@@ -703,6 +703,41 @@ export const telegramRoutes = new Hono<AppEnv>()
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })
+  // Someone changes a plain line of the page (`was` and `now`), adds one (`now`) or takes one
+  // off (`was`). The same proof and check as reading the page.
+  .post(`${TELEGRAM_APP_PATH}/line`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+    const { block, was, now } = body ?? {};
+    if (
+      !who ||
+      !where ||
+      !short(block, 200) ||
+      (was !== undefined && !short(was, 2000)) ||
+      (now !== undefined && !short(now, 2000)) ||
+      (was === undefined && now === undefined)
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).linePage(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        { block, ...(was !== undefined ? { was } : {}), ...(now !== undefined ? { now } : {}) },
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
   // Someone adds a dated thing to a block of them on the page (`add`), or takes off one that
   // was added there. The same proof and check as reading the page; `id` is the thing's own,
   // given by the phone, so one sent again is the same thing.
@@ -718,7 +753,9 @@ export const telegramRoutes = new Hono<AppEnv>()
     const where = pageAsked(who?.startParam ?? null, body?.page);
     const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
     const { block, id } = body ?? {};
-    const a = body?.add as Record<string, unknown> | null | undefined;
+    // A thing added (`add`) or changed (`set`), in the same shape; `was`: how one the page was written with stood.
+    const a = (body?.add ?? body?.set) as Record<string, unknown> | null | undefined;
+    const w = body?.was as Record<string, unknown> | null | undefined;
     if (
       !who ||
       !where ||
@@ -730,9 +767,16 @@ export const telegramRoutes = new Hono<AppEnv>()
           !short(a.at, 40) ||
           (a.minutes !== undefined && typeof a.minutes !== "number") ||
           (a.place !== undefined && !short(a.place, 300)) ||
-          (a.ask !== undefined && typeof a.ask !== "boolean")))
+          (a.ask !== undefined && typeof a.ask !== "boolean"))) ||
+      (w != null && (typeof w !== "object" || !short(w.title, 300) || !short(w.at, 40)))
     )
       return none();
+    const thing = {
+      title: a?.title as string,
+      at: a?.at as string,
+      ...(a?.minutes !== undefined ? { minutes: a.minutes as number } : {}),
+      ...(a?.place !== undefined ? { place: a.place as string } : {}),
+    };
     let page;
     try {
       page = await telegramGroupOf(c.env, where.key).eventPage(
@@ -741,17 +785,12 @@ export const telegramRoutes = new Hono<AppEnv>()
         {
           block,
           id,
-          ...(a != null
-            ? {
-                add: {
-                  title: a.title as string,
-                  at: a.at as string,
-                  ...(a.minutes !== undefined ? { minutes: a.minutes as number } : {}),
-                  ...(a.place !== undefined ? { place: a.place as string } : {}),
-                  ...(a.ask !== undefined ? { ask: a.ask as boolean } : {}),
-                },
-              }
-            : {}),
+          ...(w != null ? { was: { title: w.title as string, at: w.at as string } } : {}),
+          ...(a == null
+            ? {}
+            : body?.add != null
+              ? { add: { ...thing, ...(a.ask !== undefined ? { ask: a.ask as boolean } : {}) } }
+              : { set: thing }),
         },
       );
     } catch {

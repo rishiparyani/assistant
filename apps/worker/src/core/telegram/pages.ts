@@ -434,6 +434,20 @@ export function momentWords(at: string): string {
   return `${day} ${d.getUTCDate()} ${month}, ${clock(m[2]!)}`;
 }
 
+/** When a thing that lasts some minutes ends, on the clock its start was written with ("2:00 PM"); null with no length. */
+export function endClock(at: string, minutes: number | undefined): string | null {
+  const m = MOMENT.exec(at);
+  if (!m || !minutes) return null;
+  const [h, min] = m[2]!.split(":").map(Number) as [number, number];
+  const t = (h * 60 + min + minutes) % 1440;
+  return clock(`${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`);
+}
+/** A moment with when it ends, where it lasts ("Fri 31 Jan, 6:00 PM to 8:00 PM"). */
+export function stretchWords(at: string, minutes: number | undefined): string {
+  const end = endClock(at, minutes);
+  return momentWords(at) + (end ? ` to ${end}` : "");
+}
+
 /** The name a change of the header's label is kept under, where marks are kept by block. */
 export const LABEL_SLOT = "#label";
 /** The same for a change of the header's time of day. */
@@ -603,8 +617,11 @@ export const NO_LIVE: PageLive = { polls: [], poll: () => null };
 export type BlockView =
   /** `can_set`: the person looking may change the label to another of its `labels`; `can_time`: its time of day. */
   | (Extract<PageBlock, { type: "header" }> & { can_set?: boolean; can_time?: boolean; place_find?: string })
+  /** `can_edit`: the person looking may change, add and take off its lines from the page. */
+  | (Extract<PageBlock, { type: "lines" }> & { can_edit?: true })
   | Exclude<
       PageBlock,
+      | { type: "lines" }
       | { type: "choices" }
       | { type: "checklist" }
       | { type: "list" }
@@ -691,6 +708,8 @@ export type BlockView =
       key: string;
       /** The person looking may add a dated thing from the page; the names offered for one. */
       can_add: boolean;
+      /** The person looking may change any thing on it, or take it off, from the page. */
+      can_edit?: true;
       /** People of the group may add to it from the page, whoever is looking. */
       add?: true;
       titles?: string[];
@@ -757,6 +776,7 @@ export function blocksView(
         heading: b.heading,
         ...tab(b),
         can_add: b.add === true && rights.canEdit,
+        ...(viewer !== null && rights.canEdit ? { can_edit: true as const } : {}),
         ...(b.add === true ? { add: true as const } : {}),
         ...(b.add === true && rights.canEdit && b.titles?.length ? { titles: b.titles } : {}),
         ...(b.add === true && rights.canEdit && b.ask?.length ? { asks: true } : {}),
@@ -773,8 +793,7 @@ export function blocksView(
               ...(who
                 ? {
                     added_by: by ?? "",
-                    can_remove:
-                      viewer !== null && rights.canEdit && (who === viewer || rights.owner === true),
+                    can_remove: viewer !== null && rights.canEdit,
                   }
                 : {}),
             };
@@ -903,6 +922,8 @@ export function blocksView(
         }),
       };
     }
+    if (b.type === "lines")
+      return { ...b, ...(viewer !== null && rights.canEdit ? { can_edit: true as const } : {}) };
     return b;
   });
 }
@@ -969,7 +990,11 @@ export function plainSections(
     if (b.type === "events") {
       out.push({
         heading: b.heading,
-        items: b.items.map((i) => [i.title, i.at, where(i.place)].filter(Boolean).join(" · ")),
+        items: b.items.map((i) =>
+          [i.title, i.at, endClock(i.at, i.minutes) && `until ${endClock(i.at, i.minutes)}`, where(i.place)]
+            .filter(Boolean)
+            .join(" · "),
+        ),
       });
       continue;
     }

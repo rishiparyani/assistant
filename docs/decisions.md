@@ -1952,3 +1952,15 @@ The owner (through another session): told in the chat that a price on a page had
 - The instructions now say plainly that an answer is all the bot has (there is no later), so it never says it will do or is about to do a thing; with no tool for it, it says it can't. This is a rule for a model, not a check: a weak model can still break it.
 - Still not for the bot: what anyone of the group is paid or owes. A price everyone is told (an entry, a ticket) is a line like any other. The kept notes still never hold money or prices (unchanged).
 - A page written afresh by a tool replaces its lines: whoever updates a page reads it first.
+
+## 2026-12-17: A page's words, changed on the page
+
+The owner, through another session: "The user should be able to modify the itinerary and plan. Also the rehearsal, gig and sound check should look different in it"; "The time of the events is written as start time - duration but it should be start and end time".
+
+- **Plain lines** (`lines`): anyone of the group but its guests changes a line, adds one and takes one off from the page (`POST /api/telegram/app/line {block, was?, now?}`, `linePage` in the group's object). `block` is the part's heading; `was` is the line as it stands, whole. A change sent again, or to a line no longer there, changes nothing. No switch on the block: every part of plain lines takes it.
+- **Dated things** (`events`): anyone of the group but its guests changes any thing (`set` on `/app/event`) or takes it off, whoever added it and with or without `add` (this replaces "whoever added it or the linker takes it off"). A thing the page was written with has no id: it is named by `was {title, at}` and takes the phone's id when changed, so a change sent again is the same change.
+- **On the page** both are put away behind "Edit" on the card; taking off is asked once more. Added things are still only offered where the block has `add`.
+- **Written afresh by a tool**, a page's lines and the things it was written with are the tool's words again: the tools' help says to read first. Things added from the page stay, as before.
+- **When**: a thing with a length shows when it starts and ends ("11:00 AM – 2:00 PM"), on the page, in the group's lines and in the bot's notes; the page asks for a start and an end, not a length. Stored as before (`at`, `minutes`).
+- **Look**: things of one title share a colour and a mark's shape, unlike the other titles (the names offered in `titles` first, then the rest by name). Drawn from the data; the app knows no kind of thing by name (rule 15).
+- Told in the page's topic when it has `notify`; kept in the activity (`line`, `event` with `change: set`); the audit holds no words.

@@ -1850,7 +1850,7 @@ test("things to do: a thing's words, who it is for, its day and its place change
   expect(errors).toEqual([]);
 });
 
-test("dated things: a line through time with the next one counted down, one added from the page with the chat asked, not twice, taken off by who added it", async ({
+test("dated things: a line through time with the next one counted down, one added from the page with the chat asked, not twice; any of them changed or taken off, each kind with its own look", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -1875,7 +1875,8 @@ test("dated things: a line through time with the next one counted down, one adde
   ];
   let can = true;
   let fail = false;
-  const sent: { id: string; add?: Record<string, unknown> }[] = [];
+  type Sent = { id: string; add?: Record<string, unknown>; set?: Thing; was?: { title: string; at: string } };
+  const sent: Sent[] = [];
   const body = () => ({
     page: {
       id: "p1",
@@ -1889,7 +1890,7 @@ test("dated things: a line through time with the next one counted down, one adde
           key: "Coming up",
           heading: "Coming up",
           can_add: can,
-          ...(can ? { titles: ["Test practice", "Test travel"], asks: true } : {}),
+          ...(can ? { can_edit: true, titles: ["Test practice", "Test travel"], asks: true } : {}),
           items: [...things]
             .sort((x, y) => Date.parse(x.at) - Date.parse(y.at))
             .map(({ mine, asked, ...t }) => ({
@@ -1903,13 +1904,28 @@ test("dated things: a line through time with the next one counted down, one adde
   });
   await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
   await page.route("**/api/telegram/app/event", (route) => {
-    const b = route.request().postDataJSON() as { id: string; add?: Thing & { ask?: boolean } };
+    const b = route.request().postDataJSON() as Sent & { add?: Thing & { ask?: boolean } };
     if (fail) return route.abort();
-    sent.push({ id: b.id, add: b.add });
+    sent.push({
+      id: b.id,
+      ...(b.add ? { add: b.add } : {}),
+      ...(b.set ? { set: b.set } : {}),
+      ...(b.was ? { was: b.was } : {}),
+    });
+    // A thing by its id; one the page was written with, by how it stood.
+    const had =
+      things.find((t) => t.id === b.id) ??
+      (b.was ? things.find((t) => !t.id && t.title === b.was!.title && t.at === b.was!.at) : undefined);
     if (b.add) {
       const { ask, ...rest } = b.add;
-      if (!things.some((t) => t.id === b.id)) things.push({ ...rest, id: b.id, mine: true, asked: !!ask });
-    } else things = things.filter((t) => t.id !== b.id);
+      if (!had) things.push({ ...rest, id: b.id, mine: true, asked: !!ask });
+    } else if (b.set) {
+      if (had) {
+        const { mine, asked } = had;
+        Object.keys(had).forEach((k) => delete (had as Record<string, unknown>)[k]);
+        Object.assign(had, b.set, { id: b.id, mine, asked });
+      }
+    } else things = things.filter((t) => t !== had);
     return route.fulfill({ json: body() });
   });
   await page.goto("/api/telegram/app");
@@ -1921,7 +1937,14 @@ test("dated things: a line through time with the next one counted down, one adde
   await expect(page.locator(".plan .line.past")).toContainText("Test tidy-up");
   await expect(page.locator(".plan .line.next")).toContainText("Test practice");
   await expect(page.locator(".plan .line.next")).toContainText("In 1 day, 2 h");
-  await expect(page.locator(".plan .line.next")).toContainText("2 h");
+  // From when to when, where it has a length; only the start where it has none.
+  await expect(page.locator(".plan .line.next small").first()).toHaveText(
+    /^\d{1,2}:\d{2}\s?[AP]M – \d{1,2}:\d{2}\s?[AP]M$/i,
+  );
+  await expect(rows.nth(2).locator("small").first()).toHaveText(/^\d{1,2}:\d{2}\s?[AP]M$/i);
+  // Things of one name look alike, and unlike the rest.
+  const kind = (n: number) => rows.nth(n).evaluate((r) => /\bk\d\b/.exec(r.className)![0]);
+  expect(new Set([await kind(0), await kind(1), await kind(2), await kind(3)]).size).toBe(4);
   await expect(page.locator(".plan .line.next")).toContainText("Test Room");
   await expectNoSideways(page);
 
@@ -1950,7 +1973,9 @@ test("dated things: a line through time with the next one counted down, one adde
   expect((await chip.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await chip.click();
   await expect(sheet.getByLabel("What it is")).toHaveValue("Test practice");
-  await expect(sheet.getByLabel("How long")).toHaveValue("120");
+  const starts = await sheet.getByLabel("Starts").inputValue();
+  const plus2 = (v: string) => `${String((Number(v.slice(0, 2)) + 2) % 24).padStart(2, "0")}${v.slice(2)}`;
+  await expect(sheet.getByLabel("Ends")).toHaveValue(plus2(starts));
   await expect(sheet.getByLabel("Where", { exact: true })).toHaveValue("Test Room");
   await sheet.getByLabel("Day").fill("2030-01-09");
   await sheet.getByRole("button", { name: "Add", exact: true }).click();
@@ -1966,6 +1991,7 @@ test("dated things: a line through time with the next one counted down, one adde
   await expect(rows).toHaveCount(5);
   await expect(rows.nth(2)).toContainText("Test practice");
   await expect(rows.nth(2)).toContainText("No answers");
+  expect(await kind(2)).toBe(await kind(1));
   expect(sent).toHaveLength(1);
   expect(sent[0]!.add).toMatchObject({ title: "Test practice", minutes: 120, place: "Test Room", ask: true });
   expect(String(sent[0]!.add!.at)).toMatch(/^2030-01-13T\d{2}:\d{2}:00[+-]\d{2}:\d{2}$/);
@@ -1985,6 +2011,8 @@ test("dated things: a line through time with the next one counted down, one adde
   fail = true;
   await sheet.getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.getByText("That didn't save. Check your connection.")).toBeVisible();
+  // The page tries once more by itself, and that fails too, before the connection is back.
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   fail = false;
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(rows).toHaveCount(6);
@@ -1992,18 +2020,193 @@ test("dated things: a line through time with the next one counted down, one adde
   expect(sent[1]!.add).not.toHaveProperty("ask");
   await expectNoSideways(page);
 
-  // Taken off by who added it, asked once more; what the page was written with has no way off.
-  await expect(page.getByRole("button", { name: /^Take off: / })).toHaveCount(2);
-  await page.getByRole("button", { name: `Take off: ${long}` }).click();
-  await page.getByRole("button", { name: `Yes, take off: ${long}` }).click();
+  // Changing them is put away until asked for: "Edit" brings a way to change each.
+  await expect(page.getByRole("button", { name: /^Change: / })).toHaveCount(0);
+  await page.getByRole("button", { name: "Change Coming up" }).click();
+  await expect(page.getByRole("button", { name: /^Change: / })).toHaveCount(6);
+  const pen = page.getByRole("button", { name: /^Change: Test set-up/ });
+  expect((await pen.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // One the page was written with: a new name, an end and another place. Named by how it stood.
+  const was = things.find((t) => t.title === "Test set-up")!.at;
+  await pen.click();
+  const edit = page.getByRole("dialog", { name: "Change Test set-up" });
+  await expect(edit.getByLabel("What it is")).toHaveValue("Test set-up");
+  await expect(edit.getByLabel("Ends")).toHaveValue("");
+  await expect(edit.getByRole("button", { name: "No end time" })).toBeHidden();
+  await expect(edit.getByLabel("Ask in the chat who is coming")).toHaveCount(0);
+  await expectNoSideways(page);
+  // Nothing changed: nothing sent.
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect(edit).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+  await pen.click();
+  await edit.getByLabel("What it is").fill("Test setting up");
+  const from = await edit.getByLabel("Starts").inputValue();
+  await edit.getByLabel("Ends").fill(plus2(from));
+  await edit.getByLabel("Where", { exact: true }).fill("Test Yard");
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect(edit).toHaveCount(0);
+  expect(sent[2]).toMatchObject({
+    was: { title: "Test set-up", at: was },
+    set: { title: "Test setting up", at: was, minutes: 120, place: "Test Yard" },
+  });
+  await expect(rows.filter({ hasText: "Test setting up" })).toContainText(" – ");
+  // The place it had a link for is another place now: the map is searched for the new words.
+  await page.getByRole("button", { name: "Open in maps: Test Yard" }).click();
+  expect((await links()).at(-1)).toBe("https://www.google.com/maps/search/?api=1&query=Test%20Yard");
+  // Changed again: it has its id now. The end taken away, the start moved to another day.
+  await page.getByRole("button", { name: /^Change: Test setting up/ }).click();
+  const again = page.getByRole("dialog", { name: "Change Test setting up" });
+  await again.getByRole("button", { name: "No end time" }).click();
+  await expect(again.getByLabel("Ends")).toHaveValue("");
+  await again.getByLabel("Day").fill("2030-01-20");
+  await again.getByRole("button", { name: "Save" }).click();
+  expect(sent[3]!.id).toBe(sent[2]!.id);
+  expect(sent[3]).not.toHaveProperty("was");
+  expect(sent[3]!.set).not.toHaveProperty("minutes");
+  await expect(rows.last()).toContainText("Test setting up");
+
+  // Taken off, asked once more: one added from the page, and one the page was written with.
+  await page.getByRole("button", { name: new RegExp(`^Change: ${long}`) }).click();
+  const gone = page.getByRole("dialog", { name: `Change ${long}` });
+  await expectNoSideways(page);
+  await gone.getByRole("button", { name: "Take off", exact: true }).click();
+  await gone.getByRole("button", { name: "Keep" }).click();
+  await expect(rows).toHaveCount(6);
+  await gone.getByRole("button", { name: "Take off", exact: true }).click();
+  await gone.getByRole("button", { name: "Take off", exact: true }).click();
   await expect(rows).toHaveCount(5);
-  expect(sent[2]).toEqual({ id: sent[1]!.id });
+  expect(sent[4]).toEqual({ id: sent[1]!.id });
+  const tidy = things.find((t) => t.title === "Test tidy-up")!.at;
+  await page.getByRole("button", { name: /^Change: Test tidy-up/ }).click();
+  const old = page.getByRole("dialog", { name: "Change Test tidy-up" });
+  await old.getByRole("button", { name: "Take off", exact: true }).click();
+  await old.getByRole("button", { name: "Take off", exact: true }).click();
+  await expect(rows).toHaveCount(4);
+  expect(sent[5]).toMatchObject({ was: { title: "Test tidy-up", at: tidy } });
+  expect(sent[5]).not.toHaveProperty("set");
+  await page.getByRole("button", { name: "Done changing Coming up" }).click();
+  await expect(page.getByRole("button", { name: /^Change: / })).toHaveCount(0);
 
   // Someone who only reads: the line, and no way to add or take off.
   can = false;
   await page.reload();
-  await expect(rows).toHaveCount(5);
-  await expect(page.getByRole("button", { name: /Add to Coming up|Take off/ })).toHaveCount(0);
+  await expect(rows).toHaveCount(4);
+  await expect(page.getByRole("button", { name: /Add to Coming up|Take off|Change/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("plain lines: changed, added and taken off from the page, not twice, kept through a dropped connection, and only read by a reader", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  const long = "Test a-very-long-word-with-no-spaces-at-all-that-must-still-wrap-in-its-row-of-the-card";
+  let lines = ["Test bring a jacket", "Test doors open at six", long];
+  let can = true;
+  let fail = false;
+  const sent: { block: string; was?: string; now?: string }[] = [];
+  const body = () => ({
+    page: {
+      id: "p1",
+      title: "Test weekend at the hall",
+      group: "Test group",
+      updated_at: new Date(Date.UTC(2030, 0, 1) + sent.length * 1000).toISOString(),
+      blocks: [
+        { type: "lines", heading: "Notes", items: [...lines], pdf: true, ...(can ? { can_edit: true } : {}) },
+        { type: "lines", items: ["Test a line with no heading"], ...(can ? { can_edit: true } : {}) },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: body() }));
+  await page.route("**/api/telegram/app/line", (route) => {
+    const b = route.request().postDataJSON() as { block: string; was?: string; now?: string };
+    if (fail) return route.abort();
+    sent.push({
+      block: b.block,
+      ...(b.was !== undefined ? { was: b.was } : {}),
+      ...(b.now !== undefined ? { now: b.now } : {}),
+    });
+    if (b.block === "Notes") {
+      if (b.was !== undefined && b.now !== undefined) lines = lines.map((l) => (l === b.was ? b.now! : l));
+      else if (b.now !== undefined) lines.push(b.now);
+      else lines = lines.filter((l) => l !== b.was);
+    }
+    return route.fulfill({ json: body() });
+  });
+  await page.goto("/api/telegram/app");
+
+  const card = page.locator(".card").filter({ hasText: "Notes" });
+  const rows = card.locator(".line");
+  await expect(rows).toHaveCount(3);
+  // Put away until asked for; the card keeps its other button.
+  await expect(page.getByRole("button", { name: /^Change: |Add a line/ })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "PDF" })).toBeVisible();
+  const edit = card.getByRole("button", { name: "Change Notes" });
+  expect((await edit.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await edit.click();
+  await expect(card.getByRole("button", { name: /^Change: / })).toHaveCount(3);
+  await expectNoSideways(page);
+
+  // A line changed: shown at once, sent as it stood and as it now reads.
+  await card.getByRole("button", { name: "Change: Test doors open at six" }).click();
+  const sheet = page.getByRole("dialog", { name: "Change the line" });
+  await expect(sheet.getByLabel("The line")).toHaveValue("Test doors open at six");
+  // Nothing written, the same words, and words another line already has: said or left, nothing sent.
+  await sheet.getByLabel("The line").fill("   ");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Write the line.")).toBeVisible();
+  await sheet.getByLabel("The line").fill("Test bring a jacket");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("That line is already there.")).toBeVisible();
+  expect(sent).toEqual([]);
+  await sheet.getByLabel("The line").fill("  Test doors   open at seven ");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(rows.nth(1)).toContainText("Test doors open at seven");
+  expect(sent).toEqual([{ block: "Notes", was: "Test doors open at six", now: "Test doors open at seven" }]);
+
+  // One added; the connection drops as it is sent: said, kept, and sent once when tried again.
+  await card.getByRole("button", { name: "Add a line" }).click();
+  const add = page.getByRole("dialog", { name: "Add a line" });
+  await expect(add.getByRole("button", { name: "Take off" })).toHaveCount(0);
+  await add.getByLabel("The line").fill("Test parking is at the back");
+  fail = true;
+  await add.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("That didn't save. Check your connection.")).toBeVisible();
+  // The page tries once more by itself, and that fails too, before the connection is back.
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  fail = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toEqual({ block: "Notes", now: "Test parking is at the back" });
+  await expect(rows).toHaveCount(4);
+
+  // One taken off, asked once more; the long one keeps to its card.
+  await card.getByRole("button", { name: `Change: ${long}` }).click();
+  await expectNoSideways(page);
+  await sheet.getByRole("button", { name: "Take off", exact: true }).click();
+  await sheet.getByRole("button", { name: "Keep" }).click();
+  expect(sent).toHaveLength(2);
+  await sheet.getByRole("button", { name: "Take off", exact: true }).click();
+  await sheet.getByRole("button", { name: "Take off", exact: true }).click();
+  await expect(rows).toHaveCount(3);
+  expect(sent[2]).toEqual({ block: "Notes", was: long });
+
+  // The lines with no heading have their own way in, and are sent as such.
+  await page.getByRole("button", { name: "Change these lines" }).click();
+  await page.getByRole("button", { name: "Change: Test a line with no heading" }).click();
+  await sheet.getByLabel("The line").fill("Test another line");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(4);
+  expect(sent[3]).toEqual({ block: "", was: "Test a line with no heading", now: "Test another line" });
+
+  // Someone who only reads: the lines, and no way to change them.
+  can = false;
+  await page.reload();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByRole("button", { name: /Change|Add a line/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
