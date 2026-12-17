@@ -1977,3 +1977,13 @@ The owner, through another session: "Whatever is in the ui, the bot should be ab
 - **The answer to the model** says what happened and how the part now reads, so the bot's reply says what changed.
 - **The voice** is told to hold in every answer, the ones that say no or "I can't" as much as any other (an instruction to the model, in general terms).
 - Not built here: saving photos and videos from the chat to a page.
+
+## 2026-12-17: Sonnet answers in groups, with no name before the answer
+
+The owner, through another session, after the bot refused three times to change a line it had a tool for, and of its model (GPT-6 Luna): "No it should be Claude sonnet"; and "We don't need to put the name of the personality before the message every time".
+
+- **The model.** An answer in a Telegram group asks Claude Sonnet 5.5 first (`REPLY_MODEL` in replies.ts, handed to `systemAsk` as `prefer`; `askOrder` in system-call.ts), when Anthropic's key is in; the everyday models answer behind it as before (the picked one, then the ready ones) when it fails, is not funded, or a cap says no. Only these answers: the morning line and a flow's Choose step stay on the everyday models. The scorecard's pinned model is never displaced.
+- **What it costs.** Sonnet is 20 times Luna's price per token ($2 / $10 a million against $0.10 / $0.50): about ₹1 to ₹1.50 an answer where Luna's was a few paise. The caps are unchanged (₹2,000 a month in all and a person; 20 answers an hour a group); when a cap says no, the free model answers.
+- **No name.** `voiced` puts nothing before an answer and takes off a name the model wrote there itself. The line that follows `/persona` still says which voice answers from now on.
+- **Its own earlier words.** One sentence in the principles: what was said earlier in the chat, by the bot as well, is no guide to what it can do; its tools are. (Its earlier refusals were among the last things said that it is handed, and it repeated them word for word.) Not tried on the real model here.
+- **Connecting Drive says why it failed.** `GET /api/admin/drive/connect` (admins only) answers with the error's own words when it can't start, where it gave a reference to look up in the logs: the owner got "Something went wrong (ref …)" on the live app and sessions can't read its logs. The same request passes in tests, so the cause is in the live setup.

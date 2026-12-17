@@ -16,7 +16,15 @@ import {
   webhookSecret,
 } from "../src/core/telegram/client.ts";
 import { addressesBot, personaCommand } from "../src/core/telegram/routes.ts";
-import { fakeReply, replyMessages, splitNote, voiced, wholeAnswer } from "../src/core/telegram/replies.ts";
+import {
+  fakeReply,
+  REPLY_MODEL,
+  replyMessages,
+  splitNote,
+  voiced,
+  wholeAnswer,
+} from "../src/core/telegram/replies.ts";
+import { askOrder } from "../src/core/assistant/system-call.ts";
 import { outputRoom } from "../src/core/assistant/system-call.ts";
 import { MODELS } from "../src/core/assistant/models.ts";
 
@@ -450,7 +458,7 @@ describe("The bot answering when it is addressed", () => {
     await naming(chat, 20, "fake_test_bot", "hello?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toBe(
-      "Test Cheerful: Test answer (Short and cheerful.) to: Test Biju: @fake_test_bot hello?",
+      "Test answer (Short and cheerful.) to: Test Biju: @fake_test_bot hello?",
     );
     // Anyone in the group can switch it, not only the one who linked it (the owner,
     // 2026-12-15: "Let everyone switch"); a name that isn't there lists the ones that are.
@@ -926,6 +934,48 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.slice(before)).toHaveLength(1);
   });
 
+  it("shows typing… for a reply to the bot's own message just as for a mention", async () => {
+    const { chat } = await ready("Test Reply Typing To Bot");
+    const mine = () => fakeTyping.filter((t) => t.chatId === String(chat.id));
+    await say(chat, 96, "and tomorrow?", {
+      reply_to_message: { message_id: 50, from: { id: 1, is_bot: true, username: "fake_test_bot" } },
+      message_thread_id: 7,
+      is_topic_message: true,
+    });
+    expect(mine()).toEqual([{ chatId: String(chat.id), topic: 7 }]);
+    const before = fakeSent.length;
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
+    expect(mine()).toHaveLength(2);
+    expect(fakeSent.slice(before)).toHaveLength(1);
+  });
+
+  it("asks the model picked for group answers first when it can be paid for, the everyday ones behind it", () => {
+    const s = {
+      paidGateway: null,
+      capPaise: 1,
+      personCapPaise: 1,
+      usdInr: 90,
+      fake: false,
+      everydayModel: "gpt-6-luna",
+      fast: false,
+      jev: null,
+      fastCallsPerDay: 0,
+      fastCallsPerMinute: 0,
+      anthropic: true,
+      openai: true,
+      gemini: false,
+    };
+    const ids = (x: typeof s & { pinned?: boolean }) => askOrder(x, REPLY_MODEL).map((m) => m.id);
+    expect(REPLY_MODEL).toBe("claude-sonnet-5-5");
+    expect(ids(s).slice(0, 2)).toEqual(["claude-sonnet-5-5", "gpt-6-luna"]);
+    expect(ids(s)).toContain("claude-haiku-5-5");
+    // Its maker's key is not in: the everyday ones answer as before.
+    expect(ids({ ...s, anthropic: false })[0]).toBe("gpt-6-luna");
+    expect(ids({ ...s, anthropic: false })).not.toContain("claude-sonnet-5-5");
+    // The scorecard's one model stays alone.
+    expect(ids({ ...s, pinned: true })).toEqual(["gpt-6-luna"]);
+  });
+
   it("promises no answer with typing… when the hour's answers are used", async () => {
     const { chat } = await ready("Test Reply Typing Full");
     const stub = stubOf(chat);
@@ -1187,7 +1237,7 @@ describe("The bot answering when it is addressed", () => {
     expect(splitNote("Take NOTE: of this\nNOTE:")).toEqual({ say: "Take NOTE: of this", note: null });
   });
 
-  it("starts each answer with the voice's emoji and name, and knows a voice by its other names", async () => {
+  it("puts no name before an answer, and knows a voice by its other names", async () => {
     const { me, chat, group } = await ready("Test Reply Names");
     const made = await voice(me.cookie, group.id, "Test Pip", "Short and cheerful.", {
       emoji: "🙂",
@@ -1209,16 +1259,17 @@ describe("The bot answering when it is addressed", () => {
     await naming(chat, 20, "fake_test_bot", "hello?");
     await runDurableObjectAlarm(stubOf(chat));
     expect(fakeSent.at(-1)!.text).toBe(
-      "🙂 Test Pip: Test answer (Short and cheerful.) to: Test Biju: @fake_test_bot hello?",
+      "Test answer (Short and cheerful.) to: Test Biju: @fake_test_bot hello?",
     );
     await say(chat, 21, "/persona test plain one", {}, ANU);
     expect(fakeSent.at(-1)!.text).toBe("Answering as Test Dry from now on.");
     await naming(chat, 22, "fake_test_bot", "and now?");
     await runDurableObjectAlarm(stubOf(chat));
-    expect(fakeSent.at(-1)!.text).toBe("Test Dry: Test answer (Dry.) to: Test Biju: @fake_test_bot and now?");
-    // A model that wrote the name itself doesn't get it twice.
-    expect(voiced({ name: "Test Pip", style: "", emoji: "🙂" }, "🙂 Test Pip: hi")).toBe("🙂 Test Pip: hi");
-    expect(voiced({ name: "Test Pip", style: "", emoji: "🙂" }, "test pip:  hi")).toBe("🙂 Test Pip: hi");
+    expect(fakeSent.at(-1)!.text).toBe("Test answer (Dry.) to: Test Biju: @fake_test_bot and now?");
+    // A model that wrote the name itself has it taken off.
+    expect(voiced({ name: "Test Pip", style: "", emoji: "🙂" }, "🙂 Test Pip: hi")).toBe("hi");
+    expect(voiced({ name: "Test Pip", style: "", emoji: "🙂" }, "test pip:  hi")).toBe("hi");
+    expect(voiced({ name: "Test Pip", style: "", emoji: "🙂" }, "Pip pip, hi")).toBe("Pip pip, hi");
     expect(voiced(null, "hi")).toBe("hi");
   });
 

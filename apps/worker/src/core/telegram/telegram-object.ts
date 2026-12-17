@@ -79,6 +79,7 @@ import {
   voiced,
   LOOKUPS_MAX,
   REPLY_MAX_OUTPUT,
+  REPLY_MODEL,
   REPLY_TOOLS,
   SAID_MAX,
   lookedUp,
@@ -8261,21 +8262,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
       if (!context) return;
       outcome = "no_model";
       stopTyping = this.keepTyping(chatId, p.topic);
-      const asked = await systemAsk(this.env, user, replyMessages(context), REPLY_MAX_OUTPUT, {
-        tools: REPLY_TOOLS,
-        max: LOOKUPS_MAX,
-        // Read here, from what this group's object keeps: nothing else is in reach.
-        // A change goes through the group's own rule, as the person who asked (`botAct`).
-        run: async (name, args) =>
-          lookedUp(
-            (await this.botAct(
-              name,
-              args,
-              p,
-              () => getMeta(this.sql, "reply_user") === user && sameGroup(),
-            )) ?? this.lookUp(name, args),
-          ),
-      });
+      const asked = await systemAsk(
+        this.env,
+        user,
+        replyMessages(context),
+        REPLY_MAX_OUTPUT,
+        {
+          tools: REPLY_TOOLS,
+          max: LOOKUPS_MAX,
+          // Read here, from what this group's object keeps: nothing else is in reach.
+          // A change goes through the group's own rule, as the person who asked (`botAct`).
+          run: async (name, args) =>
+            lookedUp(
+              (await this.botAct(
+                name,
+                args,
+                p,
+                () => getMeta(this.sql, "reply_user") === user && sameGroup(),
+              )) ?? this.lookUp(name, args),
+            ),
+        },
+        REPLY_MODEL,
+      );
       stopTyping();
       const content = asked.content;
       why = content === null ? asked.why : "";
