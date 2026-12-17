@@ -451,6 +451,16 @@ describe("Telegram groups: the page that lists the others, with what is next and
       },
     ]);
     await post("tele-num-2", "Notes", [{ type: "lines", heading: "Notes", items: ["Soon"] }]);
+    // A page with many dated things, the coming ones last: none is dropped.
+    const day = (n: number) =>
+      `20${n < 70 ? "29" : "31"}-01-${String((n % 28) + 1).padStart(2, "0")}T10:00:00+05:30`;
+    const many = await post("tele-num-many", "Long plan", [
+      ...[0, 1, 2].map((k) => ({
+        type: "events",
+        heading: `Part ${k + 1}`,
+        items: Array.from({ length: 30 }, (_, i) => ({ title: `Thing ${k * 30 + i}`, at: day(k * 30 + i) })),
+      })),
+    ]);
     const home = await post("tele-num-3", "Our street", [
       { type: "pages", heading: "Coming up", next: true, calendar: true, numbers: true },
     ]);
@@ -490,6 +500,9 @@ describe("Telegram groups: the page that lists the others, with what is next and
       events: [{ title: "Packing", at: "2031-02-27T18:00:00+05:30", minutes: 90, place: "Test Hall" }],
       money: { in: 800000, got: 500000, out: 120000, left: 680000 },
     });
+    const long = mine.blocks[0]!.pages!.find((p) => p.id === many.id)!;
+    expect(long.events).toHaveLength(90);
+    expect(long.events!.at(-1)).toMatchObject({ title: "Thing 89" });
     // The sheet that moves between pages carries none of it; nor does a page that lists nothing.
     expect(JSON.stringify(mine.others)).not.toContain("Packing");
     expect(JSON.stringify(mine.others)).not.toContain("680000");

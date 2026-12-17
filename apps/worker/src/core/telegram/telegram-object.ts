@@ -3859,8 +3859,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (!wants) return plain;
         const events = dated
           ? all
+              // Every one of them: which are next, and which days they fall on, is worked out on the phone.
               .flatMap((b) => (b.type === "events" ? b.items : []))
-              .slice(0, 60)
               .map((i) => ({
                 title: i.title,
                 at: i.at,
