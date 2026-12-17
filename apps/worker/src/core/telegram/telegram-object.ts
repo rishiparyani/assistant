@@ -123,6 +123,8 @@ import {
   type PlaceRow,
   PLACES_MAX,
   PLACE_NAMES_MAX,
+  LINE_MAX,
+  LINES_MAX,
   type OwnRow,
   remindDue,
   remindersOf,
@@ -889,6 +891,7 @@ export type ActivityKind =
   | "own"
   | "backdrop"
   | "event"
+  | "line"
   | "place"
   | "todo";
 /** The most a picture behind the top of a page may weigh (the phone makes it small first). */
@@ -5888,7 +5891,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     asked: { tgIds: number[]; topic: number | null },
     still: () => boolean,
   ): Promise<string | null> {
-    if (name !== "set_label" && name !== "set_time" && name !== "set_own" && name !== "set_backdrop")
+    if (
+      name !== "set_label" &&
+      name !== "set_time" &&
+      name !== "set_own" &&
+      name !== "set_backdrop" &&
+      name !== "set_line"
+    )
       return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
@@ -6012,6 +6021,79 @@ export class TelegramGroupObject extends DurableObject<Env> {
         return `Not done: at most ${OWN_ITEMS_MAX} lines of ${OWN_ITEM_MAX} letters each, ${OWN_ROLE_MAX} for the word beside the name, and ${OWN_NAME_MAX} for a name. Nothing changed.`;
       if (set === "late") return "Not done: a newer change of theirs is already in. Nothing changed.";
       return "Not done: that part is no longer on the page.";
+    }
+    if (name === "set_line") {
+      // One plain line of the page: another put in its place, or a new one added. Never taken
+      // off from here, and never guessed: `was` is a line as it stands, whole.
+      const tidy = (x: unknown) => (typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "");
+      const now = tidy(a.now);
+      const was = tidy(a.was);
+      const asks = tidy(a.block).toLowerCase();
+      if (!this.mayEdit(who.from_id))
+        return `Not done: ${who.from_name} only reads this group's pages, and may not change them.`;
+      if (!now || now.length > LINE_MAX || was.length > LINE_MAX)
+        return `Not done: give \`now\`, the line as it should read (at most ${LINE_MAX} letters). Nothing changed.`;
+      // Letters and spare spaces apart: a line kept with two spaces in a row is still found.
+      const same = (x: string, y: string) => tidy(x).toLowerCase() === tidy(y).toLowerCase();
+      const by = { id: who.from_id, name: who.from_name };
+      const went = this.ctx.storage.transactionSync(() => {
+        const row = this.pageRow(pageId);
+        if (!row) return "Not done: the page was taken down. Nothing changed.";
+        const body = JSON.parse(row.body) as PageBody;
+        const all = (body.blocks ?? []).flatMap((b) => (b.type === "lines" ? [b] : []));
+        if (!all.length) return `Not done: "${row.title}" has no part of plain lines to change.`;
+        const named = all.filter((b) => (b.heading ?? "").toLowerCase() === asks);
+        const holding = was ? all.filter((b) => b.items.some((i) => same(i, was))) : [];
+        // The part named; else the only part that holds the line; else the only part there is.
+        const block =
+          (asks ? (named.length === 1 ? named[0] : undefined) : undefined) ??
+          (holding.length === 1 ? holding[0] : undefined) ??
+          (!asks && !was && all.length === 1 ? all[0] : undefined);
+        const parts = all.map((b) => b.heading ?? "(no heading)").join(", ");
+        if (!block)
+          return was && !holding.length
+            ? `Not done: no line of "${row.title}" reads exactly "${was}". Give \`was\` as a line stands in the notes, whole. Nothing changed.`
+            : `Not done: say which part of "${row.title}" (\`block\`): ${parts}. Nothing changed.`;
+        const heading = block.heading ?? row.title;
+        if (was) {
+          const at = block.items.findIndex((i) => same(i, was));
+          if (at < 0)
+            return `Not done: no line of ${heading} reads exactly "${was}". Its lines: ${block.items.join(" | ")}. Nothing changed.`;
+          if (block.items[at] === now) return `Nothing to change: that line of ${heading} already reads so.`;
+          block.items[at] = now;
+        } else {
+          if (block.items.some((i) => same(i, now)))
+            return `Nothing to change: ${heading} already has that line.`;
+          if (block.items.length >= LINES_MAX)
+            return `Not done: ${heading} is full (${LINES_MAX} lines). Nothing changed.`;
+          block.items.push(now);
+        }
+        this.sql.exec(
+          `update pages set body = ?, updated_at = ? where id = ?`,
+          JSON.stringify(body),
+          nowIso(),
+          pageId,
+        );
+        this.note(by, "line", { pageId }, { block: heading, from: was || null, to: now, in: "chat" });
+        this.tell(
+          pageId,
+          body,
+          by,
+          was
+            ? `${who.from_name} changed a line in ${heading}: "${was}" is now "${now}"`
+            : `${who.from_name} added a line to ${heading}: ${now}`,
+        );
+        audit(
+          this.sql,
+          { userId: null, source: "link" },
+          { action: "telegram.page_line", entityType: "telegram_page", entityId: pageId, after: {} },
+        );
+        return was
+          ? `Done: in ${heading} of "${row.title}", "${was}" now reads "${now}".`
+          : `Done: ${heading} of "${row.title}" has a new line: "${now}".`;
+      });
+      if (went.startsWith("Done")) this.tellSoon();
+      return went;
     }
     if (name === "set_time") {
       const time = typeof a.time === "string" ? a.time.trim().slice(0, 5) : "";

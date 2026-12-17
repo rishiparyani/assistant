@@ -1942,3 +1942,13 @@ The owner (through another session), of a place the group calls by a short name 
 - Whoever linked the group reads, sets and removes places with tools (`telegram_places`, `telegram_place_set`, `telegram_place_remove`, which asks first). Everyone in the group but its guests adds a place and takes one off in a page's Settings; the phone gives a new place its id, so a send repeated adds nothing and one taken off is not brought back. Taking off is a soft delete.
 - The bot's notes of a page say what a short name stands for ("Where: X (what it is called, address)").
 - Everyone in the group sees these, so they are places only, never anything private about a person. The audit log holds only how many there are.
+
+## 2026-12-17: The bot changes a page's line
+
+The owner (through another session): told in the chat that a price on a page had changed, the bot answered that it would update the notes, and nothing changed. "The bot should be able to do this", and why does it say it will when it can't.
+
+- A reply tool `set_line {page, block, was, now}`: one plain line of a page of that part of the chat gets another in its place, or a new line is added, as the person who asked (never a guest), checked in the group's object like the bot's other changes. `was` is the line as it stands, whole (any letter case), never a near match; with the same line in two parts, or a new line and more than one part, the part must be named. Lines are never taken off by the bot.
+- What changed is kept (`note`, kind `line`, with the line before and after) and told in the page's topic by a line of its own when the page says so, as with every other change; the tool's answer says it too, and the bot's instructions tell it to say what the tool's answer says.
+- The instructions now say plainly that an answer is all the bot has (there is no later), so it never says it will do or is about to do a thing; with no tool for it, it says it can't. This is a rule for a model, not a check: a weak model can still break it.
+- Still not for the bot: what anyone of the group is paid or owes. A price everyone is told (an entry, a ticket) is a line like any other. The kept notes still never hold money or prices (unchanged).
+- A page written afresh by a tool replaces its lines: whoever updates a page reads it first.
