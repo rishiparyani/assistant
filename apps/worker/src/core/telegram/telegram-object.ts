@@ -707,7 +707,8 @@ const MIGRATIONS: Migrations = [
   // Money on a page (decision "Money on a page"): entries that are only ever added. `in`,
   // `out` and `pay` are amounts in paise; `undo` takes the entry named in `to_who` back; `who`
   // holds, in `what`, the people who share it from then on (a JSON list); `said` only records
-  // that the whole was posted in the chat. The id is the one the phone gave, so one sent again
+  // that the whole was posted in the chat, and `how` that someone wrote how they like to be
+  // paid (never what they wrote). The id is the one the phone gave, so one sent again
   // is the same entry.
   `
   create table page_money (
@@ -5744,6 +5745,18 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const block = (body.blocks ?? []).find((b) => b.type === "money" && blockKey(b) === ask.block);
       if (!block || block.type !== "money") return "closed";
       if (details) {
+        // Sent again (its answer was lost, and the phone tries once more, perhaps after they
+        // changed them elsewhere): done once for its id, never over what came after.
+        if (this.sql.exec(`select 1 from page_money where id = ?`, ask.id).toArray().length) return "same";
+        this.sql.exec(
+          `insert into page_money (id, page_id, block, kind, by, by_name, at) values (?, ?, ?, 'how', ?, ?, ?)`,
+          ask.id,
+          pageId,
+          ask.block,
+          viewer.tgId,
+          viewer.name.slice(0, 200),
+          nowIso(),
+        );
         // Theirs alone, and never told to the group or kept in the activity: only that they have some.
         if (!details.upi && !details.bank)
           this.sql.exec(`delete from pay_details where who = ?`, viewer.tgId);

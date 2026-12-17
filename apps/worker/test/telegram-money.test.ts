@@ -388,6 +388,21 @@ describe("Telegram groups: money on a page", () => {
     });
     expect((await post("/money/pay", CHITRA, { to: "Test Anu" })).status).toBe(404);
 
+    // A write sent again after they took their details off (its answer was lost, the phone
+    // tries once more): done once for its id, so what they withdrew does not come back.
+    const first = {
+      id: "PAYDETAILS01",
+      details: { upi: " test.anu@testbank ", bank: "Test Bank\nAcct 000111" },
+    };
+    expect((await post("/money", ANU, { id: "PAYDETAILSOFF", details: { upi: "", bank: "" } })).status).toBe(
+      200,
+    );
+    expect((await seen(ANU)).mine).toBeNull();
+    expect((await post("/money", ANU, first)).status).toBe(200);
+    expect((await seen(ANU)).mine).toBeNull();
+    expect((await post("/money", ANU, { ...first, id: "PAYDETAILS1B" })).status).toBe(200);
+    expect((await seen(ANU)).mine).toEqual({ upi: "test.anu@testbank", bank: "Test Bank\nAcct 000111" });
+
     // Two people of one name who both said how: neither is guessed at.
     const TWIN = { id: 604, first_name: "Test Anu" };
     fakeMembers.add(`${chat.id}:${TWIN.id}`);
