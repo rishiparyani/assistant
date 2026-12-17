@@ -999,9 +999,16 @@ export const BOT_ASK_MS = 10 * 60_000;
 /** What such a question takes off when its asker says yes: enough to name the thing to the page's own method. */
 type BotOff =
   | { type: "lines"; block: string; n?: number; was: string }
-  | { type: "events"; block: string; id: string; was?: { title: string; at: string } }
+  | {
+      type: "events";
+      block: string;
+      id: string;
+      was?: { title: string; at: string };
+      /** As it stood when asked about: one changed since is not taken off. */
+      stood?: { title: string; at: string };
+    }
   | { type: "checklist"; block: string; text: string }
-  | { type: "list"; block: string; id: string };
+  | { type: "list"; block: string; id: string; stood?: string };
 
 /** A message as Telegram delivered it, already reduced to what is kept. */
 export interface IncomingMessage {
@@ -6173,10 +6180,20 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const asks = low(str(a.part, 200));
     const named = parts.filter((b) => low(nameOf(b)) === asks);
     const holding = was ? parts.filter((b) => things(b).some((t) => low(t) === low(was))) : [];
-    const part =
-      (asks ? (named.length === 1 ? named[0] : named.find((b) => holding.includes(b))) : undefined) ??
-      (!asks && holding.length === 1 ? holding[0] : undefined);
+    // Several parts of one name: only the one of them holding the thing, never the first.
+    const among = named.filter((b) => holding.includes(b));
+    const part = asks
+      ? named.length === 1
+        ? named[0]
+        : among.length === 1
+          ? among[0]
+          : undefined
+      : holding.length === 1
+        ? holding[0]
+        : undefined;
     const all = parts.map((b) => nameOf(b) || "(no heading)").join(", ");
+    if (!part && named.length > 1)
+      return `Not done: "${title}" has ${named.length} parts called ${nameOf(named[0]!)}, and ${among.length ? "more than one holds that" : "which one is meant can't be told from here"}. This is changed on the page. Nothing changed.`;
     if (!part)
       return was && !asks && !holding.length
         ? `Not done: nothing on "${title}" is exactly "${was}". Give \`was\` as the thing stands in the notes, whole. Nothing changed.`
@@ -6293,7 +6310,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       const name = { id: it.id ?? ulid(), ...(it.id ? {} : { was: { title: it.title, at: it.at } }) };
       const words = `${it.title}, ${stretchWords(it.at, it.minutes)}`;
       if (act === "remove")
-        return this.botAskOff(pageId, who, heading, words, { type: "events", block: part.key, ...name });
+        return this.botAskOff(pageId, who, heading, words, {
+          type: "events",
+          block: part.key,
+          ...name,
+          stood: { title: it.title, at: it.at },
+        });
       const start = at || it.at;
       const minutes = ends ? span(start) : it.minutes;
       const place = has("place") ? str(a.place, 120) : (it.place ?? "");
@@ -6418,7 +6440,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
           : none(part);
       const words = "divider" in row ? row.divider : row.title;
       if (act === "remove")
-        return this.botAskOff(pageId, who, heading, words, { type: "list", block: part.key, id: row.id });
+        return this.botAskOff(pageId, who, heading, words, {
+          type: "list",
+          block: part.key,
+          id: row.id,
+          stood: words,
+        });
       if (act === "move") {
         const put = spot();
         if (!after || put === undefined)
@@ -6587,32 +6614,51 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (yes && !late) {
       const viewer = { tgId: ask.who, name: ask.name };
       const off = JSON.parse(ask.off) as BotOff;
-      const before = JSON.stringify(this.pageSeen(ask.page_id, ask.who)?.blocks ?? null);
+      const seen = this.pageSeen(ask.page_id, ask.who);
+      const before = JSON.stringify(seen?.blocks ?? null);
+      // A row or a dated thing is taken off by its id, which a change to it keeps: it goes
+      // only while it still reads as it did when asked about.
+      const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+      const stands = (() => {
+        if (off.type === "list" && off.stood !== undefined) {
+          const b = seen?.blocks.find((x) => x.type === "list" && x.key === off.block);
+          const r = b?.type === "list" ? b.rows.find((x) => x.id === off.id) : undefined;
+          return !!r && same("divider" in r ? r.divider : r.title, off.stood);
+        }
+        if (off.type === "events" && off.stood && !off.was) {
+          const b = seen?.blocks.find((x) => x.type === "events" && x.key === off.block);
+          const i = b?.type === "events" ? b.items.find((x) => x.id === off.id) : undefined;
+          return !!i && same(i.title, off.stood.title) && i.at === off.stood.at;
+        }
+        return true;
+      })();
       const page = await (
-        off.type === "lines"
-          ? this.linePage(ask.page_id, viewer, {
-              block: off.block,
-              ...(off.n === undefined ? {} : { n: off.n }),
-              was: off.was,
-            })
-          : off.type === "events"
-            ? this.eventPage(ask.page_id, viewer, {
+        !stands
+          ? Promise.resolve(null)
+          : off.type === "lines"
+            ? this.linePage(ask.page_id, viewer, {
                 block: off.block,
-                id: off.id,
-                ...(off.was ? { was: off.was } : {}),
+                ...(off.n === undefined ? {} : { n: off.n }),
+                was: off.was,
               })
-            : off.type === "checklist"
-              ? this.todoPage(ask.page_id, viewer, {
+            : off.type === "events"
+              ? this.eventPage(ask.page_id, viewer, {
                   block: off.block,
-                  text: off.text,
-                  on: false,
-                  seq: Date.now(),
+                  id: off.id,
+                  ...(off.was ? { was: off.was } : {}),
                 })
-              : this.editPage(ask.page_id, viewer, {
-                  block: off.block,
-                  key: ulid(),
-                  edit: { kind: "remove", id: off.id },
-                })
+              : off.type === "checklist"
+                ? this.todoPage(ask.page_id, viewer, {
+                    block: off.block,
+                    text: off.text,
+                    on: false,
+                    seq: Date.now(),
+                  })
+                : this.editPage(ask.page_id, viewer, {
+                    block: off.block,
+                    key: ulid(),
+                    edit: { kind: "remove", id: off.id },
+                  })
       ).catch(() => null);
       const gone =
         !!page &&

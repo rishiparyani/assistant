@@ -13,7 +13,7 @@ const stubOf = (chat: Chat) =>
   (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
 
 // (The bot answers a group only so often in an hour: each test has a group of its own.)
-async function setUp(name: string) {
+async function setUp(name: string, more: Record<string, unknown>[] = []) {
   const me = await signUp(`Test Tele Bot Change ${name}`);
   const { chat, group } = await link(me, newChat(`Test Bot Change ${name} Lane`));
   expect(
@@ -60,6 +60,7 @@ async function setUp(name: string) {
             { id: "r3", divider: "Tea" },
           ],
         },
+        ...more,
       ],
     },
     idempotencyKey: `tele-botchange-1-${name}`,
@@ -195,7 +196,7 @@ describe("Telegram groups: the bot changes what a page says", () => {
   });
 
   it("changes rows and the place at the top, and takes a thing off only when its asker taps to say so, once, and not one changed meanwhile", async () => {
-    const { chat, ask, blocks, things, todo, rows } = await setUp("Two");
+    const { chat, soon, ask, blocks, things, todo, rows } = await setUp("Two");
     // Rows of a list: added after a row, changed, moved.
     expect(
       await ask(ANU, { do: "add", part: "Order", now: "Raffle", tag: "10 min", after: "welcome" }),
@@ -274,8 +275,44 @@ describe("Telegram groups: the bot changes what a page says", () => {
     await tap(chat, stale, ANU, "c:0");
     expect((await todo()).map((t) => t[0])).toContain("China plates");
     expect(fakeRewrites.filter((r) => r.messageId === stale).at(-1)!.text).toContain("Not taken off");
+    // The same for a row and a dated thing, which are known by an id a change to them keeps.
+    await ask(ANU, { do: "remove", part: "Order", was: "Raffle" });
+    const row = fakeLastMessageId() - 1;
+    await ask(ANU, { do: "change", part: "Order", was: "Raffle", now: "Tombola" });
+    await tap(chat, row, ANU, "c:0");
+    expect(await rows()).toContain("Tombola");
+    expect(fakeRewrites.filter((r) => r.messageId === row).at(-1)!.text).toContain("Not taken off");
+    await ask(ANU, { do: "add", part: "Coming up", now: "Set-up", at: soon(8, "10:00") });
+    await ask(ANU, { do: "remove", part: "Coming up", was: "Set-up" });
+    const dated = fakeLastMessageId() - 1;
+    await ask(ANU, { do: "change", part: "Coming up", was: "Set-up", at: soon(8, "12:00") });
+    await tap(chat, dated, ANU, "c:0");
+    expect((await things()).map((t) => t[0])).toContain("Set-up");
+    expect(fakeRewrites.filter((r) => r.messageId === dated).at(-1)!.text).toContain("Not taken off");
     await ask(ANU, { do: "remove", part: "To do", was: "China plates" });
     await tap(chat, fakeLastMessageId() - 1, ANU, "c:0");
     expect((await todo()).map((t) => t[0])).toEqual(["Cups", "Bunting"]);
+  });
+
+  it("never picks the first of two parts of one name that both hold the thing", async () => {
+    const { ask, blocks } = await setUp("Three", [
+      { type: "list", id: "second", heading: "Order", rows: [{ id: "s1", title: "Welcome" }] },
+      { type: "checklist", id: "a", heading: "Jobs", add: true, items: ["Sweep"] },
+      { type: "checklist", id: "b", heading: "Jobs", add: true, items: ["Sweep", "Mop"] },
+    ]);
+    const titles = async () => (await blocks()).slice(4, 6).map((b) => b.rows!.map((r) => r.title));
+    expect(await ask(ANU, { do: "change", part: "Order", was: "Welcome", now: "Hello" })).toContain(
+      "2 parts called Order",
+    );
+    expect(await ask(ANU, { do: "done", part: "Jobs", was: "Sweep" })).toContain("2 parts called Jobs");
+    expect(await ask(ANU, { do: "remove", part: "Order", was: "Welcome" })).toContain("Nothing changed");
+    expect(await titles()).toEqual([["Welcome", "Quiz", undefined], ["Welcome"]]);
+    expect(
+      (await blocks()).slice(6).map((b) => (b.items as { done?: boolean }[]).map((i) => !!i.done)),
+    ).toEqual([[false], [false, false]]);
+    // Only one of the two holds it: that one is meant.
+    expect(await ask(ANU, { do: "done", part: "Jobs", was: "Mop" })).toContain("ticked");
+    expect(await ask(ANU, { do: "change", part: "Order", was: "Quiz", now: "Big quiz" })).toContain("Done");
+    expect((await titles())[0]).toEqual(["Welcome", "Big quiz", undefined]);
   });
 });
