@@ -8334,6 +8334,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
     };
   }
 
+  /**
+   * What this person is to the group, for the things the group owns that live in another
+   * object (decision "A row knows its entry"): in it now and not a guest, a guest (reads
+   * only), or nothing to it (null). Telegram is asked as for a page (`isMember`).
+   */
+  async roleOf(tgId: string): Promise<"member" | "guest" | null> {
+    const chatId = getMeta(this.sql, "chat_id");
+    // Linked to someone's account still, and the bot still in it: as a page asks (`pageRow`).
+    const linked = () => this.owners().length > 0 && getMeta(this.sql, "left_at") === null;
+    if (!chatId || !linked() || !/^\d{1,20}$/.test(tgId)) return null;
+    if (!(await isMember(this.env, chatId, tgId))) return null;
+    // Looked at again after waiting on Telegram: the link may have gone meanwhile.
+    if (!linked()) return null;
+    return this.mayEdit(tgId) ? "member" : "guest";
+  }
+
   private mayEdit(tgId: string): boolean {
     return this.sql.exec(`select 1 from guests where who = ?`, tgId).toArray().length === 0;
   }
