@@ -1,9 +1,14 @@
 // Telegram groups: pages kept as patterns for new ones. Telegram is a stand-in
 // (TELEGRAM_FAKE); every name and message here is made up.
 import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import { fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
-import { ANU, link, newChat } from "./telegram-kit.ts";
+import { ANU, type Chat, link, newChat } from "./telegram-kit.ts";
+
+const stubOf = (chat: Chat) =>
+  (env as unknown as { TELEGRAM: DurableObjectNamespace }).TELEGRAM.getByName(`tg:${chat.id}`);
 
 describe("Telegram groups: patterns for pages", () => {
   const APP = "/api/telegram/app";
@@ -35,6 +40,7 @@ describe("Telegram groups: patterns for pages", () => {
       type: "header",
       at: "2030-01-31T19:00:00+05:30",
       place: "Test Park",
+      image_url: "https://example.com/test-picnic.jpg",
       label: "On",
       labels: ["Maybe", "On"],
       time_open: true,
@@ -214,7 +220,7 @@ describe("Telegram groups: patterns for pages", () => {
   it("refuses a pattern that isn't there, parts given beside one, and anyone who didn't link the group", async () => {
     const me = await signUp("Test Tele Pattern No");
     const other = await signUp("Test Tele Pattern Other");
-    const { group } = await link(me, newChat("Test Pattern No Flat"));
+    const { chat, group } = await link(me, newChat("Test Pattern No Flat"));
     const first = (
       await json<{ page: Page }>(
         await post(me.cookie, group.id, "tele-patn-1", { title: "Test picnic", blocks: BLOCKS }),
@@ -287,6 +293,49 @@ describe("Telegram groups: patterns for pages", () => {
     const head = (await read(me.cookie, group.id, bare.id))[0]!;
     expect(head.at).toBeUndefined();
     expect(head.place).toBeUndefined();
+    // Nor the picture of the old day.
+    expect(head.image_url).toBeUndefined();
+
+    // Settings given with the request go before the pattern's; one turned off is off.
+    const loud = (
+      await json<{ page: Page }>(
+        await post(me.cookie, group.id, "tele-patn-loud", {
+          title: "Test loud",
+          notify: true,
+          reminders: ["m30"],
+          blocks: BLOCKS,
+        }),
+      )
+    ).page;
+    await save(me.cookie, group.id, "tele-patn-save-loud", { page_id: loud.id, name: "Loud" });
+    const kept = async (id: string) =>
+      JSON.parse(
+        await runInDurableObject(
+          stubOf(chat),
+          (_o, state) =>
+            state.storage.sql.exec<{ body: string }>(`select body from pages where id = ?`, id).one().body,
+        ),
+      ) as { notify?: boolean; remind?: boolean; reminders?: string[] };
+    const asIs = (
+      await json<{ page: Page }>(
+        await post(me.cookie, group.id, "tele-patn-9", { title: "Test same", template: "Loud" }),
+      )
+    ).page;
+    expect(await kept(asIs.id)).toMatchObject({ notify: true, reminders: ["m30"] });
+    const quiet = (
+      await json<{ page: Page }>(
+        await post(me.cookie, group.id, "tele-patn-10", {
+          title: "Test quiet",
+          template: "Loud",
+          notify: false,
+          remind: false,
+        }),
+      )
+    ).page;
+    const q = await kept(quiet.id);
+    expect(q.notify).toBeUndefined();
+    expect(q.reminders).toBeUndefined();
+    expect(q.remind).toBe(false);
 
     // Taken off the list: pages made from it stay, new ones can't be made.
     const off = await call(`/api/telegram/groups/${group.id}/templates/${template.id}`, {
@@ -295,10 +344,17 @@ describe("Telegram groups: patterns for pages", () => {
       idempotencyKey: "tele-patn-del",
     });
     expect(off.status).toBe(200);
-    expect((await json<{ templates: Template[] }>(off)).templates).toEqual([]);
+    expect((await json<{ templates: Template[] }>(off)).templates.map((t) => t.name)).toEqual(["Loud"]);
     expect((await read(me.cookie, group.id, bare.id)).length).toBe(6);
     expect(
       (await post(me.cookie, group.id, "tele-patn-8", { title: "Test fair", template: "Day out" })).status,
     ).toBe(404);
+    // The request that made a page from it, sent again after it is gone: still that page.
+    const replay = await post(me.cookie, group.id, "tele-patn-7", {
+      title: "Test bare",
+      template: "Day out",
+    });
+    expect(replay.status).toBe(201);
+    expect((await json<{ page: Page }>(replay)).page.id).toBe(bare.id);
   });
 });

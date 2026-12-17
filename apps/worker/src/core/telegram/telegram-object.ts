@@ -125,6 +125,7 @@ import {
   ownKey,
   templateOf,
   fromTemplate,
+  blocksProblem,
   type OwnBlock,
   type TemplateView,
   type OwnTo,
@@ -795,6 +796,16 @@ const TYPING_EVERY_MS = 4000;
 /** How many topics can have an answer waiting at once; more are not answered. */
 const REPLY_TOPICS_WAITING = 5;
 const REPLIES_PER_HOUR = 20;
+/** A page asked for from a pattern: its name, the moment and place for its top, and settings that go before the pattern's. */
+export type PatternAsk = {
+  name: string;
+  at?: string;
+  place?: string;
+  notify?: boolean;
+  remind?: boolean;
+  reminders?: string[];
+  remind_skip?: string[];
+};
 /** How many patterns for pages a group keeps at most. */
 const TEMPLATES_MAX = 50;
 /** How many other pages a page that lists them reads at most. */
@@ -3298,7 +3309,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
    */
   async postPage(
     actor: Actor,
-    input: { title: string; body: PageBody; text?: string; topic?: string; pin: boolean; asked?: unknown },
+    input: {
+      title: string;
+      body: PageBody;
+      text?: string;
+      topic?: string;
+      pin: boolean;
+      /** The page is made from a pattern: `body` is not read, and the pattern is looked up only for a new request. */
+      from?: PatternAsk;
+    },
     key: string | null,
     /** The name this group's object goes by (the page's link carries it). */
     groupKey: string,
@@ -3311,9 +3330,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
         key,
         hash: await hashOf({
           page: input.title,
-          // What was asked, where the words came from a pattern: the same request sent again is
+          // What was asked, where the words come from a pattern: the same request sent again is
           // the same request, whatever the pattern or the group's own lines have become since.
-          body: input.asked ?? input.body,
+          body: input.from ?? input.body,
           text,
           topic: input.topic ?? null,
           pin: input.pin,
@@ -3321,7 +3340,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         thing: "page",
         done: "posted",
         // The page's id is made before the post: the button under the post carries its link.
-        prepare: () => ({ pageId: ulid(), topicTg: this.openTopic(input.topic) }),
+        prepare: () => ({
+          pageId: ulid(),
+          topicTg: this.openTopic(input.topic),
+          body: input.from ? this.patternPage(input.from) : input.body,
+        }),
         call: async (chatId, p) => {
           // Asked of Telegram for each new post (a request already answered never gets here):
           // the page can't open until the bot's page inside Telegram is turned on in
@@ -3368,7 +3391,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
              values (?, ?, ?, ?, ?, ?, ?, ?)`,
             p.pageId,
             input.title,
-            JSON.stringify(input.body),
+            JSON.stringify(p.body),
             sameChat ? sent.messageId : null,
             p.topicTg,
             userId,
@@ -3398,8 +3421,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
             // Never the words: only that a page went up, and its size.
             after: {
               tg_id: sent.messageId,
-              sections: input.body.sections.length,
-              blocks: input.body.blocks?.length ?? 0,
+              sections: p.body.sections.length,
+              blocks: p.body.blocks?.length ?? 0,
               pinned: sent.pinned,
             },
           });
@@ -5661,19 +5684,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * any other name gets the names there are), with the moment and place given, and in each
    * part of people's own lines what the group's page that lists the others has in its part of
    * the same name, as it stands now. The new page is then its own: changing it changes nothing
-   * else.
+   * else. The pattern's settings stand unless the request says otherwise; one it turns off is off.
    */
-  async templateBody(
-    userId: string,
-    input: { name: string; at?: string; place?: string },
-  ): Promise<{ body: PageBody }> {
-    this.need(userId);
+  private patternPage(ask: PatternAsk): PageBody {
     const row = this.sql
       .exec<{
         body: string;
       }>(
         `select body from page_templates where name_key = ? and deleted_at is null`,
-        input.name.trim().replace(/\s+/g, " ").toLowerCase(),
+        ask.name.trim().replace(/\s+/g, " ").toLowerCase(),
       )
       .toArray()[0];
     if (!row)
@@ -5697,12 +5716,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
           .map((r) => ({ name: r.name, ...(r.role ? { role: r.role } : {}), items: r.items })),
       ]);
     }
+    const made = fromTemplate(JSON.parse(row.body) as PageBody, {
+      ...(ask.at ? { at: ask.at } : {}),
+      ...(ask.place ? { place: ask.place } : {}),
+      own: (b) => kept.get(blockKey(b)!),
+    });
+    const blocks = made.blocks ?? [];
+    if (!made.sections.length && !blocks.length)
+      throw new ObjectError("validation_failed", "This pattern has nothing on it");
+    const problem = blocksProblem(blocks);
+    if (problem) throw new ObjectError("validation_failed", problem);
+    const notify = ask.notify ?? made.notify;
+    // Reminders turned off by the request are off, whatever list the pattern keeps.
+    const reminders = ask.reminders ?? (ask.remind === false ? undefined : made.reminders);
+    const remind = ask.remind ?? made.remind;
+    const skip = ask.remind_skip ?? made.remind_skip;
     return {
-      body: fromTemplate(JSON.parse(row.body) as PageBody, {
-        ...(input.at ? { at: input.at } : {}),
-        ...(input.place ? { place: input.place } : {}),
-        own: (b) => kept.get(blockKey(b)!),
-      }),
+      sections: made.sections,
+      ...(blocks.length ? { blocks } : {}),
+      ...(notify ? { notify: true } : {}),
+      ...(reminders ? { reminders } : remind === false ? { remind: false } : {}),
+      ...(skip?.length ? { remind_skip: skip } : {}),
     };
   }
 

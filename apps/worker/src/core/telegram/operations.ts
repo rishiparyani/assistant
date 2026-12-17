@@ -403,7 +403,7 @@ export const telegramOperations = [
       "Put up a page for a linked Telegram group and post it there: a message from the bot with an Open button that shows the page inside Telegram. " +
       BLOCKS_HELP +
       REMIND_HELP +
-      " With `notify: true` the bot says in the page's topic, naming who, what people change on the page: a label changed, a thing ticked or unticked, an option picked, an answer given from the page, each in a line of its own at once, and a list's changes in one line once the person has stopped for ten minutes (the same line is rewritten if they carry on soon after). What people picked and ticked comes back in telegram_page_read. Everyone in the group can open it, and nobody outside the group can, so put in it only what the person asked to show the group. `text` is the message's words (the title if left out); `topic_id` posts it in that topic; `pin` asks Telegram to pin the post (the bot must be an admin who may pin; `pinned` says whether it did). Change what it says later with telegram_page_update: the same post and link then show the new words. With `template` (the exact name of one of the group's patterns, from telegram_templates) the page takes its parts and settings from that pattern instead of `blocks`, which is then left out: `at` is the moment at its top (like \"2030-01-31T19:00:00+05:30\", or a date alone) and `place` the place there, and each part of people's own lines starts with what the group's page that lists its other pages has in its part of the same heading; the new page is then its own.",
+      " With `notify: true` the bot says in the page's topic, naming who, what people change on the page: a label changed, a thing ticked or unticked, an option picked, an answer given from the page, each in a line of its own at once, and a list's changes in one line once the person has stopped for ten minutes (the same line is rewritten if they carry on soon after). What people picked and ticked comes back in telegram_page_read. Everyone in the group can open it, and nobody outside the group can, so put in it only what the person asked to show the group. `text` is the message's words (the title if left out); `topic_id` posts it in that topic; `pin` asks Telegram to pin the post (the bot must be an admin who may pin; `pinned` says whether it did). Change what it says later with telegram_page_update: the same post and link then show the new words. With `template` (the exact name of one of the group's patterns, from telegram_templates) the page takes its parts and settings from that pattern instead of `blocks`, which is then left out: `at` is the moment at its top (like \"2030-01-31T19:00:00+05:30\", or a date alone) and `place` the place there, settings given here (`notify`, `remind`, `reminders`, `remind_skip`) go before the pattern's own, and one turned off here is off; and each part of people's own lines starts with what the group's page that lists its other pages has in its part of the same heading; the new page is then its own.",
     kind: "write",
     http: { method: "POST", path: "/telegram/groups/:group_id/pages", status: 201 },
     input: GroupRef.extend({
@@ -416,7 +416,7 @@ export const telegramOperations = [
       text: z.string().trim().min(1).max(1000).nullish(),
       topic_id: Id.nullish(),
       pin: z.boolean().default(false),
-      notify: z.boolean().default(false),
+      notify: z.boolean().optional(),
       remind: z.boolean().optional(),
       reminders: Reminders,
       remind_skip: RemindSkip,
@@ -701,7 +701,7 @@ export const telegramOperations = [
     id: "core.telegram_template_save",
     tool: "telegram_template_save",
     description:
-      "Keep a page of a linked Telegram group as a pattern for new ones, under `name` (a name already taken is written afresh): the page as it stands now with its parts, views, headings, buttons, things to tick, plain lines and settings, but without what belongs to its one occasion: the moment, place, subtitle and picture at its top (its label goes back to the first it may take), its dated things, the rows of its lists and what people wrote for themselves. The page itself is not changed, and later changes to it don't change the pattern.",
+      "Keep a page of a linked Telegram group as a pattern for new ones, under `name` (a name already taken is written afresh): the page as it stands now with its parts, views, headings, buttons, things to tick, plain lines and settings, but without what belongs to its one occasion: the moment, place, subtitle and pictures at its top (its label goes back to the first it may take), its dated things, the rows of its lists and what people wrote for themselves. The page itself is not changed, and later changes to it don't change the pattern.",
     kind: "write",
     http: { method: "PUT", path: "/telegram/groups/:group_id/templates" },
     input: GroupRef.extend({ page_id: Id, name: z.string().trim().min(1).max(60) }),

@@ -514,46 +514,33 @@ export async function postTelegramPage(
 ) {
   const link = await myLink(ctx, i.group_id);
   const group = telegramGroupOf(ctx.objects, link.chat_id);
-  let body: PageBody;
   if (i.template) {
     if (i.blocks?.length || i.sections.length)
       throw new AppError(
         "validation_failed",
         "A page made from a pattern takes its parts from it: leave `blocks` out, and change the page afterwards",
       );
-    // The pattern's own settings stand unless this call says otherwise.
-    const kept = (await group.templateBody(ctx.user.id, { name: i.template, at: i.at, place: i.place })).body;
-    body = pageBody({
-      sections: kept.sections,
-      blocks: kept.blocks,
-      notify: i.notify || kept.notify,
-      remind: i.remind ?? kept.remind,
-      reminders: i.reminders ?? kept.reminders,
-      remind_skip: i.remind_skip ?? kept.remind_skip,
-    });
-  } else {
-    if (i.at || i.place)
-      throw new AppError(
-        "validation_failed",
-        "`at` and `place` go with `template`; without one, write them in the header block",
-      );
-    body = pageBody(i);
-  }
+  } else if (i.at || i.place)
+    throw new AppError(
+      "validation_failed",
+      "`at` and `place` go with `template`; without one, write them in the header block",
+    );
   const out = await group.postPage(
     { userId: ctx.user.id, source: ctx.source },
     {
       title: i.title,
-      body,
+      // (From a pattern the object looks it up itself, and only for a new request.)
+      body: i.template ? { sections: [] } : pageBody(i),
       ...(i.template
         ? {
-            asked: {
-              template: i.template,
-              at: i.at,
-              place: i.place,
-              notify: i.notify,
-              remind: i.remind,
-              reminders: i.reminders,
-              remind_skip: i.remind_skip,
+            from: {
+              name: i.template,
+              ...(i.at ? { at: i.at } : {}),
+              ...(i.place ? { place: i.place } : {}),
+              ...(i.notify === undefined ? {} : { notify: i.notify }),
+              ...(i.remind === undefined ? {} : { remind: i.remind }),
+              ...(i.reminders ? { reminders: i.reminders } : {}),
+              ...(i.remind_skip ? { remind_skip: i.remind_skip } : {}),
             },
           }
         : {}),

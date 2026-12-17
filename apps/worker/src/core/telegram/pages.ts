@@ -335,6 +335,7 @@ export function templateOf(body: PageBody): PageBody {
         place: _place,
         place_url: _url,
         backdrop_url: _back,
+        image_url: _image,
         subtitle: _sub,
         tbc: _tbc,
         label: _label,
