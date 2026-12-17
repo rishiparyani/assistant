@@ -214,7 +214,8 @@ describe("a group's shared song list", () => {
 
   it("hands changes over in parts when there are many", async () => {
     const { list, anu } = await setUp("Many");
-    await runInDurableObject(list, async (o) => {
+    await runInDurableObject(list, async (instance) => {
+      const o = instance as unknown as LibraryObject;
       for (let i = 0; i < 205; i++)
         await o.putGroupSong(anu, `many-${i}-${Math.random()}`, `testmany${String(i).padStart(4, "0")}`, {
           fields: { title: `Test ${i}` },

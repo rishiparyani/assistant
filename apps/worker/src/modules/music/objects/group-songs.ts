@@ -174,7 +174,7 @@ export function putGroupSong(
     if (patch.base_version !== undefined && mark && mark.version > patch.base_version && mark.by_id !== by.id)
       overwrote.push({
         field: f,
-        previous: fields[f] ?? null,
+        previous: (fields[f] ?? null) as GroupSongOverwrite["previous"],
         ...(mark.by ? { by: mark.by } : {}),
         at: mark.at,
       });

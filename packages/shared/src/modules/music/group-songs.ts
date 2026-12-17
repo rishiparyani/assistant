@@ -54,7 +54,8 @@ export type GroupSongPatch = z.infer<typeof GroupSongPatchSchema>;
 /** A field someone else changed after `base_version`, which this write has now replaced. */
 export interface GroupSongOverwrite {
   field: string;
-  previous: unknown;
+  /** What stood there: a text, a number, the tags, or null when it was empty. */
+  previous: string | number | string[] | null;
   by?: string;
   at: string;
 }
