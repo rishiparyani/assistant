@@ -26,6 +26,7 @@ import {
   telegramGuests,
   removeTelegramPage,
   setTelegramPageMoney,
+  telegramFeatures,
   telegramPageMoney,
   setTelegramPageBackdrop,
   telegramPages,
@@ -578,6 +579,16 @@ export const telegramOperations = [
       message: "Give either image_base64 or clear, not both.",
     }),
     handler: (ctx, i) => setTelegramPageBackdrop(ctx, i),
+  }),
+  defineOperation({
+    id: "core.telegram_features",
+    tool: "telegram_features",
+    description:
+      "What people can do on the pages of a linked Telegram group as they stand now: each thing with a name, how it is done in a sentence or two, and the pages that have it, each with a `link` that opens that page inside Telegram on the right view (put it on a button; never build such a link by hand). The bot's /help in the group reads the same list. Use it to explain how something is done, or to post a tip with a button that shows it.",
+    kind: "read",
+    http: { method: "GET", path: "/telegram/groups/:group_id/features" },
+    input: GroupRef,
+    handler: (ctx, i) => telegramFeatures(ctx, i),
   }),
   defineOperation({
     id: "core.telegram_page_money",

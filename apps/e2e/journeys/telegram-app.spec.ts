@@ -2957,6 +2957,87 @@ test("money on a page: what was spent and by whom, each one's part, who sends wh
   await expect(page.locator("body")).not.toContainText("Test trip money");
 });
 
+test("a link that names a view opens the page on it, once; another page opens as ever", async ({ page }) => {
+  await telegram(page);
+  const start = async (param: string) =>
+    page.addInitScript((p) => {
+      const set = () => {
+        const tg = (
+          window as unknown as { Telegram?: { WebApp: { initDataUnsafe: Record<string, unknown> } } }
+        ).Telegram;
+        if (tg) tg.WebApp.initDataUnsafe.start_param = p;
+        else setTimeout(set, 0);
+      };
+      set();
+    }, param);
+  const body = (id: string, title: string) => ({
+    page: {
+      id,
+      title,
+      group: "Test group",
+      updated_at: at(0),
+      others: [{ id: id === "p1" ? "p2" : "p1", title: "Test other page", at: null }],
+      blocks: [
+        { type: "lines", heading: "Test notes", items: ["Test first words"] },
+        { type: "lines", heading: "Test plan", items: ["Test plan words"], tab: "Plan" },
+        { type: "lines", heading: "Test costs", items: ["Test cost words"], tab: "Costs" },
+      ],
+    },
+  });
+  await page.route("**/api/telegram/app/page", async (route) => {
+    const asked = (route.request().postDataJSON() as { page?: string }).page;
+    await route.fulfill({ json: asked === "p2" ? body("p2", "Test second") : body("p1", "Test first") });
+  });
+  await start("n100_01M9XT6RZGJNJ52MBDYBV61V7K_t2");
+  await page.goto("/api/telegram/app");
+  await expect(page.getByRole("tab", { name: /Costs/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("main")).toContainText("Test cost words");
+  // Another view picked stays picked when the page is read again: the link speaks once.
+  await page.getByRole("tab", { name: /Plan/ }).click();
+  await expect(page.locator("main")).toContainText("Test plan words");
+  // Another page of the group opens on its first view: the link named a view of the first only.
+  await page.getByRole("button", { name: /Test group/ }).click();
+  await page
+    .getByRole("dialog", { name: "Pages" })
+    .getByRole("button", { name: /Test other page/ })
+    .click();
+  await expect(page.locator("h1")).toContainText("Test second");
+  await expect(page.locator("main")).toContainText("Test first words");
+  await expect(page.locator("main")).not.toContainText("Test cost words");
+});
+
+test("a link that names a view the page does not have opens its first view", async ({ page }) => {
+  await telegram(page);
+  await page.addInitScript(() => {
+    const set = () => {
+      const tg = (window as unknown as { Telegram?: { WebApp: { initDataUnsafe: Record<string, unknown> } } })
+        .Telegram;
+      if (tg) tg.WebApp.initDataUnsafe.start_param = "n100_01M9XT6RZGJNJ52MBDYBV61V7K_t9";
+      else setTimeout(set, 0);
+    };
+    set();
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test first",
+          group: "Test group",
+          updated_at: at(0),
+          blocks: [
+            { type: "lines", heading: "Test notes", items: ["Test first words"] },
+            { type: "lines", heading: "Test plan", items: ["Test plan words"], tab: "Plan" },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/api/telegram/app");
+  await expect(page.locator("main")).toContainText("Test first words");
+  await expect(page.getByRole("tab", { name: /Plan/ })).toHaveAttribute("aria-selected", "false");
+});
+
 test("amounts not confirmed yet: shown as an estimate, nobody told to pay, confirmed with the final amount", async ({
   page,
 }) => {

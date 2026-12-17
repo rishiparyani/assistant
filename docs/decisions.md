@@ -2095,3 +2095,12 @@ The owner (through another session): "If the rate is not confirmed, it should be
 - Confirming is the change that already existed: one entry in place of the guess (rule 6, nothing edited). On the page a guess has a Confirm button: one tap for a single amount, the final amount written first for a range.
 - From outside Telegram: `telegram_page_money` reads a money part's entries with their ids; `telegram_page_money_set` adds one, puts one in place of another, or takes one back, and asks first (rule 9). A payment between two people stays theirs to mark on the page.
 - Also here: a tap in the same spot right after the tap that closed a sheet is dropped, so the second tap of a double tap on Save no longer opens whatever lay under the button.
+
+## 2026-12-17: One list of what the pages can do
+
+The owner (through another session) approved: "/help builds itself from the features that are live, so it never falls behind again", with how-to answers and tips from the same list.
+
+- `features.ts` holds the list: each thing people can do on a page, with a name, how it is done, and which part of a page offers it. A thing is told only where a page of the group has that part.
+- "/help" in a group adds "On this group's pages you can:" from it (twelve at most).
+- `telegram_features` gives the same to whoever linked the group, each thing with the pages that have it and a link that opens the page on the right view: a page link may end in `_t` and the view's place among the page's own. The page reads that once, for the page the link names; a view that is not there opens the first.
+- A new thing people can do on a page gets a line in this list in the same change. Pictures of each thing come next, made by the journeys on made-up data.

@@ -480,6 +480,13 @@ export async function readTelegramPage(ctx: UserCtx, i: { group_id: string; page
   return { group: { id: link.id, title: link.title }, ...out };
 }
 
+/** What the group's pages offer, how each is done, and a link that opens a page that has it. */
+export async function telegramFeatures(ctx: UserCtx, i: { group_id: string }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).features(ctx.user.id, link.chat_id);
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
 /** A page's money part: its entries with their ids, and the whole in plain words. */
 export async function telegramPageMoney(
   ctx: UserCtx,

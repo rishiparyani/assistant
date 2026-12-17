@@ -3292,7 +3292,13 @@ const SCRIPT = String.raw`
           if (owed.length) return step();
           // What a change sent again answers is the page it was made on, which may not be this one.
           if (r.status === 200 && r.body && r.body.page && (!next || r.body.page.id === (cur || first) || !r.body.page.id)) {
-            if (!first) first = r.body.page.id || null;
+            if (!first) {
+              first = r.body.page.id || null;
+              // A link may name one of the page's views to open on ("_t" and its place among them).
+              var asked = /_t(\d{1,2})$/.exec(tg(function () { return app.initDataUnsafe.start_param; }) || "");
+              var view = asked ? tabsOf(r.body.page)[Number(asked[1]) - 1] : "";
+              if (view && first) tabs[first] = view;
+            }
             if (!(r.body.page.id in tabs)) tabs[r.body.page.id] = tg(function () { return sessionStorage.getItem("tab:" + r.body.page.id); }) || "";
             return answered(r.body.page);
           }
