@@ -101,6 +101,7 @@ import {
   type MoneyPerson,
   type MoneyRow,
   moneyKey,
+  moneySum,
   moneyWords,
   standing,
 } from "./money.ts";
@@ -5696,6 +5697,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
         // The one it stands in place of is gone, or was changed by someone else meanwhile: nothing is guessed at.
         if (ask.was && !old) return "same";
         if (!old && live.length >= MONEY_ENTRIES_MAX) return "closed";
+        // A payment is of something the page, as it stands, says is owed, and no more than that:
+        // marked twice (two taps, two people), the second finds nothing owed and changes nothing.
+        if (add.kind === "pay") {
+          const due = moneySum(kept.people, kept.rows).pay.find(
+            (p) => moneyKey(p.from) === moneyKey(add.who) && moneyKey(p.to) === moneyKey(add.to),
+          );
+          if (!due || add.paise > due.paise) return "same";
+        }
         if (old) {
           if (old.kind !== add.kind) return "closed";
           if (old.what === add.what && old.paise === add.paise && old.who === add.who && old.to === add.to)

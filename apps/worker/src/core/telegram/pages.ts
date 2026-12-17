@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 import { formatINR } from "@assistant/shared";
-import { type MoneyPerson, type MoneyRow, moneySum, moneyWords, standing } from "./money.ts";
+import { type MoneyPerson, type MoneyRow, moneyKey, moneySum, moneyWords, standing } from "./money.ts";
 
 /**
  * Every block may name a `tab`: blocks with the same name are shown together under it, and a
@@ -642,6 +642,13 @@ export function blocksProblem(blocks: PageBlock[]): string | null {
   for (const b of blocks)
     if (b.type === "header" && b.facts && new Set(b.facts.map((f) => factKey(f.label))).size < b.facts.length)
       return "Each of a header's `facts` needs a `label` of its own";
+  for (const b of blocks)
+    if (
+      b.type === "money" &&
+      b.people &&
+      new Set(b.people.map((p) => moneyKey(p.name))).size < b.people.length
+    )
+      return `Each of the people who share "${b.heading}" needs a name of their own`;
   if (blocks.filter((b) => b.type === "polls").length > 1) return "A page has one polls block";
   if (blocks.filter((b) => b.type === "pages").length > 1) return "A page has one pages block";
   if (new Set(blocks.map((b) => ("tab" in b ? b.tab : undefined)).filter(Boolean)).size > 5)

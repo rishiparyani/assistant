@@ -2893,7 +2893,23 @@ test("money on a page: what was spent and by whom, each one's part, who sends wh
   const owe = card.locator(".mrow", { hasText: "sends Test Ada" });
   await expect(owe).toContainText("₹6,17,25,394.50");
   await expectNoSideways(page);
-  await owe.getByRole("button", { name: /^Mark .* as sent$/ }).click();
+  // On a slow connection a second tap is not a second payment: the button waits for the first.
+  let slow = true;
+  await page.route("**/api/telegram/app/money", async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>);
+    if (slow) await new Promise((r) => setTimeout(r, 600));
+    await route.fulfill({
+      json: {
+        page: { id: "p1", title: "Test hill trip", group: "Test group", updated_at: at(0), blocks: [now] },
+      },
+    });
+  });
+  const mark = owe.getByRole("button", { name: /^Mark .* as sent$/ });
+  await mark.click();
+  await expect(mark).toBeDisabled();
+  await mark.click({ force: true });
+  await expect(mark).toBeEnabled();
+  slow = false;
   await expect.poll(() => sent.length).toBe(2);
   expect(sent[1]).toMatchObject({ add: { kind: "pay", paise: 6172539450, who: long, to: "Test Ada" } });
   expect(sent[1]!.id).not.toBe(sent[0]!.id);

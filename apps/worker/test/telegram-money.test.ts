@@ -102,6 +102,13 @@ describe("Telegram groups: money on a page", () => {
       idempotencyKey: "tele-money-1",
     });
     expect(made.status).toBe(201);
+    // Two of one name sharing it would lose a share: refused when the page is written.
+    const twice = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { title: "Hill trip", blocks: [block([{ name: "Test Anu" }, { name: " test  anu " }])] },
+      idempotencyKey: "tele-money-twice",
+    });
+    expect(twice.status).toBe(400);
     const { page } = await json<{ page: { id: string; link: string } }>(made);
     const param = new URL(page.link).searchParams.get("startapp")!;
     fakeMembers.add(`${chat.id}:${ANU.id}`);
@@ -185,7 +192,13 @@ describe("Telegram groups: money on a page", () => {
     // The payment is an entry: marked as sent, both are even; taken back, it is owed again.
     const sent = { add: { kind: "pay", what: "", paise: 50000, who: "Test Biju", to: "Test Anu" } };
     expect((await money(BIJU, { id: "MONEYPAY0001", ...sent })).status).toBe(200);
+    // Marked again under another id (a second tap while the first was on its way, or someone
+    // else marking the same one): nothing is owed any more, so nothing more is kept.
+    expect((await money(ANU, { id: "MONEYPAY0002", ...sent })).status).toBe(200);
+    const more = { add: { kind: "pay", what: "", paise: 50001, who: "Test Anu", to: "Test Biju" } };
+    expect((await money(ANU, { id: "MONEYPAY0003", ...more })).status).toBe(200);
     now = await seen(ANU);
+    expect(now.entries.filter((e) => e.kind === "pay").map((e) => e.id)).toEqual(["MONEYPAY0001"]);
     expect(now.pay).toEqual([]);
     expect(now.why).toBe("even");
     expect((await money(ANU, { id: "MONEYUNDO001", undo: "MONEYPAY0001" })).status).toBe(200);

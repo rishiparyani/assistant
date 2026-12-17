@@ -349,6 +349,7 @@ li:first-child > .pick { border-top: 0; }
 .money .mrow .amt.wait { color: var(--warn); }
 .money .mrow.done { opacity: 0.6; }
 .money .mrow .chip { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--soft); font-size: 14px; font-weight: 600; }
+.money .mrow .chip:disabled { opacity: 0.4; }
 .money .sure { display: flex; gap: 10px; }
 .money .sure .cta { flex: 1 1 0; }
 .ownsheet .chips .chip.on { background: var(--fg); color: var(--bg); }
@@ -965,6 +966,8 @@ const SCRIPT = String.raw`
             moneySend(b, { add: { kind: "pay", what: "", paise: p.amount.paise, who: p.from, to: p.to } });
           });
           done.setAttribute("aria-label", "Mark " + p.amount.text + " from " + p.from + " to " + p.to + " as sent");
+          // While a change is on its way the row is as it was: a second tap would be a second payment.
+          done.disabled = busy;
           r.appendChild(done);
         }
         box.appendChild(r);
@@ -979,6 +982,7 @@ const SCRIPT = String.raw`
         if (b.can_set) {
           var back = btn("Undo", "chip", function () { moneySend(b, { undo: e.id }); });
           back.setAttribute("aria-label", "Take back " + e.amount.text + " from " + e.who + " to " + e.to);
+          back.disabled = busy;
           r.appendChild(back);
         }
         box.appendChild(r);
