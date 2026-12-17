@@ -11,9 +11,11 @@ import {
   type MoneyPerson,
   type MoneyRow,
   type PayDetails,
+  isRough,
   moneyKey,
   moneySum,
   moneyWords,
+  span,
   standing,
 } from "./money.ts";
 
@@ -736,7 +738,16 @@ export interface OtherPage {
   /** The dated things on it, where the page that lists it shows what is next or a calendar. */
   events?: { title: string; at: string; minutes?: number; place?: string }[];
   /** What its money adds up to, in paise, where the page that lists it shows numbers; never for a guest. */
-  money?: { in: number; got: number; out: number; left: number };
+  /** `in_to` and `left_to`: the far end of each where amounts are given as from-to; `rough`: some amount is not confirmed. */
+  money?: {
+    in: number;
+    got: number;
+    out: number;
+    left: number;
+    in_to: number;
+    left_to: number;
+    rough?: boolean;
+  };
 }
 
 /** What a page shows that lives beside it in the group: the polls of its topic, and any poll by its message's id. */
@@ -910,6 +921,8 @@ export type BlockView =
 /** An amount as the page shows it: whole paise, and the words for it. */
 export type Amount = { paise: number; text: string };
 const amount = (paise: number): Amount => ({ paise, text: formatINR(paise) });
+/** A sum that may lie between two ends: the careful end in paise, both in the words. */
+const between = (paise: number, upto: number): Amount => ({ paise, text: span(paise, upto) });
 
 /** A money block as someone in the group sees it; a guest gets only `closed`. */
 export type MoneyView = {
@@ -932,11 +945,17 @@ export type MoneyView = {
           to: string;
           by: string;
           at: string;
+          /** Not confirmed yet; `max` the far end when it is given as from-to; `each`: for each one who shares. */
+          rough?: boolean;
+          max?: Amount;
+          each?: boolean;
         }[];
+        /** With amounts not confirmed, each sum's words read as from-to and `rough` is set. */
         in: Amount;
         got: Amount;
         out: Amount;
         left: Amount;
+        rough?: boolean;
         people: {
           name: string;
           /** Whether they share what is left, and how: by parts, or a set amount. */
@@ -948,7 +967,7 @@ export type MoneyView = {
         }[];
         /** `payable`: the one to be paid has said how; the details are handed only to the one who owes (`payTo`). */
         pay: { from: string; to: string; amount: Amount; payable?: boolean }[];
-        why: "" | "nobody" | "waiting" | "even";
+        why: "" | "nobody" | "rough" | "waiting" | "even";
         /** How the person looking likes to be paid, as they wrote it; null when they wrote nothing. */
         mine?: PayDetails | null;
       }
@@ -1091,17 +1110,21 @@ export function blocksView(
           to: r.to,
           by: r.by_name,
           at: r.at,
+          ...(r.kind !== "pay" && isRough(r) ? { rough: true } : {}),
+          ...((r.max_paise ?? 0) > r.paise ? { max: amount(r.max_paise!) } : {}),
+          ...(r.each ? { each: true } : {}),
         })),
-        in: amount(s.in_paise),
+        in: between(s.in_paise, s.upto.in_paise),
         got: amount(s.got_paise),
-        out: amount(s.out_paise),
-        left: amount(s.left_paise),
+        out: between(s.out_paise, s.upto.out_paise),
+        left: between(s.left_paise, s.upto.left_paise),
+        ...(s.rough ? { rough: true } : {}),
         people: s.people.map((p) => ({
           name: p.name,
           shares: kept.people.some((k) => same(k.name, p.name)),
           parts: p.parts,
           fixed: p.fixed_paise == null ? null : amount(p.fixed_paise),
-          share: amount(p.share_paise),
+          share: between(p.share_paise, p.share_upto_paise),
           owes: amount(p.owes_paise),
         })),
         pay: s.pay.map((x) => ({

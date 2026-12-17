@@ -2064,7 +2064,9 @@ test("dated things: a line through time with the next one counted down, one adde
   expect(sent).toHaveLength(1);
   expect(sent[0]!.add).toMatchObject({ title: "Test practice", minutes: 120, place: "Test Room", ask: true });
   expect(String(sent[0]!.add!.at)).toMatch(/^2030-01-13T\d{2}:\d{2}:00[+-]\d{2}:\d{2}$/);
-  // The same thing at the same moment again: said, not sent.
+  // The same thing at the same moment again: said, not sent. (A tap in the same spot right
+  // after the one that closed the sheet is a double tap and is dropped: a person takes longer.)
+  await page.waitForTimeout(450);
   await open.click();
   await chip.click();
   await sheet.getByLabel("Day").fill("2030-01-13");
@@ -2953,6 +2955,150 @@ test("money on a page: what was spent and by whom, each one's part, who sends wh
   await expect(page.locator("h1")).toContainText("Test hill trip");
   await expect(card).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("Test trip money");
+});
+
+test("amounts not confirmed yet: shown as an estimate, nobody told to pay, confirmed with the final amount", async ({
+  page,
+}) => {
+  await telegram(page, "light");
+  const amt = (paise: number, text: string) => ({ paise, text });
+  const share = amt(950000, "₹9,500 to ₹11,700");
+  const block = {
+    type: "money",
+    key: "pot",
+    heading: "Test trip money",
+    can_set: true,
+    names: [],
+    entries: [
+      {
+        id: "E1",
+        kind: "in",
+        what: "Test prize for the quiz that has a very long name indeed",
+        amount: amt(1000000, "₹10,000"),
+        max: amt(1200000, "₹12,000"),
+        rough: true,
+        each: true,
+        who: "",
+        to: "",
+        by: "Test Ada",
+        at: at(-2),
+      },
+      {
+        id: "E2",
+        kind: "out",
+        what: "Test cab",
+        amount: amt(50000, "₹500"),
+        rough: true,
+        who: "Test Ada",
+        to: "",
+        by: "Test Ada",
+        at: at(-1),
+      },
+    ],
+    in: amt(2000000, "₹20,000 to ₹24,000"),
+    got: amt(0, "₹0"),
+    out: amt(50000, "₹500"),
+    left: amt(1950000, "₹19,500 to ₹23,500"),
+    rough: true,
+    people: ["Test Ada", "Test Bela"].map((name) => ({
+      name,
+      shares: true,
+      parts: 1,
+      fixed: null,
+      share,
+      owes: amt(0, ""),
+    })),
+    pay: [],
+    why: "rough",
+  };
+  const sent: Record<string, unknown>[] = [];
+  const answer = {
+    json: {
+      page: { id: "p1", title: "Test hill trip", group: "Test group", updated_at: at(0), blocks: [block] },
+    },
+  };
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill(answer));
+  await page.route("**/api/telegram/app/money", async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill(answer);
+  });
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".money");
+  await expect(card.locator(".msum")).toContainText("Coming in₹20,000 to ₹24,000");
+  await expect(card.locator(".msum")).toContainText("To share₹19,500 to ₹23,500");
+  await expect(card).toContainText("Some amounts are not confirmed yet, so this is an estimate.");
+  await expect(card).toContainText("₹10,000 to ₹12,000 each");
+  await expect(card).toContainText("Still to come · Not confirmed, tap to confirm");
+  await expect(card).toContainText("Who sends what to whom shows once every amount is confirmed.");
+  await expect(card.getByRole("button", { name: /as sent$/ })).toHaveCount(0);
+  await expectNoSideways(page);
+
+  // A range is confirmed by writing the final amount: one entry in place of the guess, no longer a guess.
+  await card.getByRole("button", { name: /^Change Test prize/ }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByRole("button", { name: "Not confirmed yet" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(sheet.getByRole("button", { name: "For each person" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(sheet.getByLabel("Up to")).toHaveValue("12000");
+  for (const b of await sheet.getByRole("button").all())
+    expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expectNoSideways(page);
+  await sheet.getByLabel("Rupees").fill("11000");
+  await sheet.getByRole("button", { name: "Confirm the amount above" }).dblclick();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toEqual({
+    init_data: expect.any(String),
+    block: "pot",
+    id: expect.stringMatching(/^[0-9A-Z]{20}$/),
+    was: "E1",
+    add: { kind: "in", what: block.entries[0]!.what, paise: 1100000, who: "", each: true },
+  });
+
+  // A single amount that was a guess is confirmed as it stands with one tap.
+  await card.getByRole("button", { name: /^Change Test cab/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm ₹500" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ was: "E2", add: { kind: "out", paise: 50000, who: "Test Ada" } });
+  expect((sent[1]!.add as Record<string, unknown>).rough).toBeUndefined();
+
+  // A new guess: the far end must be more than the near one; money someone holds is never a guess.
+  await card.getByRole("button", { name: "Add something spent" }).click();
+  const add = page.getByRole("dialog", { name: "Something spent" });
+  await expect(add.getByLabel("Up to")).toBeHidden();
+  await add.getByLabel("What it was for").fill("Test food");
+  await add.getByLabel("Rupees").fill("500");
+  await add.getByRole("button", { name: "Not confirmed yet" }).click();
+  await add.getByLabel("Up to").fill("400");
+  await add.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("The second amount must be more than the first.");
+  await add.getByLabel("Up to").fill("800");
+  await add.getByRole("button", { name: "Save" }).dblclick();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]!.add).toEqual({
+    kind: "out",
+    what: "Test food",
+    paise: 50000,
+    who: "Test Ada",
+    rough: true,
+    max_paise: 80000,
+  });
+  // (A person takes longer than a double tap to tap the same spot again.)
+  await page.waitForTimeout(450);
+  await card.getByRole("button", { name: "Add money coming in" }).click();
+  const coming = page.getByRole("dialog", { name: "Money coming in" });
+  await coming.getByLabel("What it is for").fill("Test refund");
+  await coming.getByLabel("Rupees").fill("300");
+  await coming.getByRole("button", { name: "Not confirmed yet" }).click();
+  await coming.getByRole("button", { name: "Test Bela", exact: true }).click();
+  await coming.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Money someone already has is confirmed.");
+  expect(sent).toHaveLength(3);
 });
 
 test("paying from the page: how to pay me, written once; Pay only for the one who owes, with the id and a button", async ({

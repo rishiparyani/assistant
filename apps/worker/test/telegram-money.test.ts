@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { call, json, signUp } from "./http.ts";
 import { fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
 import { ANU, BIJU, hook, link, newChat, said } from "./telegram-kit.ts";
-import { byParts, moneySum, type MoneyRow } from "../src/core/telegram/money.ts";
+import { byParts, moneySum, moneyWords, type MoneyRow } from "../src/core/telegram/money.ts";
 import { plainSections } from "../src/core/telegram/pages.ts";
 
 const APP = "/api/telegram/app";
@@ -82,6 +82,230 @@ describe("money on a page: the sums", () => {
 
     // Nobody to share it: nothing is guessed.
     expect(moneySum([], [row("1", "out", 5000, "Test Anu")]).why).toBe("nobody");
+  });
+});
+
+describe("money on a page: amounts not confirmed yet", () => {
+  it("reads a guess as a guess: from-to, for each person, and nobody told to pay", () => {
+    const three = [{ name: "Test Anu" }, { name: "Test Biju" }, { name: "Test Chitra" }];
+    const fee: MoneyRow = { ...row("1", "in", 1000000, ""), max_paise: 1200000, each: true };
+    const s = moneySum(three, [fee, { ...row("2", "out", 300000, "Test Anu"), max_paise: 600000 }]);
+    // The careful end first: the least coming in, the most spent.
+    expect(s).toMatchObject({ in_paise: 3000000, out_paise: 600000, left_paise: 2400000, rough: true });
+    expect(s.upto).toEqual({ in_paise: 3600000, out_paise: 300000, left_paise: 3300000 });
+    expect(s.people.map((p) => [p.share_paise, p.share_upto_paise])).toEqual([
+      [800000, 1100000],
+      [800000, 1100000],
+      [800000, 1100000],
+    ]);
+    expect(s.why).toBe("rough");
+    expect(s.pay).toEqual([]);
+    // A single amount marked as a guess: one figure, still nobody told to pay.
+    const guess = moneySum(three, [{ ...row("1", "out", 90000, "Test Anu"), rough: true }]);
+    expect(guess).toMatchObject({ out_paise: 90000, rough: true, why: "rough", pay: [] });
+    expect(guess.upto.out_paise).toBe(90000);
+    // The same once confirmed: the page says who sends what.
+    expect(moneySum(three, [row("1", "out", 90000, "Test Anu")]).pay).toHaveLength(2);
+    // One taken back counts for nothing, a guess or not.
+    const back = moneySum(three, [fee, row("3", "undo", 0, "", "1"), row("4", "out", 90000, "Test Anu")]);
+    expect(back).toMatchObject({ rough: false, why: "" });
+    // For each person counts those who share: someone with no part is not a head.
+    const two = moneySum([{ name: "Test Anu" }, { name: "Test Biju", parts: 0 }], [{ ...fee, max_paise: 0 }]);
+    expect(two.in_paise).toBe(1000000);
+    const words = moneyWords("Trip money", three, [fee]).join("\n");
+    expect(words).toContain("₹10,000 to ₹12,000 each (not confirmed)");
+    expect(words).toContain("Coming in: ₹30,000 to ₹36,000");
+    expect(words).toContain("not confirmed yet");
+  });
+});
+
+describe("Telegram groups: amounts not confirmed on a page", () => {
+  it("keeps a guess, tells nobody to pay, and is confirmed by one entry in its place", async () => {
+    const me = await signUp("Test Tele Rough");
+    const { chat, group } = await link(me, newChat("Test Rough Lane"));
+    await hook(said(chat, 990, "I'm here", { from: ANU }));
+    await hook(said(chat, 991, "Me too", { from: BIJU }));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Hill trip",
+        blocks: [
+          {
+            type: "money",
+            id: "pot",
+            heading: "Trip money",
+            people: [{ name: "Test Anu" }, { name: "Test Biju" }],
+          },
+          { type: "header", at: "2031-01-31T19:00:00+05:30" },
+        ],
+      },
+      idempotencyKey: "tele-rough-1",
+    });
+    expect(made.status).toBe(201);
+    const { page } = await json<{ page: { id: string; link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    type Block = {
+      type: string;
+      rough?: boolean;
+      why: string;
+      in: { paise: number; text: string };
+      left: { paise: number; text: string };
+      entries: {
+        id: string;
+        what: string;
+        amount: { paise: number };
+        max?: { paise: number };
+        rough?: boolean;
+        each?: boolean;
+      }[];
+      people: { share: { text: string } }[];
+      pay: unknown[];
+    };
+    const money = async (who: typeof ANU, body: Record<string, unknown>) => {
+      const res = await call(`${APP}/money`, {
+        body: { init_data: await initData(who.id, param, who.first_name), block: "pot", ...body },
+      });
+      if (res.status !== 200) return res.status;
+      return (await json<{ page: { blocks: Block[] } }>(res)).page.blocks.find((b) => b.type === "money")!;
+    };
+    const fee = { kind: "in", what: "Prize", paise: 1000000, who: "" };
+    // A far end that is not more than the near one, and a guess about money someone holds: refused.
+    expect(await money(ANU, { id: "roughbad0001", add: { ...fee, max_paise: 1000000 } })).toBe(404);
+    expect(await money(ANU, { id: "roughbad0002", add: { ...fee, who: "Test Anu", rough: true } })).toBe(404);
+    expect(await money(ANU, { id: "roughbad0003", add: { ...fee, max_paise: "2000000" } })).toBe(404);
+    const first = (await money(ANU, {
+      id: "roughfee0001",
+      add: { ...fee, max_paise: 1200000, each: true },
+    })) as Block;
+    expect(first.rough).toBe(true);
+    expect(first.entries[0]).toMatchObject({ rough: true, each: true, max: { paise: 1200000 } });
+    expect(first.in).toEqual({ paise: 2000000, text: "₹20,000 to ₹24,000" });
+    expect(first.people.map((p) => p.share.text)).toEqual(["₹10,000 to ₹12,000", "₹10,000 to ₹12,000"]);
+    await money(ANU, {
+      id: "roughout0001",
+      add: { kind: "out", what: "Cab", paise: 100000, who: "Test Anu" },
+    });
+    const mid = (await money(BIJU, {
+      id: "roughnoop001",
+      say: undefined,
+      people: undefined,
+      undo: "nothere",
+    })) as Block;
+    expect(mid.why).toBe("rough");
+    expect(mid.pay).toEqual([]);
+    // Nobody is told to pay, so a payment marked meanwhile is kept by nobody.
+    const early = (await money(BIJU, {
+      id: "roughpay0001",
+      add: { kind: "pay", what: "", paise: 50000, who: "Test Biju", to: "Test Anu" },
+    })) as Block;
+    expect(early.entries).toHaveLength(2);
+    // The page that lists it gives the sums as a guess too.
+    const home = await json<{ page: { link: string } }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: { title: "Everything", blocks: [{ type: "pages", heading: "All", numbers: true }] },
+        idempotencyKey: "tele-rough-home",
+      }),
+    );
+    const homeParam = new URL(home.page.link).searchParams.get("startapp")!;
+    const listed = await json<{ page: { blocks: { type: string; pages?: { money?: unknown }[] }[] } }>(
+      await call(`${APP}/page`, { body: { init_data: await initData(ANU.id, homeParam, ANU.first_name) } }),
+    );
+    expect(listed.page.blocks.find((b) => b.type === "pages")!.pages![0]!.money).toMatchObject({
+      in: 2000000,
+      in_to: 2400000,
+      left: 1900000,
+      left_to: 2300000,
+      rough: true,
+    });
+    // Confirmed: one entry in its place, with the final amount, held by someone.
+    const sure = { ...fee, paise: 1100000, each: true, who: "Test Anu" };
+    const done = (await money(BIJU, { id: "roughsure001", was: "roughfee0001", add: sure })) as Block;
+    expect(done.rough).toBeUndefined();
+    expect(done.in).toEqual({ paise: 2200000, text: "₹22,000" });
+    expect(done.entries.find((e) => e.what === "Prize")).toMatchObject({ id: "roughsure001", each: true });
+    expect(done.why).toBe("");
+    expect(done.pay).toHaveLength(1);
+    // The confirming sent again (its answer was lost), and a second person confirming the one
+    // that is no longer there: neither adds anything.
+    const again = (await money(BIJU, { id: "roughsure001", was: "roughfee0001", add: sure })) as Block;
+    const late = (await money(ANU, {
+      id: "roughsure002",
+      was: "roughfee0001",
+      add: { ...sure, paise: 1200000 },
+    })) as Block;
+    expect(again.entries).toHaveLength(2);
+    expect(late.in.paise).toBe(2200000);
+  });
+
+  it("is read and changed from outside Telegram by whoever linked the group, and by nobody else", async () => {
+    const me = await signUp("Test Tele Rough Out");
+    const other = await signUp("Test Tele Rough Other");
+    const { group } = await link(me, newChat("Test Rough Out Lane"));
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Hill trip",
+        blocks: [{ type: "money", id: "pot", heading: "Trip money", people: [{ name: "Test Anu" }] }],
+      },
+      idempotencyKey: "tele-rough-out-1",
+    });
+    const { page } = await json<{ page: { id: string } }>(made);
+    const at = `/api/telegram/groups/${group.id}/pages/${page.id}/money/pot`;
+    type Out = {
+      changed?: boolean;
+      entries: { id: string; amount: string; not_confirmed?: boolean; max_paise?: number }[];
+      lines: string[];
+    };
+    const add = { kind: "in", what: "Prize", amount_paise: 1000000, max_paise: 1200000, each: true };
+    expect((await call(at, { cookie: other.cookie, body: { add }, idempotencyKey: "tro-x" })).status).toBe(
+      404,
+    );
+    expect((await call(at, { cookie: other.cookie })).status).toBe(404);
+    for (const bad of [
+      { add: { ...add, max_paise: 1000000 } },
+      { add, remove: "x" },
+      { replaces: "x" },
+      { add: { kind: "out", what: "Cab", amount_paise: 100 } },
+      { add: { kind: "pay", what: "", amount_paise: 100, who: "Test Anu" } },
+    ])
+      expect((await call(at, { cookie: me.cookie, body: bad, idempotencyKey: "tro-bad" })).status).toBe(400);
+    const one = await json<Out>(
+      await call(at, { cookie: me.cookie, body: { add }, idempotencyKey: "tro-1" }),
+    );
+    expect(one.changed).toBe(true);
+    expect(one.entries).toHaveLength(1);
+    expect(one.entries[0]).toMatchObject({
+      amount: "₹10,000 to ₹12,000 each (not confirmed)",
+      not_confirmed: true,
+    });
+    // The same request again is the same entry.
+    const twice = await json<Out>(
+      await call(at, { cookie: me.cookie, body: { add }, idempotencyKey: "tro-1" }),
+    );
+    expect(twice.entries).toHaveLength(1);
+    const read = await json<Out>(await call(at, { cookie: me.cookie }));
+    expect(read.lines.join("\n")).toContain("not confirmed");
+    const sure = await json<Out>(
+      await call(at, {
+        cookie: me.cookie,
+        body: {
+          add: { kind: "in", what: "Prize", amount_paise: 1100000, each: true },
+          replaces: one.entries[0]!.id,
+        },
+        idempotencyKey: "tro-2",
+      }),
+    );
+    expect(sure.entries).toHaveLength(1);
+    expect(sure.entries[0]).toMatchObject({ amount: "₹11,000 each" });
+    expect(sure.entries[0]!.not_confirmed).toBeUndefined();
+    const off = await json<Out>(
+      await call(at, { cookie: me.cookie, body: { remove: sure.entries[0]!.id }, idempotencyKey: "tro-3" }),
+    );
+    expect(off.entries).toEqual([]);
+    expect((await call(`${at}x`, { cookie: me.cookie })).status).toBe(404);
   });
 });
 
