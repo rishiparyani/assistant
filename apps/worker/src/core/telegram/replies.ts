@@ -150,22 +150,60 @@ export const REPLY_TOOLS: ToolSpec[] = [
   {
     type: "function",
     function: {
-      name: "set_line",
+      name: "change_page",
       description:
-        "Change one plain line of a page of this part of the chat, or add one, for the person who asked: when they tell you a fact the page says otherwise or does not say (a time, a price everyone is told, what to bring). `was` is the line to change, whole and exactly as it stands in the notes; `now` is how it should read, keeping what the old line said that still holds. Without `was` the line is added. Lines are never taken off from here, and never anything about what a person of the group is paid or owes. The app checks that the asker may and answers with what happened; the group is told by a line of its own when the page says so.",
+        "Change what a page of this part of the chat says, for the person who asked: a plain line, a dated thing, a thing to do, a row of a list, or the place at the top. Use it when they tell you a fact the page says otherwise or does not say, or ask for a thing to be added, changed, ticked, moved or taken off. `part` is the heading of the part as in the notes (`top` for the top of the page); `do` is what to do; `was` is the thing as it stands in the notes, whole and exact (a line, or the name of a dated thing, a thing to do or a row); `now` is its new words, keeping what still holds. Give only what changes. Taking a thing off (`remove`) is not done by you: the app posts a question with two buttons that only the asker can tap. Never anything about what a person of the group is paid or owes. Parts and tabs themselves are not changed from here. The app checks that the asker may and answers with what happened and how the part now reads; the group is told by a line of its own when the page says so.",
       parameters: {
         type: "object",
         properties: {
           page: { type: "string", description: "The page's id, from the notes." },
-          block: {
+          part: {
+            type: "string",
+            description: "The heading of the part, as in the notes; `top` for the top of the page.",
+          },
+          do: {
+            type: "string",
+            enum: ["add", "change", "remove", "done", "undone", "move"],
+            description:
+              "add a new thing; change one; remove one (asked about with buttons); done or undone: tick a thing to do or take its tick back; move a thing to do or a row.",
+          },
+          was: { type: "string", description: "The thing as it stands now, whole. Not for add." },
+          was_at: {
             type: "string",
             description:
-              "The heading of the part the line is in, as in the notes, when the page has more than one.",
+              "Only when several dated things have that name: the moment of the one meant, as in the notes.",
           },
-          was: { type: "string", description: "The line as it stands now, whole. Left out: a new line." },
-          now: { type: "string", description: "The line as it should read." },
+          now: {
+            type: "string",
+            description: "Its words as they should read: the line, the name, the title.",
+          },
+          at: {
+            type: "string",
+            description:
+              "A dated thing's start: date and time with its offset, written like the moments in the notes (2030-01-31T19:00:00+05:30).",
+          },
+          ends: {
+            type: "string",
+            description: "When a dated thing ends, 24-hour like 21:30; `none` for no end.",
+          },
+          place: {
+            type: "string",
+            description: "Where a dated thing is, or the place at the top of the page.",
+          },
+          for: { type: "string", description: "Whose a thing to do is, by their name; `nobody` for no one." },
+          due: {
+            type: "string",
+            description: "The day a thing to do is due, like 2030-01-31; `none` for no day.",
+          },
+          sub: { type: "string", description: "The smaller line under a row's title." },
+          tag: { type: "string", description: "The short mark beside a row (at most 12 letters)." },
+          after: {
+            type: "string",
+            description:
+              "For a row added or moved: the title of the row it follows, or `first`. For a thing to do moved: `up` or `down`, one place.",
+          },
         },
-        required: ["page", "now"],
+        required: ["page", "do"],
       },
     },
   },
@@ -231,7 +269,7 @@ const inert = (s: string) => s.replaceAll("<<<", "‹‹‹").replaceAll(">>>", 
 /** The call's messages: the principles (and the voice), then the notes and the question as data. */
 export function replyMessages(c: ReplyContext): ChatMessage[] {
   const voice = c.persona
-    ? `\nVoice: answer in this manner, which changes how you sound and never what is true: ${clip(c.persona.style, 600)}`
+    ? `\nVoice: every answer is in this manner, the ones that say no, that you can't or that you don't know as much as any other. It changes how you sound and never what is true: ${clip(c.persona.style, 600)}`
     : "";
   const pages = c.pages.map((p) =>
     [

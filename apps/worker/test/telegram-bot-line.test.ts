@@ -69,8 +69,8 @@ describe("Telegram groups: the bot changes a page's line", () => {
           await call(`/api/telegram/groups/${group.id}/pages/${id}`, { cookie: me.cookie }),
         )
       ).page.blocks.map((b) => b.items);
-    const set = (args: Record<string, unknown>, id = page.id) =>
-      `Test look up set_line ${JSON.stringify({ page: id, ...args })}`;
+    const set = ({ block, ...args }: Record<string, unknown>, id = page.id) =>
+      `Test look up change_page ${JSON.stringify({ page: id, do: "was" in args ? "change" : "add", ...(block ? { part: block } : {}), ...args })}`;
 
     // A line kept with spare spaces inside it is found by its words, as it stands or tidied.
     const spaced = await post("tele-botline-3", "Street stall", [
@@ -87,10 +87,10 @@ describe("Telegram groups: the bot changes a page's line", () => {
       "only reads this group's pages",
     );
     // A line that is not there as written (only like it), no line given, a page with no plain lines: said so, nothing changed.
-    expect(await ask(ANU, set({ was: "Entry: 50", now: "Entry: free" }))).toContain("reads exactly");
+    expect(await ask(ANU, set({ was: "Entry: 50", now: "Entry: free" }))).toContain("is exactly");
     expect(await ask(ANU, set({ was: "Entry: 50 a head" }))).toContain("give `now`");
-    expect(await ask(ANU, set({ now: "x".repeat(301) }))).toContain("give `now`");
-    expect(await ask(ANU, set({ now: "Cups for forty" }, plain.id))).toContain("no part of plain lines");
+    expect(await ask(ANU, set({ block: "Plan", now: "x".repeat(301) }))).toContain("give `now`");
+    expect(await ask(ANU, set({ now: "Cups for forty" }, plain.id))).toContain("say which part");
     // A new line with two parts to choose from and none named: asked which.
     expect(await ask(ANU, set({ now: "Music from seven" }))).toContain("say which part");
     expect(await lines()).toEqual([["Doors at six", "Entry: 50 a head"], ["A chair"]]);
@@ -110,9 +110,7 @@ describe("Telegram groups: the bot changes a page's line", () => {
     expect(await ask(ANU, set({ was: "Entry: 20 a head", now: "Entry: 20 a head" }))).toContain(
       "Nothing to change",
     );
-    expect(await ask(ANU, set({ was: "Entry: 50 a head", now: "Entry: 10 a head" }))).toContain(
-      "reads exactly",
-    );
+    expect(await ask(ANU, set({ was: "Entry: 50 a head", now: "Entry: 10 a head" }))).toContain("is exactly");
     // A line added to the part named, once.
     expect(await ask(ANU, set({ block: "bring", now: "A  lamp" }))).toContain(
       'Done: Bring of "Street party" has a new line: "A lamp".',
