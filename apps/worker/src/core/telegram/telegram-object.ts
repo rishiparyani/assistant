@@ -768,6 +768,9 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create unique index list_revs_seq_idx on list_revs (seq);
   `,
+  // The best of a page's photos and videos (decision "A page's photos, looked through"): a
+  // mark anyone of the group sets or takes off, for everyone.
+  `alter table page_media add column best integer not null default 0;`,
 ];
 
 /** A list of a page as another app reads it (decision "A list counts its changes"). */
@@ -955,6 +958,8 @@ export type PatternAsk = {
 /** How many patterns for pages a group keeps at most. */
 const TEMPLATES_MAX = 50;
 /** How many other pages a page that lists them reads at most. */
+/** How many photos and videos one request may mark as the best, or unmark. */
+export const MEDIA_BEST_MOST = 200;
 const PAGES_LISTED = 1000;
 /** Of the pages listed, how many of the soonest say what waits on them. */
 const NEEDS_LISTED = 4;
@@ -4471,7 +4476,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private mediaOf(pageId: string, block: string): MediaRow[] {
     return this.sql
       .exec<MediaRow>(
-        `select id, block, who, name, file_name, mime, size, at from page_media
+        `select id, block, who, name, file_name, mime, size, at, best from page_media
          where page_id = ? and block = ? and state = 'ready' and deleted_at is null order by id desc`,
         pageId,
         block,
@@ -4637,6 +4642,44 @@ export class TelegramGroupObject extends DurableObject<Env> {
     this.tellSoon();
     // Asked again (the first answer was lost): the file is put in the bin again, which is harmless.
     return { page: this.pageSeen(pageId, viewer.tgId)!, drive: row.drive_id };
+  }
+
+  /**
+   * Some of a page's photos and videos marked as its best, or the mark taken off: by anyone
+   * of the group who is not a guest, for everyone. Ones no longer there are passed over; said
+   * twice, it stands as it stood. Null for every "no".
+   */
+  async mediaBest(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ids: string[],
+    on: boolean,
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaBest(pageId, viewer, ids, on);
+    if (!(await this.pageFor(pageId, viewer.tgId)) || !this.mayEdit(viewer.tgId)) return null;
+    let changed = 0;
+    for (const id of ids.slice(0, MEDIA_BEST_MOST))
+      changed += this.sql.exec(
+        `update page_media set best = ?1 where id = ?2 and page_id = ?3 and state = 'ready' and deleted_at is null and best <> ?1`,
+        on ? 1 : 0,
+        id,
+        pageId,
+      ).rowsWritten
+        ? 1
+        : 0;
+    if (changed)
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        {
+          action: "telegram.page_media_best",
+          entityType: "telegram_page",
+          entityId: pageId,
+          after: { on, count: changed },
+        },
+      );
+    return this.pageSeen(pageId, viewer.tgId);
   }
 
   /** The Drive file behind something on a page, for the route that passes its bytes on. */
