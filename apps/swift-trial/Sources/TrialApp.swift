@@ -139,12 +139,17 @@ struct ChatScreen: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(asked == 0 ? ["When's dinner?", "Who's coming?"] : ["Who's missing?", "Move it to Friday"], id: \.self) { chip in
-                            Button(chip) { send(chip) }
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Color.soft, in: Capsule())
-                                .foregroundStyle(.primary)
+                            // The whole 44-point-high area takes the tap; the pill drawn inside it is smaller.
+                            Button { send(chip) } label: {
+                                Text(chip)
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.soft, in: Capsule())
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .foregroundStyle(.primary)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -164,6 +169,8 @@ struct ChatScreen: View {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 34))
                         .symbolRenderingMode(.hierarchical)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
                 .accessibilityLabel("Send")
@@ -364,19 +371,23 @@ struct DinnerCard: View {
                         .padding(.vertical, 8)
                         .background((mine == .yes ? Color.good : Color.secondary).opacity(0.14), in: Capsule())
                     Spacer()
-                    Button("Change") { set(nil) }
-                        .font(.subheadline)
+                    Button { set(nil) } label: {
+                        Text("Change")
+                            .font(.subheadline)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
                 }
                 .transition(.blurReplace)
             } else {
                 HStack(spacing: 8) {
                     Button { set(.yes) } label: {
-                        Text("I'm in").fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 10)
+                        Text("I'm in").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .background(Color.plum, in: Capsule())
                     .foregroundStyle(Color.onPlum)
                     Button { set(.no) } label: {
-                        Text("Can't").fontWeight(.medium).padding(.horizontal, 18).padding(.vertical, 10)
+                        Text("Can't").fontWeight(.medium).padding(.horizontal, 18).frame(minHeight: 44)
                     }
                     .background(Color.soft, in: Capsule())
                     .foregroundStyle(.primary)
