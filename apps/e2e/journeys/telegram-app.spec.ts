@@ -700,7 +700,13 @@ test("a time still to be confirmed says so, and is set from the page by those wh
   let can = true;
   const withTime = () => {
     const p = big(new Set());
-    Object.assign(p.blocks[0]!, { at, can_time: can, ...(tbc ? { tbc: true } : { time_open: true }) });
+    Object.assign(p.blocks[0]!, {
+      at,
+      place: "Ground floor hall, Test Towers",
+      can_time: can,
+      facts: [{ label: "Bring", text: "Your own mug" }],
+      ...(tbc ? { tbc: true } : { time_open: true }),
+    });
     return p;
   };
   await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: withTime() } }));
@@ -718,6 +724,19 @@ test("a time still to be confirmed says so, and is set from the page by those wh
   await expect(set).toContainText("To be confirmed");
   expect((await set.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expectNoSideways(page);
+  // The things to press under the title sit apart from each other and start where the title
+  // starts (they overlapped by a few pixels and stuck out to the left).
+  const rows = await page.evaluate(() =>
+    [...document.querySelectorAll(".hero h1, .hero .fact, .hero .badge")].map((e) => {
+      const r = e.getBoundingClientRect();
+      return { left: Math.round(r.left), top: r.top, bottom: r.bottom };
+    }),
+  );
+  expect(rows.length).toBe(4);
+  for (const [i, r] of rows.entries()) {
+    expect(r.left).toBe(rows[0]!.left);
+    if (i) expect(r.top - rows[i - 1]!.bottom).toBeGreaterThanOrEqual(6);
+  }
   await set.click();
   const sheet = page.getByRole("dialog", { name: "Set the time" });
   // The time as the page has it, on the page's own clock.
