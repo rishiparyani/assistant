@@ -956,6 +956,8 @@ export type PatternAsk = {
 const TEMPLATES_MAX = 50;
 /** How many other pages a page that lists them reads at most. */
 const PAGES_LISTED = 1000;
+/** Of the pages listed, how many of the soonest say what waits on them. */
+const NEEDS_LISTED = 4;
 const HELP_GAP_MS = 10_000;
 const REPLY_DOWN = "I can't answer just now. Please try again in a while.";
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
@@ -1067,6 +1069,8 @@ export interface PageSeen {
   group: string;
   /** The group's other pages that are up (newest first), to move between them: the moment each counts down to, if any. */
   others: OtherPage[];
+  /** The group's page that lists the others, where this is not it: the way back from any page. */
+  home?: { id: string; title: string };
   sections: PageBody["sections"];
   blocks: BlockView[];
   /** Its reminders as they stand (pages.ts), where it has a moment; `can_set`: this person may add and take off. */
@@ -4091,11 +4095,43 @@ export class TelegramGroupObject extends DurableObject<Env> {
         listed.push({ ...plain, ...(events.length ? { events } : {}), ...(money ? { money } : {}) });
         return plain;
       });
+    // What waits on the pages still to come, for the person looking: the soonest few only,
+    // each read as the page itself would show it to them.
+    if (wants && viewer !== null) {
+      const from = Date.now() - 12 * 3600_000;
+      const soon = listed
+        .filter((p) => p.at && Date.parse(p.at) > from)
+        .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!))
+        .slice(0, NEEDS_LISTED);
+      for (const p of soon) {
+        const seen = this.pageSeen(p.id, viewer);
+        if (!seen || seen.blocks.some((b) => b.type === "pages")) continue;
+        const needs = { todo: 0, ask: 0, waiting: 0 };
+        for (const b of seen.blocks) {
+          if (b.type === "checklist") needs.todo += b.items.filter((i) => !i.done).length;
+          if (b.type === "polls")
+            for (const q of b.polls) {
+              if (q.waiting_me) needs.ask += 1;
+              needs.waiting += q.waiting.length;
+            }
+        }
+        if (needs.todo || needs.ask || needs.waiting) p.needs = needs;
+      }
+    }
+    const lists = wants
+      ? null
+      : this.sql
+          .exec<{ id: string; title: string }>(
+            `select id, title from pages where deleted_at is null and id <> ? and body like '%"type":"pages"%' order by id desc limit 1`,
+            pageId,
+          )
+          .toArray()[0];
     return {
       id: pageId,
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
       others,
+      ...(lists ? { home: { id: lists.id, title: lists.title } } : {}),
       sections: body.sections,
       // Where the page has a moment to remind of: its reminders, and whether this person may change them.
       ...(remindTargets(body).length

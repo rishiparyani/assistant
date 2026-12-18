@@ -175,6 +175,8 @@ select.clock { appearance: none; -webkit-appearance: none; font-size: 17px; }
 input.clock, select.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 600 20px var(--body); }
 .crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
+.crumb.back { padding-left: 10px; }
+.crumb.back .ic { transform: rotate(90deg); }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
 .pill.calm { background: var(--tint); color: var(--accent); }
 .hero > * { position: relative; }
@@ -383,6 +385,20 @@ li:first-child > .pick { border-top: 0; }
 .upnext .line .tx, .cal .line .tx { overflow-wrap: anywhere; }
 .upnext .line.first .tx b { font: 700 19px/1.2 var(--display); letter-spacing: -0.01em; }
 .upnext .line .here { max-width: 40%; text-align: right; }
+.nextup { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; margin: 0 0 12px; padding: 18px 18px 16px; border: 0; border-radius: 26px; background: var(--poster, #23164a); color: #fff; font: inherit; text-align: left; cursor: pointer; box-shadow: var(--shadow); transition: transform 0.12s ease-out; }
+.nextup:active { transform: scale(0.98); }
+.nextup > * { pointer-events: none; }
+.nextup .nh { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.nextup .nh small { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.7; }
+.nextup > b { font: 800 26px/1.12 var(--display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.nextup .when { font-size: 14px; opacity: 0.82; overflow-wrap: anywhere; }
+.nextup .needs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.nextup .need { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 4px 11px; border-radius: 15px; background: rgba(255, 255, 255, 0.13); font-size: 13px; font-weight: 600; }
+.nextup .need.hot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #ffc94d; }
+.nextup .nf { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.16); }
+.nextup .left { font: 800 20px var(--display); letter-spacing: -0.01em; }
+.nextup .open { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 18px; background: #fff; color: #23164a; font-size: 14px; font-weight: 700; }
+.nextup .open .ic { width: 16px; height: 16px; }
 .cal .calh { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; }
 .cal .calh h2 { flex: 1 1 auto; margin: 0; justify-content: center; font-size: 18px; }
 .cal .step { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 22px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; }
@@ -1849,14 +1865,49 @@ const SCRIPT = String.raw`
     });
     return out.sort(function (a, c) { return a.at - c.at; });
   }
+  var held = null;
   function upNext(b) {
     var now = Date.now();
     var soon = moments(b).filter(function (m) { return m.at.getTime() + (m.minutes ? m.minutes * 60000 : 6 * 3600000) > now; });
-    var box = card("Up next");
+    // The next page with a day of its own, large: how long is left, and what waits on it.
+    var lead = soon.filter(function (m) { return m.main; })[0] || null;
+    var out = [];
+    if (lead) {
+      var p = lead.page, big = btn(null, "nextup", function () { haptic("tap"); go(p.id); });
+      var hd = el("div", null, "nh");
+      hd.appendChild(el("small", "Next"));
+      if (p.label) hd.appendChild(el("span", p.label, "pill"));
+      big.appendChild(hd);
+      big.appendChild(el("b", p.title));
+      var when = [lead.at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + clockOf(lead.at)];
+      if (p.place) when.push(p.place);
+      big.appendChild(el("span", when.join(" · "), "when"));
+      var rest = until(lead.at), foot = el("div", null, "nf");
+      foot.appendChild(el("span", rest ? rest.text : "Under way", "left"));
+      var go2 = el("span", "Open", "open");
+      go2.appendChild(icon("arrow"));
+      foot.appendChild(go2);
+      var nd = p.needs || null, asks = el("div", null, "needs");
+      function need(text, hot) { var n = el("span", text, "need" + (hot ? " hot" : "")); asks.appendChild(n); }
+      if (nd && nd.ask) need(nd.ask === 1 ? "Your answer is awaited" : nd.ask + " questions await your answer", true);
+      if (nd && nd.todo) need(nd.todo + (nd.todo === 1 ? " thing to do" : " things to do"), true);
+      if (nd && nd.waiting) need(nd.waiting + (nd.waiting === 1 ? " person hasn't answered" : " people haven't answered"), false);
+      if (!asks.firstChild && nd === null) need("Nothing waits on you", false);
+      big.appendChild(asks);
+      big.appendChild(foot);
+      out.push(big);
+      soon = soon.filter(function (m) { return m !== lead; });
+    }
+    var box = card(lead ? "Coming up" : "Up next");
     box.className += " upnext";
-    if (!soon.length) { box.appendChild(el("p", "Nothing coming up.", "by")); return box; }
-    soon.slice(0, 3).forEach(function (m, i) {
-      var r = btn(null, "line" + (i ? "" : " first"), function () { haptic("tap"); go(m.page.id); });
+    if (!soon.length) {
+      if (lead) return out;
+      box.appendChild(el("p", "Nothing coming up.", "by"));
+      return [box];
+    }
+    out.push(box);
+    soon.slice(0, lead ? 4 : 3).forEach(function (m, i) {
+      var r = btn(null, "line" + (i || lead ? "" : " first"), function () { haptic("tap"); go(m.page.id); });
       var d = el("div", null, "date");
       d.appendChild(el("span", m.at.toLocaleDateString([], { month: "short" })));
       d.appendChild(el("b", String(m.at.getDate())));
@@ -1872,7 +1923,7 @@ const SCRIPT = String.raw`
       if (left) r.appendChild(el("span", left.text, "here"));
       box.appendChild(r);
     });
-    return box;
+    return out;
   }
   var calAt = null, calDay = "";
   function dayKey(d) { return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()); }
@@ -2580,7 +2631,7 @@ const SCRIPT = String.raw`
     if (b.type === "own") return [own(b)];
     if (b.type === "money") return money(b);
     if (b.type === "polls") return polls(b);
-    if (b.type === "pages") return (b.next ? [upNext(b)] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : [], b.tips && b.tips.length ? [tips(b)] : []);
+    if (b.type === "pages") return (b.next ? upNext(b) : []).concat(held ? [held] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : [], b.tips && b.tips.length ? [tips(b)] : []);
     if (b.type === "events") return [events(b)];
     if (b.type === "media") return [media(b)];
     if (b.type === "button" && /^https:\/\//.test(b.url)) {
@@ -2613,10 +2664,18 @@ const SCRIPT = String.raw`
     if (at && isNaN(at)) at = null;
     var many = (page.others || []).length;
     var top = el("div", null, "topbar");
-    var crumb = many ? btn(null, "crumb", function () { haptic("tap"); pages(true); }) : el("div", null, "crumb");
+    // The way around: from any page, back to the one that lists them all; on that one the
+    // name alone (its list is the page). A group with no such page keeps the list in a sheet.
+    var home = page.home || null, lists = (page.blocks || []).some(function (b) { return b.type === "pages"; });
+    var crumb = home ? btn(null, "crumb back", function () { haptic("tap"); go(home.id); })
+      : many && !lists ? btn(null, "crumb", function () { haptic("tap"); pages(true); }) : el("div", null, "crumb");
+    if (home) {
+      crumb.appendChild(icon("chev"));
+      crumb.setAttribute("aria-label", "Back to " + (page.group || home.title));
+    }
     crumb.appendChild(el("i", initials(page.group || "?")));
-    crumb.appendChild(el("span", (page.group || "") + (many ? " · " + (many + 1) + " pages" : "")));
-    if (many) crumb.appendChild(icon("chev"));
+    crumb.appendChild(el("span", (page.group || "") + (many && !home && !lists ? " · " + (many + 1) + " pages" : "")));
+    if (many && !home && !lists) crumb.appendChild(icon("chev"));
     top.appendChild(crumb);
     if (small && at) {
       var eta = el("span", "", "eta");
@@ -3446,7 +3505,9 @@ const SCRIPT = String.raw`
             pickTab(v.name);
           }, vi === 0 && full % 2 === 1 && full > 1));
         });
-        pane.appendChild(tiles);
+        // On the page that lists the others, what is next comes before the tiles.
+        if (blocks.some(function (b, i) { return b.type === "pages" && b.next && sec[i] === sel; })) held = tiles;
+        else pane.appendChild(tiles);
       }
       (page.sections || []).forEach(function (s) { pane.appendChild(lines(s)); });
     }
@@ -3454,6 +3515,7 @@ const SCRIPT = String.raw`
       if (b.type === "header" || sec[i] !== sel) return;
       drawBlock(b).forEach(function (x) { pane.appendChild(x); });
     });
+    held = null;
     if (sel === SET) {
       var sh = el("div", null, "sethead");
       sh.appendChild(el("h2", "Settings"));

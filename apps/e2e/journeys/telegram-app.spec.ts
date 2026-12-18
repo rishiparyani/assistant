@@ -1050,7 +1050,9 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   await page.goto("/api/telegram/app");
   const tiles = page.locator(".tile");
   // More views than the five that may be named: a part with a heading is one by itself.
-  await expect(tiles.locator(".k")).toHaveText(["Plan", ...names, "Who I am bringing"]);
+  // The ones with nothing in them yet come last.
+  const filled = ["Plan", "Order", "Who I am bringing"];
+  await expect(tiles.locator(".k")).toHaveText([...filled, ...names.filter((n) => !filled.includes(n))]);
   const look = () =>
     tiles.evaluateAll((all) =>
       all.map((t) => {
@@ -1075,9 +1077,11 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
     expect(t.left).toBeGreaterThanOrEqual(0);
     expect(t.right).toBeLessThanOrEqual(390);
   }
-  // Two across.
-  expect(seen[0]!.top).toBe(seen[1]!.top);
-  expect(seen[2]!.top).toBeGreaterThan(seen[0]!.top);
+  // Two across; three with something in them leave an odd one out, so the first takes the whole width.
+  expect(seen[0]!.w).toBeGreaterThan(300);
+  expect(seen[1]!.top).toBe(seen[2]!.top);
+  expect(seen[1]!.top).toBeGreaterThan(seen[0]!.top);
+  expect(seen[3]!.top).toBe(seen[4]!.top);
   // What each holds, in a few words; an empty one says so.
   const tile = (name: string) => page.locator(".tile", { hasText: name });
   await expect(tile("Plan")).toContainText("Doors at six");
@@ -1086,8 +1090,8 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   await expect(tile("Order")).toContainText("From Test soup to Test rice");
   await expect(tile("Who I am bringing")).toContainText("3 in all");
   await expect(tile("Who I am bringing")).toContainText("From Test Ada, Test Bela");
-  await expect(tile("Needs")).toContainText("Nothing added yet");
-  await expect(tile("Photos")).toContainText("Nothing added yet");
+  await expect(tile("Needs")).toContainText("Empty");
+  await expect(tile("Photos")).toContainText("Empty");
   await expect(page.locator(".tile.due")).toHaveCount(0);
   // The link out is pressed, not read: it is in the top, not a tile and not under them.
   const seat = page.locator(".hero").getByRole("button", { name: "Book a seat" });
@@ -3695,6 +3699,69 @@ test("paying from the page: how to pay me, written once; Pay only for the one wh
   await expect(page.getByRole("link", { name: "Open a UPI app" })).toHaveCount(0);
 });
 
+test("the way around: the next page opened from the one that lists them, and one tap back from it", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  await page.clock.install({ time: NOW });
+  const home = {
+    page: {
+      id: "H",
+      title: "Test street",
+      group: "Test group",
+      others: [{ id: "P1", title: "Test fair", at: at(50 * HOUR) }],
+      sections: [],
+      updated_at: at(0),
+      blocks: [
+        { type: "pages", next: true, pages: [{ id: "P1", title: "Test fair", at: at(50 * HOUR) }] },
+        { type: "lines", heading: "Test notes", tab: "Notes", items: ["Test line"] },
+      ],
+    },
+  };
+  const fair = {
+    page: {
+      id: "P1",
+      title: "Test fair",
+      group: "Test group",
+      others: [{ id: "H", title: "Test street", at: null }],
+      home: { id: "H", title: "Test street" },
+      sections: [],
+      updated_at: at(0),
+      blocks: [{ type: "header", at: at(50 * HOUR) }],
+    },
+  };
+  await page.route("**/api/telegram/app/page", async (route) => {
+    const id = (route.request().postDataJSON() as { page?: string }).page;
+    await route.fulfill({ json: id === "P1" ? fair : home });
+  });
+  await page.goto("/api/telegram/app");
+  // The page that lists them: its name alone at the top (nothing to open there), what is
+  // next first, and its own tiles under that.
+  const crumb = page.locator(".crumb");
+  await expect(crumb).toHaveText("TGTest group");
+  expect(await crumb.evaluate((e) => e.tagName)).toBe("DIV");
+  const big = page.locator(".nextup");
+  await expect(big.locator("b")).toHaveText("Test fair");
+  expect((await big.boundingBox())!.y).toBeLessThan((await page.locator(".tile").first().boundingBox())!.y);
+  await big.click();
+  await expect(page.locator(".hero h1")).toHaveText("Test fair");
+  // From any other page: one tap back, no list in between.
+  const back = page.getByRole("button", { name: "Back to Test group" });
+  expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await back.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".hero h1")).toHaveText("Test street");
+  // Tapped twice quickly: it opens once, and the way back still works.
+  await big.dblclick();
+  await expect(page.locator(".hero h1")).toHaveText("Test fair");
+  await back.click();
+  await expect(page.locator(".hero h1")).toHaveText("Test street");
+  await expectNoSideways(page);
+  expect(errors).toEqual([]);
+});
+
 test("the page that lists the others: what comes next, a month to look through, and the numbers", async ({
   page,
 }) => {
@@ -3713,6 +3780,7 @@ test("the page that lists the others: what comes next, a month to look through, 
         { title: "Test run-through", at: at(-2 * HOUR), minutes: 60 },
       ],
       money: { in: 123456700, got: 100000000, out: 20000000, left: 103456700 },
+      needs: { todo: 2, ask: 1, waiting: 3 },
     },
     {
       id: "P2",
@@ -3748,8 +3816,20 @@ test("the page that lists the others: what comes next, a month to look through, 
   await page.goto("/api/telegram/app");
 
   // Up next: the three soonest of the pages' moments and the things on them; one over is not there.
+  // The next page with a day of its own stands large, with what waits on it for this person;
+  // the things before and after it are listed under it.
+  const big = page.locator(".nextup");
+  await expect(big.locator("b")).toHaveText(long);
+  await expect(big).toContainText("Maybe");
+  await expect(big).toContainText("Test Square");
+  await expect(big).toContainText("In 8 days, 7 h");
+  await expect(big.locator(".need")).toHaveText([
+    "Your answer is awaited",
+    "2 things to do",
+    "3 people haven't answered",
+  ]);
   const next = page.locator(".upnext");
-  await expect(next.locator(".line .tx b")).toHaveText(["Test set-up", long]);
+  await expect(next.locator(".line .tx b")).toHaveText(["Test set-up"]);
   await expect(next.locator(".line").first()).toContainText("In 1 day, 5 h");
   await expect(next.locator(".line").first()).toContainText("Test Hall");
   await expectNoSideways(page);

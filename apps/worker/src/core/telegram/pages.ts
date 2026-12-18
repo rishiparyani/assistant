@@ -841,6 +841,8 @@ export interface OtherPage {
     left_to: number;
     rough?: boolean;
   };
+  /** What waits on it, for the person looking (the soonest few only): things to do not done, questions they have not answered, and how many others have not. */
+  needs?: { todo: number; ask: number; waiting: number };
 }
 
 /** What a page shows that lives beside it in the group: the polls of its topic, and any poll by its message's id. */

@@ -1290,6 +1290,68 @@ describe("Telegram groups: pages", () => {
     expect((await at(two.id)).status).toBe(404);
   });
 
+  it("says on the page that lists the others what waits on the ones to come, and gives every other page the way back to it", async () => {
+    const me = await signUp("Test Tele Page Needs");
+    const { chat, group } = await link(me, newChat("Test Needs Flat"));
+    const post = async (key: string, title: string, blocks: Record<string, unknown>[]) =>
+      (
+        await json<{ page: Page }>(
+          await postPage(me.cookie, group.id, key, { title, sections: undefined, blocks }),
+        )
+      ).page;
+    const home = await post("tele-needs-home", "Test street", [{ type: "pages", next: true }]);
+    const soon = await post("tele-needs-1", "Test picnic", [
+      { type: "header", at: "2030-01-31T19:00:00+05:30" },
+      { type: "checklist", heading: "To bring", items: ["Plates", "Lemonade"] },
+    ]);
+    const gone = await post("tele-needs-2", "Test clean-up", [
+      { type: "header", at: "2020-01-31T19:00:00+05:30" },
+      { type: "checklist", heading: "To bring", items: ["Gloves"] },
+    ]);
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    type Shown = { page: { home?: unknown; blocks: { type: string; pages?: Record<string, unknown>[] }[] } };
+    const see = async (p: Page, page?: string) =>
+      (
+        await json<Shown>(
+          await call(`${APP}/page`, {
+            body: { init_data: await initData(ANU.id, paramOf(p.link), { name: "Test Anu" }), page },
+          }),
+        )
+      ).page;
+    const listed = async () => (await see(home)).blocks.find((b) => b.type === "pages")!.pages!;
+    // Two things to do on the one to come; the one gone by says nothing.
+    expect(await listed()).toEqual([
+      { id: gone.id, title: "Test clean-up", at: "2020-01-31T19:00:00+05:30" },
+      {
+        id: soon.id,
+        title: "Test picnic",
+        at: "2030-01-31T19:00:00+05:30",
+        needs: { todo: 2, ask: 0, waiting: 0 },
+      },
+    ]);
+    // One ticked there: one left, the next time the list is looked at; both ticked: nothing waits.
+    const tick = async (item: string, seq: number) =>
+      call(`${APP}/mark`, {
+        body: {
+          init_data: await initData(ANU.id, paramOf(soon.link), { name: "Test Anu" }),
+          block: "To bring",
+          item,
+          on: true,
+          seq,
+        },
+      });
+    expect((await tick("Plates", 1)).status).toBe(200);
+    expect((await listed())[1]).toMatchObject({ needs: { todo: 1, ask: 0, waiting: 0 } });
+    expect((await tick("Lemonade", 2)).status).toBe(200);
+    expect((await listed())[1]).not.toHaveProperty("needs");
+    // Every other page knows the way back; the page that lists them has none to itself.
+    expect((await see(soon)).home).toEqual({ id: home.id, title: "Test street" });
+    expect((await see(home)).home).toBeUndefined();
+    // That page taken down: no way back is offered to it.
+    await call(`/api/telegram/groups/${group.id}/pages/${home.id}`, { method: "DELETE", cookie: me.cookie });
+    expect((await see(soon)).home).toBeUndefined();
+  });
+
   it("lists the group's other pages on a page that asks for it, as their tops read now, and offers that page first", async () => {
     const me = await signUp("Test Tele Page Lists");
     const { chat, group } = await link(me, newChat("Test Lists Flat"));
