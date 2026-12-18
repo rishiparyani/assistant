@@ -83,7 +83,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 button.pill { min-height: 44px; padding: 3px 9px 3px 14px; border-radius: 22px; gap: 4px; }
 button.pill .ic { width: 16px; height: 16px; }
 .line.pick b { flex: 1 1 auto; font-weight: 600; }
-button.fact.set { align-self: flex-start; align-items: center; min-height: 44px; margin: -6px -10px; padding: 6px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.12); color: inherit; text-align: left; flex-wrap: wrap; }
+button.fact.set { align-self: flex-start; align-items: center; max-width: 100%; min-height: 44px; margin: 0; padding: 6px 14px; border-radius: 22px; background: rgba(255, 255, 255, 0.12); color: inherit; text-align: left; flex-wrap: wrap; }
 button.fact.set .ic { margin-top: 0; }
 .tbc { padding: 2px 8px; border-radius: 9px; background: var(--lit); color: var(--onlit); font-size: 11px; font-weight: 700; letter-spacing: 0.02em; }
 .rem .line .ic { color: var(--muted); }
@@ -176,7 +176,7 @@ input.clock, select.clock { display: block; width: 100%; min-height: 56px; margi
 .hero .shade { position: absolute; inset: 0; background: linear-gradient(rgba(20, 12, 44, 0.74), rgba(20, 12, 44, 0.9)); }
 .hero img { display: block; width: 100%; max-height: 180px; object-fit: cover; border-radius: 18px; margin: 0 0 16px; }
 .sub { margin-top: 8px; font-size: 16px; opacity: 0.85; }
-.facts { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+.facts { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .fact { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; }
 .fact .ic { margin-top: 2px; width: 18px; height: 18px; opacity: 0.8; }
 .badges { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }

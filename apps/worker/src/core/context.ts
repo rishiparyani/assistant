@@ -8,7 +8,7 @@ import { getAuth } from "./auth/auth.ts";
 import { AppError } from "./errors.ts";
 import { decryptSecret, deriveSecret, encryptSecret } from "./crypto.ts";
 import { hashToken } from "./tokens.ts";
-import type { UserCreatedHook } from "./module.ts";
+import type { MemberApp, UserCreatedHook } from "./module.ts";
 import type { KeyedProvider, AiSettings } from "./assistant/models.ts";
 import { googleApp, type GoogleApp } from "./connectors/google-app.ts";
 
@@ -134,6 +134,7 @@ export type AppEnv = {
     moduleIds: readonly string[];
     userCreated: readonly UserCreatedHook[];
     moduleSchemas: Record<string, unknown>;
+    memberApps: readonly MemberApp[];
   };
 };
 

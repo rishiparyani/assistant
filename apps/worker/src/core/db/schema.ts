@@ -266,3 +266,57 @@ export const telegramLinkCodes = sqliteTable(
     index("telegram_link_codes_expires_idx").on(t.expiresAt),
   ],
 );
+
+/**
+ * A person in a linked Telegram group signing in to a phone app of this one (decision "A
+ * member's own key"). They have no account here: Telegram says who they are. A code is asked
+ * for from the bot and used once within ten minutes; only its hash is kept.
+ */
+export const telegramMemberCodes = sqliteTable(
+  "telegram_member_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    tgId: text("tg_id").notNull(),
+    name: text("name").notNull(),
+    /** Which phone app the code is for (the module's id). */
+    app: text("app").notNull(),
+    expiresAt: text("expires_at").notNull(),
+  },
+  (t) => [
+    index("telegram_member_codes_tg_idx").on(t.tgId),
+    index("telegram_member_codes_expires_idx").on(t.expiresAt),
+  ],
+);
+
+/** The key a phone holds after the code: looked up by its hash, never kept as written. */
+export const telegramMemberTokens = sqliteTable(
+  "telegram_member_tokens",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    tgId: text("tg_id").notNull(),
+    name: text("name").notNull(),
+    app: text("app").notNull(),
+    device: text("device").notNull(),
+    createdAt: text("created_at").notNull(),
+    /** The day it was last used (written at most once a day). */
+    lastUsedDay: text("last_used_day"),
+  },
+  (t) => [index("telegram_member_tokens_tg_idx").on(t.tgId)],
+);
+
+/**
+ * The groups a member asked to sign in from: Telegram gives a bot no list of a person's
+ * groups. Written when they send the command there, once per person and group.
+ */
+export const telegramMemberGroups = sqliteTable(
+  "telegram_member_groups",
+  {
+    tgId: text("tg_id").notNull(),
+    chatId: text("chat_id").notNull(),
+    addedAt: text("added_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("telegram_member_groups_idx").on(t.tgId, t.chatId),
+    index("telegram_member_groups_chat_idx").on(t.chatId),
+  ],
+);

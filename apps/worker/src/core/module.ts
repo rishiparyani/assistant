@@ -1,7 +1,9 @@
 // The contract every feature module implements (see docs/modules.md).
 import type { CalendarEvent } from "./calendar/ics.ts";
 import type { ObjectBindings } from "./context.ts";
+import type { Hono } from "hono";
 import type { AnyOperation } from "./operations.ts";
+import type { AppEnv } from "./context.ts";
 
 export interface ModuleHooks {
   /**
@@ -106,8 +108,28 @@ export interface ModuleDefinition {
       key: string | null,
     ) => Promise<unknown | null>;
   };
+  /**
+   * A phone app of this module's that people in a linked Telegram group sign in to (decision
+   * "A member's own key"): they send `/<command>` to the bot, which answers them privately
+   * with a button to `page` (under the site's address; the one-use code is added as `?c=`).
+   */
+  memberApp?: Omit<MemberApp, "id">;
+  /**
+   * Addresses of the module's own under `/api/<path>`, answered without a signed-in person:
+   * the module checks who is asking (a member's key, say) on every one of them.
+   */
+  routes?: { path: string; app: Hono<AppEnv> };
   /** Events for this person's private calendar feed (T08), e.g. their gigs. */
   calendar?: (ctx: CalendarCtx, userId: string) => Promise<CalendarEvent[]>;
+}
+
+export interface MemberApp {
+  /** The module's id; keys given for one app open no other. */
+  id: string;
+  command: string;
+  /** What the app is called in the bot's words. */
+  name: string;
+  page: string;
 }
 
 export interface CalendarCtx extends AdminCtx {
