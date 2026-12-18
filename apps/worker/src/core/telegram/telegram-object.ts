@@ -1055,9 +1055,10 @@ export const TELEGRAM_APP_PATH = "/api/telegram/app";
  */
 export const pageParam = (key: string, pageId: string) => `${key.replace("-", "n")}_${pageId}`;
 export function readPageParam(param: string | null): { key: string; pageId: string } | null {
-  // "_t" and a number after the page's id names one of its views to open on (features.ts);
-  // the page itself reads that, and here it is only let through.
-  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})(?:_t\d{1,2})?$/.exec(param ?? "");
+  // "_v" and a number after the page's id names one of its views to open on (features.ts);
+  // "_t" is how links posted before 2026-12-18 name one (its place among the named views only).
+  // The page itself reads that, and here it is only let through.
+  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})(?:_[tv]\d{1,2})?$/.exec(param ?? "");
   return m ? { key: `${m[1] ? "-" : ""}${m[2]}`, pageId: m[3]! } : null;
 }
 
@@ -2521,7 +2522,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ? [
               {
                 text: "Show me",
-                url: `${pageLinkBase(bot, chatId)}${page.id}${page.tab ? `_t${page.tab}` : ""}`,
+                url: `${pageLinkBase(bot, chatId)}${page.id}${page.tab ? `_v${page.tab}` : ""}`,
               },
             ]
           : [],
@@ -9699,7 +9700,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         picture: featurePicture(this.env.BASE_URL, f.id),
         pages: f.pages
           .slice(0, 5)
-          .map((p) => ({ id: p.id, title: p.title, link: `${base}${p.id}${p.tab ? `_t${p.tab}` : ""}` })),
+          .map((p) => ({ id: p.id, title: p.title, link: `${base}${p.id}${p.tab ? `_v${p.tab}` : ""}` })),
       })),
     };
   }
