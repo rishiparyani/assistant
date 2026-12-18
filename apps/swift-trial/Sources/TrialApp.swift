@@ -61,7 +61,7 @@ enum Answer: Equatable {
     case yes, no
 }
 
-struct Rehearsal: Equatable {
+struct Dinner: Equatable {
     var others = 2
     var total = 4
     var mine: Answer?
@@ -72,13 +72,15 @@ struct Rehearsal: Equatable {
 
 struct ChatScreen: View {
     @State private var messages: [Message] = [
-        Message(sender: .person("Meera"), kind: .text("Are we still on for this week?")),
-        Message(sender: .person("Dev"), kind: .text("I think so. Booker will know.")),
+        Message(sender: .person("Meera"), kind: .text("Are we still on for dinner this week?")),
+        Message(sender: .person("Dev"), kind: .text("I think so. Planner will know.")),
     ]
-    @State private var rehearsal = Rehearsal()
+    @State private var dinner = Dinner()
     @State private var draft = ""
     @State private var busy = false
     @State private var asked = 0
+    /// A tap on the card still to be answered by the bot.
+    @State private var owed = false
     @FocusState private var typing: Bool
 
     private var demo: Bool { ProcessInfo.processInfo.arguments.contains("-demo") }
@@ -89,7 +91,7 @@ struct ChatScreen: View {
                 ScrollView {
                     VStack(spacing: 10) {
                         ForEach(messages) { message in
-                            MessageRow(message: message, rehearsal: $rehearsal, answered: answered)
+                            MessageRow(message: message, dinner: $dinner, answered: answered)
                                 .id(message.id)
                                 .transition(.asymmetric(
                                     insertion: .scale(scale: 0.8, anchor: message.sender == .me ? .bottomTrailing : .bottomLeading)
@@ -112,8 +114,8 @@ struct ChatScreen: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
-                        Text("The Night Shift").font(.headline)
-                        Text("4 people · 2 bots").font(.caption).foregroundStyle(.secondary)
+                        Text("Flat 4B").font(.headline)
+                        Text("4 people · 1 bot").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -123,10 +125,10 @@ struct ChatScreen: View {
             // The CI run plays the screen by itself so its pictures show it in use.
             guard demo else { return }
             try? await Task.sleep(for: .milliseconds(800))
-            send("When's rehearsal?")
+            send("When's dinner?")
             guard ProcessInfo.processInfo.arguments.contains("-demoTap") else { return }
             try? await Task.sleep(for: .milliseconds(5200))
-            withAnimation(spring) { rehearsal.mine = .yes }
+            withAnimation(spring) { dinner.mine = .yes }
             answered(.yes)
         }
     }
@@ -136,7 +138,7 @@ struct ChatScreen: View {
             if !busy && draft.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(asked == 0 ? ["When's rehearsal?", "Who's coming?"] : ["Who's missing?", "Move it to Friday"], id: \.self) { chip in
+                        ForEach(asked == 0 ? ["When's dinner?", "Who's coming?"] : ["Who's missing?", "Move it to Friday"], id: \.self) { chip in
                             Button(chip) { send(chip) }
                                 .font(.subheadline.weight(.medium))
                                 .padding(.horizontal, 12)
@@ -150,7 +152,7 @@ struct ChatScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message The Night Shift", text: $draft, axis: .vertical)
+                TextField("Message Flat 4B", text: $draft, axis: .vertical)
                     .lineLimit(1...4)
                     .focused($typing)
                     .padding(.horizontal, 14)
@@ -185,28 +187,42 @@ struct ChatScreen: View {
         asked += 1
         withAnimation(spring) { messages.append(Message(sender: .me, kind: .text(words))) }
         Task { @MainActor in
-            let id = await think(as: "Booker", steps: first ? ["Thinking", "Checking the calendar"] : ["Thinking"])
+            let id = await think(as: "Planner", steps: first ? ["Thinking", "Checking the calendar"] : ["Thinking"])
             change(id, to: .text(first
-                ? "Thursday at 7 pm, Studio B. Two of you have said yes so far."
-                : "This is a trial screen, so Thursday's rehearsal is all I know about."))
+                ? "Thursday at 7 pm, at Asha's place. Two of you have said yes so far."
+                : "This is a trial screen, so Thursday's dinner is all I know about."))
             if first {
                 try? await Task.sleep(for: .milliseconds(380))
-                withAnimation(spring) { messages.append(Message(sender: .bot("Booker"), kind: .card)) }
+                withAnimation(spring) { messages.append(Message(sender: .bot("Planner"), kind: .card)) }
             }
+            await acknowledge()
             busy = false
         }
     }
 
-    /// After a tap on the card: the card has already changed in place; the bot says a word.
+    /// After a tap on the card: the card has already changed in place; the bot says a word about
+    /// the card as it stands when the word is ready, so quick changes of mind never leave a
+    /// word that disagrees with the card. A tap during another answer waits its turn.
     private func answered(_ answer: Answer?) {
-        guard let answer, !busy else { return }
+        owed = answer != nil
+        guard owed, !busy else { return }
         busy = true
         Task { @MainActor in
-            let id = await think(as: "Booker", steps: ["Noting it"])
-            change(id, to: .text(answer == .yes
-                ? "Got it, that's \(rehearsal.coming) of \(rehearsal.total). I'll ask Meera again tomorrow."
-                : "No problem. I've told the others you can't make it."))
+            await acknowledge()
             busy = false
+        }
+    }
+
+    private func acknowledge() async {
+        while owed {
+            owed = false
+            let id = await think(as: "Planner", steps: ["Noting it"])
+            if owed { withAnimation(spring) { messages.removeAll { $0.id == id } }; continue }
+            switch dinner.mine {
+            case .yes: change(id, to: .text("Got it, that's \(dinner.coming) of \(dinner.total). I'll ask Meera again tomorrow."))
+            case .no: change(id, to: .text("No problem. I've told the others you can't make it."))
+            case nil: withAnimation(spring) { messages.removeAll { $0.id == id } }
+            }
         }
     }
 
@@ -233,7 +249,7 @@ struct ChatScreen: View {
 
 struct MessageRow: View {
     let message: Message
-    @Binding var rehearsal: Rehearsal
+    @Binding var dinner: Dinner
     let answered: (Answer?) -> Void
 
     private var mine: Bool { message.sender == .me }
@@ -258,7 +274,7 @@ struct MessageRow: View {
                 }
                 switch message.kind {
                 case .card:
-                    RehearsalCard(rehearsal: $rehearsal, answered: answered)
+                    DinnerCard(dinner: $dinner, answered: answered)
                 case .text, .thinking:
                     bubble
                 }
@@ -315,18 +331,18 @@ struct Dots: View {
 
 // MARK: - The card (hand-built for the trial; the real one would come from the card format)
 
-struct RehearsalCard: View {
-    @Binding var rehearsal: Rehearsal
+struct DinnerCard: View {
+    @Binding var dinner: Dinner
     let answered: (Answer?) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Rehearsal · Thursday 7 pm").font(.headline)
-            line("Where", "Studio B")
+            Text("Dinner · Thursday 7 pm").font(.headline)
+            line("Where", "Asha's place")
             HStack {
                 Text("Coming").foregroundStyle(.secondary)
                 Spacer()
-                Text("\(rehearsal.coming) of \(rehearsal.total)")
+                Text("\(dinner.coming) of \(dinner.total)")
                     .fontWeight(.semibold)
                     .monospacedDigit()
                     .contentTransition(.numericText())
@@ -335,11 +351,11 @@ struct RehearsalCard: View {
                 Capsule().fill(Color.soft)
                     .overlay(alignment: .leading) {
                         Capsule().fill(Color.good)
-                            .frame(width: space.size.width * CGFloat(rehearsal.coming) / CGFloat(rehearsal.total))
+                            .frame(width: space.size.width * CGFloat(dinner.coming) / CGFloat(dinner.total))
                     }
             }
             .frame(height: 7)
-            if let mine = rehearsal.mine {
+            if let mine = dinner.mine {
                 HStack {
                     Label(mine == .yes ? "You're in" : "You can't make it", systemImage: mine == .yes ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
@@ -371,7 +387,7 @@ struct RehearsalCard: View {
         .padding(14)
         .frame(maxWidth: 320, alignment: .leading)
         .background(Color.cell, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .sensoryFeedback(.success, trigger: rehearsal.mine)
+        .sensoryFeedback(.success, trigger: dinner.mine)
     }
 
     private func line(_ label: String, _ value: String) -> some View {
@@ -383,7 +399,7 @@ struct RehearsalCard: View {
     }
 
     private func set(_ answer: Answer?) {
-        withAnimation(spring) { rehearsal.mine = answer }
+        withAnimation(spring) { dinner.mine = answer }
         answered(answer)
     }
 }
