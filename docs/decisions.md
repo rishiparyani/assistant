@@ -2232,3 +2232,13 @@ The owner, through another session: "can we give a proper media library features
 - "Best of" is a mark on a photo or video that anyone of the group (never a guest) sets or takes off, for everyone: `page_media.best`. Setting it is said to nobody and is kept in the audit log as a count.
 - Select picks several: saved to the phone one after another, shared where the phone can share files (ten at most), marked, or taken off. Taking off stays as it was: one's own, or anyone's for whoever the group is linked to; with someone else's among those picked it is not offered.
 - Not done: the hour a photo was taken (only when it was added is kept), so photos sent the day after go under that day.
+
+## 2026-12-18: Try one SwiftUI screen
+
+The owner (2026-12-18, through another session), on the phone app: React Native "seemed to be too many bugs and each bug was taking ages to solve and deploy for me to check", and he wants transitions that feel organic (a thinking bubble that appears and changes). "Try one SwiftUI screen."
+
+A trial, kept apart from everything real: `apps/swift-trial` is one native chat screen with made-up data and no server, its own app (`in.gigspree.trial`, "Gigspree Trial"). A bot's answer arrives through a thinking bubble that becomes the message (one bubble that changes shape), and a card changes in place when tapped (the count, the bar, the buttons), with springs and a haptic. The card is hand-built SwiftUI for the trial; A2UI's official SwiftUI player is the thing to try next if the owner likes the feel. The Xcode project is made on the runner from `project.yml` (XcodeGen, installed there with Homebrew; no new dependency in the repo's packages). `.github/workflows/swift-trial.yml`: pull requests build it for the simulator and photograph it playing itself (no secrets); `main` signs it and uploads to TestFlight with the same Apple secrets and the same certificate clean-up as the real app, one at a time with it.
+
+By hand, once (agents can't): the app's record in App Store Connect (Apps → + → New App, bundle ID `in.gigspree.trial`); Apple's API can't make one.
+
+Nothing in the real app, the Worker or their builds changes. If the trial is dropped, the folder and the workflow go.
