@@ -2223,3 +2223,12 @@ The owner, through another session: the drop-down of pages felt like the wrong w
 - A block people fill in for themselves has one button to add: their own part first, then one for somebody else; the sheet moves between the two and keeps what was written.
 - A counted list's line may end "+2": that one and two more. The sheet's stepper writes it and every total counts it (the page, the copied words, what the assistant is told). The line stays plain words, so nothing kept changes shape; a line someone typed that way by hand counts the same.
 - A photo or video taken off again is counted out of the line that told the group of it, while that line is waiting or still being rewritten (thirty minutes); with none left the line is not said, or is deleted from the chat. Nothing separate is said of a removal.
+
+## 2026-12-18: A page's photos, looked through
+
+The owner, through another session: "can we give a proper media library features like, for example, selecting photos and images, albums... It need not necessarily be albums", then, of the mock, "Build all three" (the third, a cover behind Telegram's top buttons, he then dropped: the scrolling is fine as it is).
+
+- No albums to keep up. The photos and videos of a page are shown together by the day they were added, named from what the page's dated things say was on at that hour; and looked through by kind, by who added them, or only the best.
+- "Best of" is a mark on a photo or video that anyone of the group (never a guest) sets or takes off, for everyone: `page_media.best`. Setting it is said to nobody and is kept in the audit log as a count.
+- Select picks several: saved to the phone one after another, shared where the phone can share files (ten at most), marked, or taken off. Taking off stays as it was: one's own, or anyone's for whoever the group is linked to; with someone else's among those picked it is not offered.
+- Not done: the hour a photo was taken (only when it was added is kept), so photos sent the day after go under that day.

@@ -299,6 +299,37 @@ describe("Telegram groups: photos and videos on a page", () => {
     expect(said()).toHaveLength(1);
   });
 
+  it("marks some as the best, for everyone: by anyone of the group, never a guest or a stranger, and not what is gone", async () => {
+    const { add, post, block } = await setUp(await theOwner(), "Test Media Best");
+    const one = await add(ANU, "1.jpg", "image/jpeg");
+    const two = await add(CARA, "2.jpg", "image/jpeg");
+    const best = async () =>
+      ((await block(BIJU)).items as { id: string; best?: boolean }[]).filter((i) => i.best).map((i) => i.id);
+    // Someone else's too: the mark is the group's, not the adder's. Said twice, it stands.
+    expect((await post("/media/best", ANU, { ids: [one.id, two.id], on: true })).status).toBe(200);
+    expect((await post("/media/best", ANU, { ids: [one.id, two.id], on: true })).status).toBe(200);
+    expect((await best()).sort()).toEqual([one.id, two.id].sort());
+    expect((await post("/media/best", CARA, { ids: [one.id], on: false })).status).toBe(200);
+    expect(await best()).toEqual([two.id]);
+    // A guest only looks; a stranger gets nothing; a list that is no list is refused.
+    expect((await post("/media/best", BIJU, { ids: [one.id], on: true })).status).toBe(404);
+    expect(
+      (await post("/media/best", { id: 777, first_name: "Test Stranger" }, { ids: [one.id], on: true }))
+        .status,
+    ).toBe(404);
+    expect((await post("/media/best", ANU, { ids: [], on: true })).status).toBe(404);
+    expect((await post("/media/best", ANU, { ids: ["nonsense"], on: true })).status).toBe(404);
+    expect((await post("/media/best", ANU, { ids: [one.id], on: "yes" })).status).toBe(404);
+    expect(await best()).toEqual([two.id]);
+    // One taken off the page, and one that never was: passed over, the rest still marked.
+    expect((await post("/media/remove", CARA, { id: two.id })).status).toBe(200);
+    expect(
+      (await post("/media/best", ANU, { ids: [two.id, "01ARZ3NDEKTSV4RRFFQ69G5FAV", one.id], on: true }))
+        .status,
+    ).toBe(200);
+    expect(await best()).toEqual([one.id]);
+  });
+
   it("is only for a group linked to the app team's account, with Drive connected", async () => {
     const other = await setUp(await signUp("Test Media Other"), "Test Media Elsewhere");
     const files = fakeMedia.files.size;

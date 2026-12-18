@@ -932,6 +932,142 @@ test("photos and videos: added from the page through a dropped line, looked at l
   await expect(page.getByRole("button", { name: "Add photos or videos" })).toHaveCount(0);
 });
 
+test("photos looked through: by kind, by person and the best of them; several picked at once, marked, and taken off", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  await page.clock.install({ time: NOW });
+  type Shot = ReturnType<typeof shot> & { best?: boolean };
+  const long = "Test Chandra-with-a-very-long-name-and-no-spaces-at-all";
+  let items: Shot[] = [
+    { ...shot("A1", "photo", "Test Bela", false), at: at(-2 * HOUR) },
+    { ...shot("A2", "video", "Test Ada", true), at: at(-3 * HOUR) },
+    { ...shot("A3", "photo", "Test Ada", true), at: at(-30 * HOUR) },
+    { ...shot("A4", "photo", long, false), at: at(-31 * HOUR), best: true },
+  ];
+  const body = () => ({
+    ...withMedia(items),
+    blocks: [
+      { type: "media", key: "Photos", heading: "Photos", can_add: true, items },
+      {
+        type: "events",
+        key: "days",
+        heading: "The day",
+        tab: "The day",
+        items: [{ id: "e1", title: "Test set-up", at: at(-5 * HOUR) }],
+      },
+    ],
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: body() } }));
+  await page.route("**/api/telegram/app/media/key", (route) =>
+    route.fulfill({ json: { key: "K1", for_s: 3600 } }),
+  );
+  await page.route("**/api/telegram/app/media/file/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: PNG }),
+  );
+  const marked: { ids: string[]; on: boolean }[] = [];
+  let lose = 1;
+  await page.route("**/api/telegram/app/media/best", (route) => {
+    // The first try is lost: the mark comes off again and it is said.
+    if (lose-- > 0) return route.abort();
+    const m = route.request().postDataJSON() as { ids: string[]; on: boolean };
+    marked.push({ ids: m.ids, on: m.on });
+    items = items.map((i) => (m.ids.includes(i.id) ? { ...i, best: m.on } : i));
+    return route.fulfill({ json: { page: body() } });
+  });
+  const removed: string[] = [];
+  await page.route("**/api/telegram/app/media/remove", (route) => {
+    const id = (route.request().postDataJSON() as { id: string }).id;
+    removed.push(id);
+    items = items.filter((i) => i.id !== id);
+    return route.fulfill({ json: { page: body() } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.locator(".tile", { hasText: "Photos" }).click();
+  const card = page.locator(".card.media");
+  const shots = card.locator(".shot");
+  // Together by the day they were added; what was on then, where the page's dated things say.
+  await expect(card.locator(".libg b")).toHaveCount(2);
+  await expect(card.locator(".libg b").first()).toContainText("Test set-up · ");
+  await expect(card.locator(".libg b").nth(1)).not.toContainText("Test set-up");
+  await expect(shots).toHaveCount(4);
+  await expect(card.locator(".shot .bestm")).toHaveCount(1);
+  // Which of them.
+  const chip = (name: string) => card.getByRole("button", { name, exact: true });
+  for (const n of ["All", "Best of", "Photos", "Videos", "By person"])
+    expect((await chip(n).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await chip("Videos").click();
+  await expect(shots).toHaveCount(1);
+  await chip("Photos").click();
+  await expect(shots).toHaveCount(3);
+  await chip("Best of").click();
+  await expect(shots).toHaveCount(1);
+  await chip("By person").click();
+  await expect(shots).toHaveCount(1);
+  await chip("Test Ada").click();
+  await expect(shots).toHaveCount(2);
+  await chip(long).scrollIntoViewIfNeeded();
+  await expectNoSideways(page);
+  // One of them large moves among the ones shown, not all of them.
+  await shots.first().click();
+  await expect(page.getByRole("dialog")).toContainText("1 of 2");
+  await page.getByRole("button", { name: "Close" }).click();
+  await chip("All").click();
+
+  // Picking: a tap picks instead of opening; a whole group at once; the way out of the views is put away.
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  const bar = page.getByRole("toolbar", { name: "With the ones selected" });
+  await expect(bar).toContainText("Tap to select");
+  await expect(bar.getByRole("button", { name: "Best of" })).toBeDisabled();
+  await expect(allSections(page)).toBeHidden();
+  await shots.nth(0).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(shots.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(bar).toContainText("1 selected");
+  for (const b of await bar.getByRole("button").all()) {
+    const box = (await b.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  // Someone else's among them: marking is for anyone, taking off is not.
+  await expect(bar.getByRole("button", { name: "Remove" })).toBeDisabled();
+  await bar.getByRole("button", { name: "Best of" }).click();
+  await expect(page.getByRole("status")).toContainText("That didn't save.");
+  await expect(card.locator(".shot .bestm")).toHaveCount(1);
+  expect(marked).toEqual([]);
+  // Again, and it stays; picking is over once something was done.
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  await shots.nth(0).click();
+  await bar.getByRole("button", { name: "Best of" }).click();
+  await expect(card.locator(".shot .bestm")).toHaveCount(2);
+  await expect.poll(() => marked).toEqual([{ ids: ["A1"], on: true }]);
+  await expect(bar).toHaveCount(0);
+  await expect(allSections(page)).toBeVisible();
+  // The best ones picked together read "Not best", and that takes the mark off.
+  await chip("Best of").click();
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  await card.getByRole("button", { name: "Select these" }).first().click();
+  await bar.getByRole("button", { name: "Not best" }).click();
+  await expect.poll(() => marked.at(-1)).toEqual({ ids: ["A1"], on: false });
+  await chip("All").click();
+
+  // Their own, two at once: asked once more, then both go, one request each.
+  await chip("By person").click();
+  await chip("Test Ada").click();
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  await shots.nth(0).click();
+  await shots.nth(1).click();
+  await bar.getByRole("button", { name: "Remove" }).click();
+  expect(removed).toEqual([]);
+  await bar.getByRole("button", { name: "Remove 2?" }).click();
+  await expect.poll(() => removed.slice().sort()).toEqual(["A2", "A3"]);
+  await chip("All").click();
+  await expect(shots).toHaveCount(2);
+  await expectNoSideways(page);
+  expect(errors).toEqual([]);
+});
+
 test("a photo whose sending goes silent is not waited on for ever: it is picked up again, and the next one follows", async ({
   page,
 }) => {

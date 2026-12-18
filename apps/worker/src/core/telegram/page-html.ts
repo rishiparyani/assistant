@@ -422,6 +422,35 @@ li:first-child > .pick { border-top: 0; }
 .shot { position: relative; aspect-ratio: 1; min-width: 0; border-radius: 14px; overflow: hidden; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
 .shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .shot .ic { position: relative; width: 30px; height: 30px; }
+.shot.on img { opacity: 0.55; transform: scale(0.9); border-radius: 10px; }
+.shot img { transition: transform 0.15s ease-out, opacity 0.15s; }
+.shot .bestm { position: absolute; left: 5px; top: 5px; width: 22px; height: 22px; border-radius: 50%; background: var(--lit); color: var(--onlit); display: grid; place-items: center; }
+.shot .bestm .ic { width: 13px; height: 13px; fill: currentColor; }
+.shot .tick { position: absolute; right: 5px; top: 5px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; background: rgba(13, 10, 19, 0.35); color: #fff; display: grid; place-items: center; }
+.shot.on .tick { background: var(--accent); border-color: var(--accent); }
+.shot .tick .ic { width: 22px; height: 22px; }
+.media .libtop { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.media .libtop .go { flex: 1 1 auto; min-width: 0; margin: 0; }
+.media .libtop .libsel { flex: 0 0 auto; min-height: 52px; padding: 0 18px; border-radius: 26px; background: var(--soft); box-shadow: none; }
+.media .libtop .libsel[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.media .libf { margin: 12px 0 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 2px; }
+.media .libf::-webkit-scrollbar { display: none; }
+.media .libf .chip { flex: 0 0 auto; background: var(--soft); box-shadow: none; }
+.media .libf .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.media .libf .chip .ic { width: 15px; height: 15px; }
+.libg { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 14px; }
+.libg b { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.libg span { flex: 1 1 auto; color: var(--muted); font-size: 13px; }
+.libg .chip { flex: 0 0 auto; background: var(--soft); box-shadow: none; }
+.libg + .shots { margin-top: 4px; }
+.libbar { position: sticky; bottom: calc(10px + var(--bottom)); z-index: 4; display: flex; align-items: center; gap: 4px; margin: 14px -6px 0; padding: 6px 6px 6px 14px; border-radius: 26px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); }
+.libbar .n { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; }
+.libbar .act { flex: 0 0 auto; min-width: 48px; min-height: 48px; padding: 4px 6px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: inherit; font-size: 11px; font-weight: 600; }
+.libbar .act .ic { width: 20px; height: 20px; }
+.libbar .act:disabled { opacity: 0.35; }
+.libbar .act.lit { color: var(--lit); }
+.libbar .act.bad:not(:disabled) { color: #ff9a8f; }
+.picking .tabs { display: none; }
 .shot.film .ic { padding: 6px; border-radius: 50%; background: rgba(13, 10, 19, 0.6); color: #fff; fill: #fff; width: 40px; height: 40px; }
 .none { margin-top: 10px; color: var(--muted); }
 .ups { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -2507,6 +2536,7 @@ const SCRIPT = String.raw`
   function media(b) {
     var items = b.items.filter(function (i) { return !gone[i.id]; });
     var box = card(b.heading, items.length ? String(items.length) : "");
+    box.className += " media";
     var page = pageId();
     if (b.can_add) {
       var inp = el("input");
@@ -2534,25 +2564,200 @@ const SCRIPT = String.raw`
       return box;
     }
     var key = keyFor(page);
-    var grid = el("div", null, "shots");
-    items.forEach(function (i, k) {
-      var film = i.kind === "video";
-      var t = btn(null, "shot" + (film ? " film" : ""), function () { haptic("tap"); large(b, items, k); });
-      t.setAttribute("aria-label", (film ? "Video" : "Photo") + " from " + i.by + ", " + ago(i.at));
-      if (key) {
-        var img = el("img");
-        img.alt = "";
-        img.loading = "lazy";
-        img.decoding = "async";
-        img.addEventListener("error", function () { img.remove(); });
-        img.src = fileUrl(key, i.id, true);
-        t.appendChild(img);
-      }
-      if (film) t.appendChild(icon("play"));
-      grid.appendChild(t);
+    var st = libOf(page, b.key);
+    // Which of them: all, the best, one kind, or one person's.
+    var people = [];
+    items.forEach(function (i) { if (people.indexOf(i.by) < 0) people.push(i.by); });
+    if (st.f === "who" && people.indexOf(st.who) < 0) st.who = people[0];
+    var seen = items.filter(function (i) {
+      return st.f === "best" ? !!i.best : st.f === "photo" ? i.kind === "photo" : st.f === "video" ? i.kind === "video" : st.f === "who" ? i.by === st.who : true;
     });
-    box.appendChild(grid);
+    var bar = el("div", null, "chips libf");
+    [["all", "All"], ["best", "Best of"], ["photo", "Photos"], ["video", "Videos"], ["who", "By person"]].forEach(function (f) {
+      var c = btn(f[1], "chip", function () { haptic("tap"); st.f = f[0]; repaint(); });
+      if (f[0] === "best") c.insertBefore(icon("star"), c.firstChild);
+      c.setAttribute("aria-pressed", st.f === f[0] ? "true" : "false");
+      bar.appendChild(c);
+    });
+    box.appendChild(bar);
+    if (st.f === "who") {
+      var whoBar = el("div", null, "chips libf");
+      people.forEach(function (n) {
+        var c = btn(n, "chip who", function () { haptic("tap"); st.who = n; repaint(); });
+        c.setAttribute("aria-pressed", st.who === n ? "true" : "false");
+        whoBar.appendChild(c);
+      });
+      box.appendChild(whoBar);
+    }
+    var picking = !!st.sel;
+    if (picking) main.classList.add("picking");
+    var pick = btn(picking ? "Done" : "Select", "chip libsel", function () { haptic("tap"); st.sel = picking ? null : {}; repaint(); });
+    pick.setAttribute("aria-pressed", picking ? "true" : "false");
+    // Beside the button that adds, or by itself where nothing may be added.
+    var top = el("div", null, "libtop"), adder = box.querySelector(".go");
+    if (adder) { box.insertBefore(top, adder); top.appendChild(adder); } else box.insertBefore(top, bar);
+    top.appendChild(pick);
+    if (!seen.length) {
+      box.appendChild(el("p", st.f === "best" ? "None marked yet. Select some and tap Best of." : "None of these here.", "none"));
+      if (picking) box.appendChild(libBar(b, st, items));
+      return box;
+    }
+    // Together by the day they were added, and by what was on then, as the page's dated things say.
+    var groups = [];
+    seen.forEach(function (i) {
+      var name = groupOf(i.at), g = groups[groups.length - 1];
+      if (!g || g.name !== name) { g = { name: name, items: [] }; groups.push(g); }
+      g.items.push(i);
+    });
+    groups.forEach(function (g) {
+      var head = el("div", null, "libg");
+      head.appendChild(el("b", g.name));
+      head.appendChild(el("span", String(g.items.length)));
+      if (picking) {
+        var all = g.items.every(function (i) { return st.sel[i.id]; });
+        head.appendChild(btn(all ? "Clear these" : "Select these", "chip", function () {
+          haptic("tap");
+          g.items.forEach(function (i) { if (all) delete st.sel[i.id]; else st.sel[i.id] = 1; });
+          repaint();
+        }));
+      }
+      box.appendChild(head);
+      var grid = el("div", null, "shots");
+      g.items.forEach(function (i) {
+        var film = i.kind === "video", on = picking && !!st.sel[i.id];
+        var t = btn(null, "shot" + (film ? " film" : "") + (on ? " on" : ""), function () {
+          haptic("tap");
+          if (!st.sel) return large(b, seen, seen.indexOf(i));
+          if (st.sel[i.id]) delete st.sel[i.id]; else st.sel[i.id] = 1;
+          repaint();
+        });
+        t.setAttribute("aria-label", (film ? "Video" : "Photo") + " from " + i.by + ", " + ago(i.at) + (i.best ? ", one of the best" : ""));
+        if (picking) t.setAttribute("aria-pressed", on ? "true" : "false");
+        if (key) {
+          var img = el("img");
+          img.alt = "";
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.addEventListener("error", function () { img.remove(); });
+          img.src = fileUrl(key, i.id, true);
+          t.appendChild(img);
+        }
+        if (film) t.appendChild(icon("play"));
+        if (i.best) { var s1 = el("i", null, "bestm"); s1.appendChild(icon("star")); t.appendChild(s1); }
+        if (picking) { var tk = el("i", null, "tick"); if (on) tk.appendChild(icon("check")); t.appendChild(tk); }
+        grid.appendChild(t);
+      });
+      box.appendChild(grid);
+    });
+    if (picking) box.appendChild(libBar(b, st, items));
     return box;
+  }
+  // How a page's photos and videos are being looked through, a page and a block at a time.
+  var libs = {};
+  function libOf(page, key) {
+    var k = page + "|" + key;
+    return libs[k] || (libs[k] = { f: "all", who: "", sel: null, sure: false, busy: false });
+  }
+  // The name a photo goes under: its day, and what was on at that hour if the page says.
+  function groupOf(iso) {
+    var at = new Date(iso);
+    if (isNaN(at)) return "Earlier";
+    var day = at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+    var on = null;
+    ((shown && shown.blocks) || []).forEach(function (x) {
+      if (x.type !== "events") return;
+      (x.items || []).forEach(function (e) {
+        var from = new Date(e.at);
+        if (isNaN(from) || dayKey(from) !== dayKey(at) || from > at) return;
+        if (!on || from > on.from) on = { from: from, title: e.title };
+      });
+    });
+    return on ? on.title + " · " + day : day;
+  }
+  // What is done with the ones picked: kept on the phone, sent on, marked as the best, taken off.
+  function libBar(b, st, items) {
+    var page = pageId(), key = keyFor(page);
+    var picked = items.filter(function (i) { return st.sel && st.sel[i.id]; });
+    var n = picked.length;
+    var bar = el("div", null, "libbar");
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "With the ones selected");
+    bar.appendChild(el("span", n ? n + " selected" : "Tap to select", "n"));
+    function act(text, ic, cls, tap) {
+      var a = btn(null, "act" + (cls ? " " + cls : ""), tap);
+      a.appendChild(icon(ic));
+      a.appendChild(el("span", text));
+      a.disabled = !n || st.busy;
+      bar.appendChild(a);
+      return a;
+    }
+    function done() { st.sel = null; st.sure = false; st.busy = false; }
+    function link(i) { return location.origin + fileUrl(key, i.id, false); }
+    act("Save", "down", null, function () {
+      haptic("tap");
+      if (!key) return oops("Not ready yet. Try again in a moment.");
+      // One at a time: the phone asks about each as it comes.
+      picked.forEach(function (i, k) {
+        setTimeout(function () {
+          try { app.downloadFile({ url: link(i), file_name: i.name }); } catch (e) { open(link(i)); }
+        }, k * 700);
+      });
+      done(); repaint();
+    });
+    if (navigator.share && window.File) act("Share", "arrow", null, function () {
+      haptic("tap");
+      if (!key) return oops("Not ready yet. Try again in a moment.");
+      if (n > 10) return oops("Share ten at a time, or fewer.");
+      st.busy = true; repaint();
+      Promise.all(picked.map(function (i) {
+        return fetch(fileUrl(key, i.id, false)).then(function (r) {
+          if (!r.ok) throw new Error("no");
+          return r.blob();
+        }).then(function (blob) { return new File([blob], i.name, { type: blob.type }); });
+      })).then(function (files) {
+        st.busy = false;
+        if (navigator.canShare && !navigator.canShare({ files: files })) { oops("This phone can't share these from here. Save them instead."); return repaint(); }
+        return navigator.share({ files: files }).then(function () { done(); repaint(); }, function () { repaint(); });
+      }, function () { st.busy = false; oops("Those couldn't be fetched. Check your connection."); repaint(); });
+    });
+    if (b.can_add) {
+      var allBest = n > 0 && picked.every(function (i) { return i.best; });
+      act(allBest ? "Not best" : "Best of", "star", allBest ? "lit" : null, function () {
+        haptic("tap");
+        var ids = picked.map(function (i) { return i.id; }), on = !allBest;
+        picked.forEach(function (i) { i.best = on; });
+        done(); repaint();
+        ask("/media/best", { ids: ids, on: on }, 20000).then(function (r) {
+          if (pageId() !== page) return;
+          if (r.status !== 200) { picked.forEach(function (i) { i.best = !on; }); oops("That didn't save. Try again."); return repaint(); }
+          if (!waiting && !owed.length && !lists.busy() && !sheet && pageId() === r.body.page.id) answered(r.body.page); else load(true);
+        }, function () { if (pageId() !== page) return; picked.forEach(function (i) { i.best = !on; }); oops("That didn't save. Check your connection."); repaint(); });
+      });
+    }
+    var mine = picked.filter(function (i) { return i.can_remove; });
+    if (items.some(function (i) { return i.can_remove; })) {
+      var rm = act(st.sure ? "Remove " + mine.length + "?" : "Remove", "bin", "bad", function () {
+        haptic("tap");
+        if (!st.sure) { st.sure = true; return repaint(); }
+        mine.forEach(function (i) { gone[i.id] = 1; });
+        done(); repaint();
+        // One after another; each that fails comes back and is said once.
+        var failed = 0;
+        mine.reduce(function (before, i) {
+          return before.then(function () {
+            return ask("/media/remove", { id: i.id }, 20000).then(function (r) { if (r.status !== 200) { failed++; delete gone[i.id]; } }, function () { failed++; delete gone[i.id]; });
+          });
+        }, Promise.resolve()).then(function () {
+          if (pageId() !== page) return;
+          if (failed) oops(failed === 1 ? "One wasn't removed. Try again." : failed + " weren't removed. Try again.");
+          load(true);
+        });
+      });
+      // Only their own (or anyone's, for whoever the group is linked to) can be taken off.
+      rm.disabled = !mine.length || mine.length !== n || st.busy;
+      if (n && mine.length !== n) rm.title = "Some of these were added by someone else";
+    }
+    return bar;
   }
   // One of them, large: the photo, or the film to play; the next and the one before; and, for
   // whoever may, taking it off the page.
