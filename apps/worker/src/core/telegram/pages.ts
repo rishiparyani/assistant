@@ -800,8 +800,6 @@ export type MediaRow = {
   mime: string;
   size: number;
   at: string;
-  /** Marked as one of the best (1), by anyone of the group. */
-  best?: number;
 };
 
 /** Something people answer in the chat (choices under a post, or one of Telegram's polls) as a page shows it. */
@@ -938,8 +936,6 @@ export type BlockView =
         at: string;
         size: number;
         /** The person looking may take it away: it is theirs, or the group is linked to their account. */
-        /** One of the best, as anyone of the group marked it. */
-        best?: boolean;
         can_remove: boolean;
       }[];
     } & Tab)
@@ -1123,7 +1119,6 @@ export function blocksView(
           by: m.name,
           at: m.at,
           size: m.size,
-          ...(m.best ? { best: true } : {}),
           can_remove: viewer !== null && rights.canEdit && (m.who === viewer || rights.owner === true),
         })),
       };
