@@ -4,7 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
+import {
+  fakeMembers,
+  fakeRewrites,
+  fakeSent,
+  fakeWasDeleted,
+  initDataHash,
+} from "../src/core/telegram/client.ts";
 import { fakeMedia } from "../src/core/telegram/media.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
 
@@ -251,6 +257,46 @@ describe("Telegram groups: photos and videos on a page", () => {
           .sort(),
       ).toEqual(["Test Anu added 2 photos and 1 video to Photos", "Test Cara added 1 photo to Photos"]),
     );
+  });
+
+  it("counts one taken off again out of the line: before it is said, after it is said, and the line itself when none is left", async () => {
+    const { chat, add, post } = await setUp(await theOwner(), "Test Media Untold", true);
+    const due = async () => {
+      await runInDurableObject(stubOf(chat), (_o, state) => {
+        state.storage.sql.exec(
+          `update page_tells set due_at = '2000-01-01T00:00:00.000Z' where due_at is not null`,
+        );
+      });
+      await runDurableObjectAlarm(stubOf(chat));
+    };
+    const before = fakeSent.length;
+    const said = () => fakeSent.slice(before).map((m) => m.text);
+    // Taken off before anything was said: the line counts what is left.
+    const one = await add(ANU, "1.jpg", "image/jpeg");
+    const two = await add(ANU, "2.jpg", "image/jpeg");
+    const film = await add(ANU, "3.mp4", "video/mp4");
+    expect((await post("/media/remove", ANU, { id: one.id })).status).toBe(200);
+    // Asked twice (the first answer was lost): counted out once.
+    expect((await post("/media/remove", ANU, { id: one.id })).status).toBe(200);
+    await due();
+    await vi.waitFor(() => expect(said()).toEqual(["Test Anu added 1 photo and 1 video to Photos"]));
+    // Taken off after it was said: the same line is put right, no new one.
+    const edits = fakeRewrites.length;
+    expect((await post("/media/remove", ANU, { id: film.id })).status).toBe(200);
+    await vi.waitFor(() =>
+      expect(fakeRewrites.slice(edits).map((m) => m.text)).toEqual(["Test Anu added 1 photo to Photos"]),
+    );
+    // The last one too: the line goes out of the chat with it.
+    const line = fakeRewrites.at(-1)!.messageId;
+    expect((await post("/media/remove", ANU, { id: two.id })).status).toBe(200);
+    await vi.waitFor(() => expect(fakeWasDeleted(chat.id, line)).toBe(true));
+    expect(said()).toHaveLength(1);
+    // All of a run taken off before its time: nothing is ever said of it.
+    const lone = await add(CARA, "4.jpg", "image/jpeg");
+    expect((await post("/media/remove", CARA, { id: lone.id })).status).toBe(200);
+    await due();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(said()).toHaveLength(1);
   });
 
   it("is only for a group linked to the app team's account, with Drive connected", async () => {

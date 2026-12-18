@@ -4390,6 +4390,35 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * One of them taken off again while its line is still waiting, or still being rewritten:
+   * the line counts one fewer, and with none left it is not said (or is taken back out of
+   * the chat). An older line is left as it was said.
+   */
+  private untellMedia(pageId: string, block: string, who: string, kind: "photo" | "video") {
+    const open = this.sql
+      .exec<{ id: string; before: string | null; tg_id: number | null; due_at: string | null }>(
+        `select id, before, tg_id, due_at from page_tells where page_id = ? and block = ? and who = ? and kind = 'media'
+           and (tg_id is null or until > ?) order by at desc limit 1`,
+        pageId,
+        block,
+        who,
+        nowIso(),
+      )
+      .toArray()[0];
+    if (!open) return;
+    const n = JSON.parse(open.before ?? "{}") as { photo?: number; video?: number };
+    if (!n[kind]) return;
+    n[kind] -= 1;
+    this.sql.exec(
+      `update page_tells set before = ?, due_at = ?, tries = 0 where id = ?`,
+      JSON.stringify(n),
+      // One already said is put right now; one still waiting keeps its time.
+      open.tg_id === null ? open.due_at : nowIso(),
+      open.id,
+    );
+  }
+
+  /**
    * Photos or videos added: one line per person for a run of them, two minutes after their
    * last one, rewritten if they add more soon after (as a list's changes are).
    */
@@ -4581,9 +4610,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
         block: string;
         drive_id: string | null;
         file_name: string;
+        mime: string;
         deleted_at: string | null;
       }>(
-        `select who, block, drive_id, file_name, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
+        `select who, block, drive_id, file_name, mime, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
         id,
         pageId,
       )
@@ -4597,12 +4627,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
         { pageId },
         { block: row.block, change: "remove", item: row.file_name },
       );
+      this.untellMedia(pageId, row.block, row.who, row.mime.startsWith("video/") ? "video" : "photo");
       audit(
         this.sql,
         { userId: null, source: "link" },
         { action: "telegram.page_media_remove", entityType: "telegram_page", entityId: pageId, after: {} },
       );
     }
+    this.tellSoon();
     // Asked again (the first answer was lost): the file is put in the bin again, which is harmless.
     return { page: this.pageSeen(pageId, viewer.tgId)!, drive: row.drive_id };
   }
@@ -6847,6 +6879,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
           const count = (k: number | undefined, one: string) => (k ? `${k} ${one}${k === 1 ? "" : "s"}` : "");
           const words = [count(n.photo, "photo"), count(n.video, "video")].filter(Boolean).join(" and ");
           if (!block || block.type !== "media" || !words) {
+            // All of them taken off again: a line already said goes with them.
+            if (block && !words && r.tg_id !== null) {
+              try {
+                await deleteOne(this.env, chatId, r.tg_id);
+                this.sql.exec(`delete from messages where tg_id = ?`, r.tg_id);
+              } catch {
+                // Telegram can't be reached: the line stays, and is not tried again.
+              }
+            }
             drop();
             continue;
           }

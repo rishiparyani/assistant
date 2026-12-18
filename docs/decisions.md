@@ -2213,3 +2213,13 @@ The owner, through another session: "that sub window should be self-contained, b
 - A phone set to reduce motion gets none of it.
 - The journeys that measure places and sizes ask for no motion; one journey looks at the moving itself.
 - Not done: rows of a list sliding to their new places (the page is drawn whole each time).
+
+## 2026-12-18: One way around a group's pages
+
+The owner, through another session: the drop-down of pages felt like the wrong way in; "I was kind of hoping like a home page, then the home page links into the gig pages"; then "go for it". And of the list people fill in for themselves: "Why are there two buttons here?", and "a lot of time we have a guest name and the +1 or +2".
+
+- The page that lists the others is the group's way around. Every other page says which it is (`home`), and its top is one tap back to it. The sheet of pages stays only for a group that has no such page.
+- That page shows the next page with a day of its own large, with what waits on it for the person looking (things to do not done, questions they have not answered, how many others have not), worked out for the soonest four by reading each as the page itself would show it to them. Its own tiles come under that.
+- A block people fill in for themselves has one button to add: their own part first, then one for somebody else; the sheet moves between the two and keeps what was written.
+- A counted list's line may end "+2": that one and two more. The sheet's stepper writes it and every total counts it (the page, the copied words, what the assistant is told). The line stays plain words, so nothing kept changes shape; a line someone typed that way by hand counts the same.
+- A photo or video taken off again is counted out of the line that told the group of it, while that line is waiting or still being rewritten (thirty minutes); with none left the line is not said, or is deleted from the chat. Nothing separate is said of a removal.
