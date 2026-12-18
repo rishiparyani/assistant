@@ -1,0 +1,170 @@
+# The SwiftUI trial (apps/swift-trial; decision 2026-12-18 "Try one SwiftUI screen"): one native
+# chat screen with made-up data, its own app (in.gigspree.trial). Nothing here touches the real app.
+# - simulator: pull requests that touch it (or run by hand). XcodeGen makes the Xcode project,
+#   the app is built for the simulator, plays its screen by itself and is photographed. No secrets.
+# - testflight: push to main (or run by hand on main). Signs with the App Store Connect API key
+#   and uploads to TestFlight, internal testing only. Public repo rules: secrets only on
+#   push/dispatch, never printed; the key file lives in the runner's temp folder and is deleted.
+name: Swift trial
+
+on:
+  pull_request:
+    paths:
+      - "apps/swift-trial/**"
+      - ".github/workflows/swift-trial.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/swift-trial/**"
+      - ".github/workflows/swift-trial.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: swift-trial-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUNDLE_ID: in.gigspree.trial
+
+jobs:
+  simulator:
+    if: github.event_name != 'push'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make the Xcode project
+        run: |
+          command -v xcodegen > /dev/null || brew install xcodegen > /dev/null
+          cd apps/swift-trial
+          xcodegen generate
+          xcodebuild -version
+      - name: Build for the simulator
+        run: |
+          cd apps/swift-trial
+          xcodebuild -project GigspreeTrial.xcodeproj -scheme GigspreeTrial -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { grep -E "error:|warning: unre" "$RUNNER_TEMP/build.log" | head -40; tail -5 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -2 "$RUNNER_TEMP/build.log"
+      # The app plays its own screen (-demo): the thinking bubble, the answer, the card, a tap.
+      - name: Screenshots (light and dark)
+        run: |
+          set -e
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
+          PHONE="$(python3 - "$RUNNER_TEMP/devices.json" <<'PY'
+          import json, re, sys
+          runtimes = json.load(open(sys.argv[1]))["devices"]
+          ios = sorted((k for k in runtimes if "iOS" in k and runtimes[k]), key=lambda k: [int(x) for x in re.findall(r"\d+", k)])
+          devices = runtimes[ios[-1]]
+          pro = [d for d in devices if re.fullmatch(r"iPhone \d+ Pro", d["name"])]
+          print((pro or [d for d in devices if d["name"].startswith("iPhone")])[-1]["udid"])
+          PY
+          )"
+          APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/GigspreeTrial.app"
+          OUT="$RUNNER_TEMP/screens"; mkdir -p "$OUT"
+          xcrun simctl boot "$PHONE" 2>/dev/null || true
+          xcrun simctl bootstatus "$PHONE" -b > /dev/null
+          xcrun simctl status_bar "$PHONE" override --time 9:41 --batteryState charged --batteryLevel 100 || true
+          xcrun simctl install "$PHONE" "$APP"
+          for look in light dark; do
+            xcrun simctl ui "$PHONE" appearance "$look"
+            xcrun simctl terminate "$PHONE" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$PHONE" "$BUNDLE_ID" -demo -demoTap > /dev/null
+            # The first launch on a fresh simulator is slow; the bubble shows about 1.5 s in.
+            sleep 4; xcrun simctl io "$PHONE" screenshot "$OUT/$look-1-thinking.png" > /dev/null
+            sleep 4; xcrun simctl io "$PHONE" screenshot "$OUT/$look-2-card.png" > /dev/null
+            sleep 8; xcrun simctl io "$PHONE" screenshot "$OUT/$look-3-tapped.png" > /dev/null
+          done
+          ls "$OUT"
+      # Agent sessions can't download artifacts, so the shots also go in the log as small JPEGs.
+      - name: Screenshots in the log
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/screens/*.png; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f" .png)
+            sips -Z 640 -s format jpeg -s formatOptions 50 "$f" --out "$RUNNER_TEMP/$n.jpg" > /dev/null
+            echo "-----BEGIN $n-----"; base64 -b 76 -i "$RUNNER_TEMP/$n.jpg"; echo "-----END $n-----"
+          done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: swift-trial-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 14
+
+  testflight:
+    if: github.ref_name == 'main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: macos-latest
+    timeout-minutes: 40
+    environment: production
+    # One at a time with the real app's TestFlight job (ios.yml): both make and revoke
+    # development certificates on the same Apple account.
+    concurrency:
+      group: testflight
+      cancel-in-progress: false
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - name: Apple secrets present?
+        id: ready
+        run: |
+          if [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Apple secrets not set (docs/setup.md): skipping TestFlight."
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ready.outputs.ok
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: steps.ready.outputs.ok
+        with:
+          node-version-file: .nvmrc
+      - name: Note development certificates before the build
+        if: steps.ready.outputs.ok
+        continue-on-error: true
+        run: node scripts/apple-dev-certs.mjs before "$RUNNER_TEMP/certs-before.json"
+      - name: Build and upload to TestFlight
+        if: steps.ready.outputs.ok
+        run: |
+          set -e
+          KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"
+          trap 'rm -f "$KEY"' EXIT
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          BUILD=$((100 + GITHUB_RUN_NUMBER))
+          command -v xcodegen > /dev/null || brew install xcodegen > /dev/null
+          cd apps/swift-trial
+          xcodegen generate
+          cp ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
+          plutil -insert teamID -string "$APPLE_TEAM_ID" "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -project GigspreeTrial.xcodeproj -scheme GigspreeTrial -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD" \
+            "${AUTH[@]}" archive > "$RUNNER_TEMP/archive.log" 2>&1 \
+            || { grep -iE "error|failed" -B4 -A3 "$RUNNER_TEMP/archive.log" | tail -80; exit 1; }
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" \
+            "${AUTH[@]}" > "$RUNNER_TEMP/export.log" 2>&1 \
+            || { grep -iE "error" -A3 "$RUNNER_TEMP/export.log" | head -60; exit 1; }
+          echo "Uploaded build $BUILD to TestFlight."
+      - name: Revoke the development certificate this build made
+        if: always() && steps.ready.outputs.ok
+        continue-on-error: true
+        run: node scripts/apple-dev-certs.mjs after "$RUNNER_TEMP/certs-before.json"
