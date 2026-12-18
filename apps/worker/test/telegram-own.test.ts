@@ -510,7 +510,7 @@ describe("Telegram groups: own lines that are counted", () => {
             count: true,
             people: [
               { name: "Test Biju", items: ["Test Dev", "Test Esha"] },
-              { name: "Test Cara", items: ["Test Farid"] },
+              { name: "Test Cara", items: ["Test Farid +2"] },
             ],
           },
         ],
@@ -522,8 +522,9 @@ describe("Telegram groups: own lines that are counted", () => {
     )
       .flatMap((s) => s.items)
       .join("\n");
+    // One with two more is three.
     expect(told).toContain(
-      '"Who I\'m bringing" is counted, one to a line: 5 in all (Test Biju 2, Test Cara 1, Test Anu 2)',
+      '"Who I\'m bringing" is counted, one to a line (a line ending "+2" is that one and two more with them): 7 in all (Test Biju 2, Test Cara 3, Test Anu 2)',
     );
     // (What people wrote on the page itself is told too, not only what the page was written with.)
     expect(told).toContain("Test Anu: Test Gita; Test Hari");

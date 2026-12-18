@@ -768,6 +768,9 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create unique index list_revs_seq_idx on list_revs (seq);
   `,
+  // The best of a page's photos and videos (decision "A page's photos, looked through"): a
+  // mark anyone of the group sets or takes off, for everyone.
+  `alter table page_media add column best integer not null default 0;`,
 ];
 
 /** A list of a page as another app reads it (decision "A list counts its changes"). */
@@ -955,7 +958,11 @@ export type PatternAsk = {
 /** How many patterns for pages a group keeps at most. */
 const TEMPLATES_MAX = 50;
 /** How many other pages a page that lists them reads at most. */
+/** How many photos and videos one request may mark as the best, or unmark. */
+export const MEDIA_BEST_MOST = 200;
 const PAGES_LISTED = 1000;
+/** Of the pages listed, how many of the soonest say what waits on them. */
+const NEEDS_LISTED = 4;
 const HELP_GAP_MS = 10_000;
 const REPLY_DOWN = "I can't answer just now. Please try again in a while.";
 const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
@@ -1048,9 +1055,10 @@ export const TELEGRAM_APP_PATH = "/api/telegram/app";
  */
 export const pageParam = (key: string, pageId: string) => `${key.replace("-", "n")}_${pageId}`;
 export function readPageParam(param: string | null): { key: string; pageId: string } | null {
-  // "_t" and a number after the page's id names one of its views to open on (features.ts);
-  // the page itself reads that, and here it is only let through.
-  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})(?:_t\d{1,2})?$/.exec(param ?? "");
+  // "_v" and a number after the page's id names one of its views to open on (features.ts);
+  // "_t" is how links posted before 2026-12-18 name one (its place among the named views only).
+  // The page itself reads that, and here it is only let through.
+  const m = /^(n?)(\d{1,20})_([0-9A-HJKMNP-TV-Z]{26})(?:_[tv]\d{1,2})?$/.exec(param ?? "");
   return m ? { key: `${m[1] ? "-" : ""}${m[2]}`, pageId: m[3]! } : null;
 }
 
@@ -1067,6 +1075,8 @@ export interface PageSeen {
   group: string;
   /** The group's other pages that are up (newest first), to move between them: the moment each counts down to, if any. */
   others: OtherPage[];
+  /** The group's page that lists the others, where this is not it: the way back from any page. */
+  home?: { id: string; title: string };
   sections: PageBody["sections"];
   blocks: BlockView[];
   /** Its reminders as they stand (pages.ts), where it has a moment; `can_set`: this person may add and take off. */
@@ -2512,7 +2522,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
           ? [
               {
                 text: "Show me",
-                url: `${pageLinkBase(bot, chatId)}${page.id}${page.tab ? `_t${page.tab}` : ""}`,
+                url: `${pageLinkBase(bot, chatId)}${page.id}${page.tab ? `_v${page.tab}` : ""}`,
               },
             ]
           : [],
@@ -4037,6 +4047,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const sums = !!wants?.numbers && (moneyOpen || (viewer !== null && this.mayEdit(viewer)));
     const dated = !!wants && (wants.next === true || wants.calendar === true);
     const listed: OtherPage[] = [];
+    const listers = new Set<string>();
     const others: OtherPage[] = this.sql
       .exec<{
         id: string;
@@ -4088,14 +4099,49 @@ export class TelegramGroupObject extends DurableObject<Env> {
             money.left_to += sum.upto.left_paise;
             if (sum.rough) money.rough = true;
           }
+        // (Another page that lists the others says nothing of what waits on it: see below.)
+        if (all.some((b) => b.type === "pages")) listers.add(r.id);
         listed.push({ ...plain, ...(events.length ? { events } : {}), ...(money ? { money } : {}) });
         return plain;
       });
+    // What waits on the pages still to come, for the person looking: the soonest few only,
+    // each read as the page itself would show it to them.
+    if (wants && viewer !== null) {
+      const from = Date.now() - 12 * 3600_000;
+      const soon = listed
+        // Never one that lists the others itself: two such pages would read each other without end.
+        .filter((p) => p.at && Date.parse(p.at) > from && !listers.has(p.id))
+        .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!))
+        .slice(0, NEEDS_LISTED);
+      for (const p of soon) {
+        const seen = this.pageSeen(p.id, viewer);
+        if (!seen) continue;
+        const needs = { todo: 0, ask: 0, waiting: 0 };
+        for (const b of seen.blocks) {
+          if (b.type === "checklist") needs.todo += b.items.filter((i) => !i.done).length;
+          if (b.type === "polls")
+            for (const q of b.polls) {
+              if (q.waiting_me) needs.ask += 1;
+              needs.waiting += q.waiting.length;
+            }
+        }
+        if (needs.todo || needs.ask || needs.waiting) p.needs = needs;
+      }
+    }
+    const lists = wants
+      ? null
+      : this.sql
+          .exec<{ id: string; title: string }>(
+            `select id, title from pages where deleted_at is null and id <> ? and body like '%"type":"pages"%' order by id desc limit 1`,
+            pageId,
+          )
+          .toArray()[0];
     return {
       id: pageId,
       title: page.title,
       group: getMeta(this.sql, "title") ?? "",
       others,
+      ...(lists ? { home: { id: lists.id, title: lists.title } } : {}),
       sections: body.sections,
       // Where the page has a moment to remind of: its reminders, and whether this person may change them.
       ...(remindTargets(body).length
@@ -4354,6 +4400,39 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * One of them taken off again while its line is still waiting, or still being rewritten:
+   * the line counts one fewer, and with none left it is not said (or is taken back out of
+   * the chat). An older line is left as it was said.
+   */
+  private untellMedia(pageId: string, block: string, who: string, kind: "photo" | "video", addedAt: string) {
+    const open = this.sql
+      .exec<{ id: string; before: string | null; tg_id: number | null; due_at: string | null; at: string }>(
+        `select id, before, tg_id, due_at, at from page_tells where page_id = ? and block = ? and who = ? and kind = 'media'
+           and (tg_id is null or until > ?) order by at desc limit 1`,
+        pageId,
+        block,
+        who,
+        nowIso(),
+      )
+      .toArray()[0];
+    // Only a line that counted this very one: something added before the line was begun was
+    // told of in an older line, which is left as it was said.
+    if (!open || Date.parse(addedAt) < Date.parse(open.at) - 5000) return;
+    const n = JSON.parse(open.before ?? "{}") as { photo?: number; video?: number };
+    if (!n[kind]) return;
+    n[kind] -= 1;
+    this.sql.exec(
+      `update page_tells set before = ?, due_at = ?, tries = 0 where id = ?`,
+      JSON.stringify(n),
+      // One already said is put right now. One still waiting keeps its time, but for a
+      // moment's difference: if it is being said this instant, the sender sees it changed
+      // meanwhile and leaves it due, so the line is put right straight after.
+      open.tg_id === null && open.due_at ? new Date(Date.parse(open.due_at) + 1).toISOString() : nowIso(),
+      open.id,
+    );
+  }
+
+  /**
    * Photos or videos added: one line per person for a run of them, two minutes after their
    * last one, rewritten if they add more soon after (as a list's changes are).
    */
@@ -4406,7 +4485,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private mediaOf(pageId: string, block: string): MediaRow[] {
     return this.sql
       .exec<MediaRow>(
-        `select id, block, who, name, file_name, mime, size, at from page_media
+        `select id, block, who, name, file_name, mime, size, at, best from page_media
          where page_id = ? and block = ? and state = 'ready' and deleted_at is null order by id desc`,
         pageId,
         block,
@@ -4545,9 +4624,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
         block: string;
         drive_id: string | null;
         file_name: string;
+        mime: string;
+        at: string;
         deleted_at: string | null;
       }>(
-        `select who, block, drive_id, file_name, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
+        `select who, block, drive_id, file_name, mime, at, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
         id,
         pageId,
       )
@@ -4561,14 +4642,54 @@ export class TelegramGroupObject extends DurableObject<Env> {
         { pageId },
         { block: row.block, change: "remove", item: row.file_name },
       );
+      this.untellMedia(pageId, row.block, row.who, row.mime.startsWith("video/") ? "video" : "photo", row.at);
       audit(
         this.sql,
         { userId: null, source: "link" },
         { action: "telegram.page_media_remove", entityType: "telegram_page", entityId: pageId, after: {} },
       );
     }
+    this.tellSoon();
     // Asked again (the first answer was lost): the file is put in the bin again, which is harmless.
     return { page: this.pageSeen(pageId, viewer.tgId)!, drive: row.drive_id };
+  }
+
+  /**
+   * Some of a page's photos and videos marked as its best, or the mark taken off: by anyone
+   * of the group who is not a guest, for everyone. Ones no longer there are passed over; said
+   * twice, it stands as it stood. Null for every "no".
+   */
+  async mediaBest(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    ids: string[],
+    on: boolean,
+  ): Promise<PageSeen | null> {
+    const home = this.home();
+    if (home) return home.stub.mediaBest(pageId, viewer, ids, on);
+    if (!(await this.pageFor(pageId, viewer.tgId)) || !this.mayEdit(viewer.tgId)) return null;
+    let changed = 0;
+    for (const id of ids.slice(0, MEDIA_BEST_MOST))
+      changed += this.sql.exec(
+        `update page_media set best = ?1 where id = ?2 and page_id = ?3 and state = 'ready' and deleted_at is null and best <> ?1`,
+        on ? 1 : 0,
+        id,
+        pageId,
+      ).rowsWritten
+        ? 1
+        : 0;
+    if (changed)
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        {
+          action: "telegram.page_media_best",
+          entityType: "telegram_page",
+          entityId: pageId,
+          after: { on, count: changed },
+        },
+      );
+    return this.pageSeen(pageId, viewer.tgId);
   }
 
   /** The Drive file behind something on a page, for the route that passes its bytes on. */
@@ -6811,6 +6932,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
           const count = (k: number | undefined, one: string) => (k ? `${k} ${one}${k === 1 ? "" : "s"}` : "");
           const words = [count(n.photo, "photo"), count(n.video, "video")].filter(Boolean).join(" and ");
           if (!block || block.type !== "media" || !words) {
+            // All of them taken off again: a line already said goes with them.
+            if (block && !words && r.tg_id !== null) {
+              try {
+                await deleteOne(this.env, chatId, r.tg_id);
+                this.sql.exec(`delete from messages where tg_id = ?`, r.tg_id);
+              } catch {
+                // Telegram can't be reached: the line stays, and is not tried again.
+              }
+            }
             drop();
             continue;
           }
@@ -9579,7 +9709,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         picture: featurePicture(this.env.BASE_URL, f.id),
         pages: f.pages
           .slice(0, 5)
-          .map((p) => ({ id: p.id, title: p.title, link: `${base}${p.id}${p.tab ? `_t${p.tab}` : ""}` })),
+          .map((p) => ({ id: p.id, title: p.title, link: `${base}${p.id}${p.tab ? `_v${p.tab}` : ""}` })),
       })),
     };
   }

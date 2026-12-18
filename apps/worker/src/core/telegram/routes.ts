@@ -40,6 +40,7 @@ import {
   type Incoming,
   type IncomingMessage,
   type TelegramChat,
+  MEDIA_BEST_MOST,
 } from "./telegram-object.ts";
 
 export const TELEGRAM_WEBHOOK_PATH = "/api/telegram/webhook";
@@ -1409,6 +1410,41 @@ export const telegramRoutes = new Hono<AppEnv>()
       );
     } catch {
       return c.json({ error: { code: "unavailable", message: "That couldn't be checked. Try again." } }, 503);
+    }
+    return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
+  })
+  // Some of a page's photos and videos marked as its best, or the mark taken off.
+  .post(`${TELEGRAM_APP_PATH}/media/best`, async (c) => {
+    const none = () => c.json({ error: { code: "not_found", message: "This page isn't available." } }, 404);
+    let body: { init_data?: unknown; page?: unknown; ids?: unknown; on?: unknown } | null;
+    try {
+      body = await c.req.json();
+    } catch {
+      return none();
+    }
+    const who = typeof body?.init_data === "string" ? await readInitData(c.env, body.init_data) : null;
+    const where = pageAsked(who?.startParam ?? null, body?.page);
+    const ids = body?.ids;
+    if (
+      !who ||
+      !where ||
+      typeof body?.on !== "boolean" ||
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > MEDIA_BEST_MOST ||
+      !ids.every((id) => typeof id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))
+    )
+      return none();
+    let page;
+    try {
+      page = await telegramGroupOf(c.env, where.key).mediaBest(
+        where.pageId,
+        { tgId: who.userId, name: who.name },
+        ids as string[],
+        body.on,
+      );
+    } catch {
+      return c.json({ error: { code: "unavailable", message: "Telegram isn't answering. Try again." } }, 503);
     }
     return page ? c.json({ page }, 200, { "cache-control": "no-store" }) : none();
   })

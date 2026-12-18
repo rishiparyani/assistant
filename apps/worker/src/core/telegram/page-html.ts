@@ -134,6 +134,16 @@ li.todo.late .by { color: var(--bad); }
 .own .ownp li { position: relative; padding: 5px 0 5px 16px; overflow-wrap: anywhere; }
 .own .ownp li::before { content: ""; position: absolute; left: 0; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .own .go { margin-top: 12px; }
+.own .ownp li .plus { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: var(--tint); color: var(--accent); font-size: 12px; font-weight: 700; vertical-align: 1px; }
+.ownsheet .whose { margin-bottom: 10px; }
+.ownsheet .grows { margin-top: 2px; }
+.ownsheet .grow { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.ownsheet .grow input.clock { flex: 1 1 auto; min-width: 0; width: auto; margin: 0; }
+.ownsheet .grow .step { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 50%; background: var(--soft); color: var(--fg); font-size: 20px; font-weight: 600; line-height: 1; }
+.ownsheet .grow .step:disabled { opacity: 0.35; }
+.ownsheet .grow .num { flex: 0 0 30px; text-align: center; font-weight: 700; font-size: 15px; color: var(--muted); }
+.ownsheet .grow .num.on { color: var(--accent); }
+.ownsheet p.sum { text-align: right; font-weight: 600; min-height: 20px; }
 .ownsheet input.clock { font: 500 17px var(--body); min-height: 50px; }
 .plan button.where { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: 0 0 0 -10px; padding: 4px 10px; border-radius: 14px; color: var(--accent); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 .plan button.where .ic { flex: 0 0 16px; width: 16px; height: 16px; }
@@ -165,6 +175,8 @@ select.clock { appearance: none; -webkit-appearance: none; font-size: 17px; }
 input.clock, select.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 600 20px var(--body); }
 .crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
+.crumb.back { padding-left: 10px; }
+.crumb.back .ic { transform: rotate(90deg); }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; background: var(--lit); color: var(--onlit); }
 .pill.calm { background: var(--tint); color: var(--accent); }
 .hero > * { position: relative; }
@@ -217,6 +229,27 @@ button.badge { min-height: 44px; border-radius: 22px; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
 .tile { position: relative; background: var(--card); border-radius: 22px; padding: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; text-align: left; }
 .tile.due { box-shadow: var(--shadow), inset 0 0 0 2px var(--coral); }
+.tile { --k: var(--accent); --ks: var(--tint); }
+.tile.c-polls { --k: #0f9960; --ks: #e0f5ec; } .tile.c-checklist { --k: #2f6fed; --ks: #e4edff; }
+.tile.c-list { --k: #5b3df5; --ks: #efeaff; } .tile.c-events { --k: #c26a00; --ks: #fff1d6; }
+.tile.c-media { --k: #e0457b; --ks: #ffe6ef; } .tile.c-money { --k: #0e8f8f; --ks: #dcf5f3; }
+.tile.c-own { --k: #b0489d; --ks: #fae6f6; } .tile.c-choices { --k: #7a4ce0; --ks: #f0e9ff; }
+.tile.c-lines { --k: #55607a; --ks: #e9edf5; } .tile.c-button { --k: #0e8f8f; --ks: #dcf5f3; }
+:root.dark .tile.c-polls { --k: #3dd68c; --ks: #12301f; } :root.dark .tile.c-checklist { --k: #7fa8ff; --ks: #17233f; }
+:root.dark .tile.c-list { --k: #a796ff; --ks: #241d40; } :root.dark .tile.c-events { --k: #ffc24d; --ks: #33260d; }
+:root.dark .tile.c-media { --k: #ff8fb3; --ks: #3a1826; } :root.dark .tile.c-money { --k: #4fd1cf; --ks: #0f2e2e; }
+:root.dark .tile.c-own { --k: #e59bd6; --ks: #351a30; } :root.dark .tile.c-choices { --k: #c0a6ff; --ks: #281d44; }
+:root.dark .tile.c-lines { --k: #a9b4cc; --ks: #1e2330; } :root.dark .tile.c-button { --k: #4fd1cf; --ks: #0f2e2e; }
+.tile .dial.plain { background: var(--ks); color: var(--k); }
+.tile .ring circle { stroke: var(--ks); } .tile .ring .on, .tile .ring.blue .on { stroke: var(--k); }
+.tile.wide { grid-column: 1 / -1; padding: 14px; }
+.tile.wide .dial { width: 48px; height: 48px; } .tile.wide .dial b { font-size: 18px; } .tile.wide .k { font-size: 18px; }
+.tile.wide .v small { -webkit-line-clamp: 3; }
+.tile.none { flex-direction: row; align-items: center; gap: 10px; padding: 8px 12px 8px 8px; min-height: 56px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
+.tile.none .th { flex: 1 1 auto; } .tile.none .dial { width: 36px; height: 36px; } .tile.none .k { font-size: 15px; color: var(--muted); }
+.tile.none .v { flex: 0 0 auto; } .tile.none .v small.top { margin: 0; color: var(--muted); font-weight: 500; font-size: 12px; }
+.tile .tgo { position: absolute; top: 14px; right: 10px; width: 16px; height: 16px; color: var(--muted); opacity: 0.55; transform: rotate(-90deg); }
+.tile.due .tgo, .tile.none .tgo { display: none; }
 .tile .th { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tile i { position: absolute; top: 8px; right: 8px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--coral); color: #fff; font: 600 11.5px/20px var(--body); font-style: normal; text-align: center; font-variant-numeric: tabular-nums; }
 .dial { position: relative; flex: 0 0 auto; width: 40px; height: 40px; display: grid; place-items: center; }
@@ -352,6 +385,20 @@ li:first-child > .pick { border-top: 0; }
 .upnext .line .tx, .cal .line .tx { overflow-wrap: anywhere; }
 .upnext .line.first .tx b { font: 700 19px/1.2 var(--display); letter-spacing: -0.01em; }
 .upnext .line .here { max-width: 40%; text-align: right; }
+.nextup { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; margin: 0 0 12px; padding: 18px 18px 16px; border: 0; border-radius: 26px; background: var(--poster, #23164a); color: #fff; font: inherit; text-align: left; cursor: pointer; box-shadow: var(--shadow); transition: transform 0.12s ease-out; }
+.nextup:active { transform: scale(0.98); }
+.nextup > * { pointer-events: none; }
+.nextup .nh { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.nextup .nh small { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.7; }
+.nextup > b { font: 800 26px/1.12 var(--display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.nextup .when { font-size: 14px; opacity: 0.82; overflow-wrap: anywhere; }
+.nextup .needs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.nextup .need { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 4px 11px; border-radius: 15px; background: rgba(255, 255, 255, 0.13); font-size: 13px; font-weight: 600; }
+.nextup .need.hot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #ffc94d; }
+.nextup .nf { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.16); }
+.nextup .left { font: 800 20px var(--display); letter-spacing: -0.01em; }
+.nextup .open { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 18px; background: #fff; color: #23164a; font-size: 14px; font-weight: 700; }
+.nextup .open .ic { width: 16px; height: 16px; }
 .cal .calh { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; }
 .cal .calh h2 { flex: 1 1 auto; margin: 0; justify-content: center; font-size: 18px; }
 .cal .step { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 22px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; }
@@ -375,6 +422,38 @@ li:first-child > .pick { border-top: 0; }
 .shot { position: relative; aspect-ratio: 1; min-width: 0; border-radius: 14px; overflow: hidden; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
 .shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .shot .ic { position: relative; width: 30px; height: 30px; }
+.shot.on img { opacity: 0.55; transform: scale(0.9); border-radius: 10px; }
+.shot img { transition: transform 0.15s ease-out, opacity 0.15s; }
+.shot .bestm { position: absolute; left: 5px; top: 5px; width: 22px; height: 22px; border-radius: 50%; background: var(--lit); color: var(--onlit); display: grid; place-items: center; }
+.shot .bestm .ic { width: 13px; height: 13px; fill: currentColor; }
+.shot .tick { position: absolute; right: 5px; top: 5px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; background: rgba(13, 10, 19, 0.35); color: #fff; display: grid; place-items: center; }
+.shot.on .tick { background: var(--accent); border-color: var(--accent); }
+.shot .tick .ic { width: 22px; height: 22px; }
+.media .libtop { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.media .libtop .go { flex: 1 1 auto; min-width: 0; margin: 0; }
+.media .libtop .libsel { flex: 0 0 auto; min-height: 52px; padding: 0 18px; border-radius: 26px; background: var(--soft); box-shadow: none; }
+.media .libtop .libsel[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.media .libf { margin: 12px 0 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 2px; }
+.media .libf::-webkit-scrollbar { display: none; }
+.media .libf .chip { flex: 0 0 auto; background: var(--soft); box-shadow: none; }
+.media .libf .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.media .libf .chip .ic { width: 15px; height: 15px; }
+.libg { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 14px; }
+.libg b { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.libg span { flex: 1 1 auto; color: var(--muted); font-size: 13px; }
+.libg .chip { flex: 0 0 auto; background: var(--soft); box-shadow: none; }
+.libg + .shots { margin-top: 4px; }
+.libbar { position: sticky; bottom: calc(10px + var(--bottom)); z-index: 4; display: flex; align-items: center; gap: 4px; margin: 14px -6px 0; padding: 6px 6px 6px 14px; border-radius: 26px; background: var(--fg); color: var(--bg); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); }
+.libbar .n { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; }
+.libbar .act { flex: 0 0 auto; min-width: 48px; min-height: 48px; padding: 4px 6px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: inherit; font-size: 11px; font-weight: 600; }
+.libbar .act .ic { width: 20px; height: 20px; }
+.libbar .act:disabled { opacity: 0.35; }
+.libbar .act.lit { color: var(--lit); }
+.libbar .act.bad:not(:disabled) { color: #ff9a8f; }
+.picking .tabs { display: none; }
+.card.lit, .list.lit { animation: lit 1.6s ease-out 0.3s 2 both; }
+@keyframes lit { 0%, 100% { box-shadow: var(--shadow); } 40% { box-shadow: 0 0 0 3px var(--accent), var(--shadow); } }
+@media (prefers-reduced-motion: reduce) { .card.lit, .list.lit { animation: none; } }
 .shot.film .ic { padding: 6px; border-radius: 50%; background: rgba(13, 10, 19, 0.6); color: #fff; fill: #fff; width: 40px; height: 40px; }
 .none { margin-top: 10px; color: var(--muted); }
 .ups { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -798,11 +877,24 @@ const SCRIPT = String.raw`
   // of the group may write, change or take off anyone's; a guest only reads.
   function sameName(x, y) { return String(x).trim().toLowerCase() === String(y).trim().toLowerCase(); }
   function isMine(p) { return p.mine || (!!me() && sameName(p.name, me())); }
+  // A counted line may end in "+2": that one and two more with them. The sheet's stepper
+  // writes it; the line itself stays plain words.
+  function plusOf(line) {
+    var m = /^(.*\S)\s*\+\s*(\d{1,2})$/.exec(String(line).trim());
+    var k = m ? Math.min(20, Number(m[2])) : 0;
+    return k > 0 ? { name: m[1], plus: k } : { name: String(line).trim(), plus: 0 };
+  }
+  function headsOf(items, counted) {
+    var t = 0;
+    items.forEach(function (i) { t += 1 + (counted ? plusOf(i).plus : 0); });
+    return t;
+  }
   function own(b) {
     var n = b.people.length;
-    // A list that is counted: how many lines there are in all, before how many people wrote them.
+    // A list that is counted: how many there are in all (each line, and those coming with
+    // them), before how many people wrote them.
     var total = 0;
-    b.people.forEach(function (p) { total += p.items.length; });
+    b.people.forEach(function (p) { total += headsOf(p.items, b.count); });
     var box = card(b.heading, n ? (b.count ? total + " in all · " : "") + n + (n === 1 ? " person" : " people") : "");
     box.className += " own";
     var mine = null;
@@ -816,7 +908,7 @@ const SCRIPT = String.raw`
       who.appendChild(el("b", p.name));
       if (p.role) who.appendChild(el("small", p.role));
       top.appendChild(who);
-      if (b.count) top.appendChild(el("span", String(p.items.length), "here"));
+      if (b.count) top.appendChild(el("span", String(headsOf(p.items, true)), "here"));
       if (b.can_add) {
         var edit = btn("Edit", "chip", function () { haptic("tap"); ownEdit(b, p, false); });
         edit.setAttribute("aria-label", "Edit " + (my ? "mine" : p.name + "'s") + " in " + b.heading);
@@ -824,26 +916,30 @@ const SCRIPT = String.raw`
       }
       part.appendChild(top);
       var list = el("ul");
-      p.items.forEach(function (i) { list.appendChild(el("li", i)); });
+      p.items.forEach(function (i) {
+        var g = b.count ? plusOf(i) : { name: i, plus: 0 };
+        var li = el("li", g.name);
+        if (g.plus) li.appendChild(el("span", "+" + g.plus, "plus"));
+        list.appendChild(li);
+      });
       part.appendChild(list);
       box.appendChild(part);
     });
     if (!n) box.appendChild(el("p", b.can_add ? "Nobody has added theirs yet." : "Nothing here yet.", "by"));
-    if (b.can_add && !mine) {
-      var add = btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null, false); });
+    // One button: their own part first; once it is there, one for somebody else. (The sheet
+    // itself moves between the two.)
+    if (b.can_add) {
+      var add = mine
+        ? btn("Add for someone else", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); })
+        : btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null, false); });
       add.insertBefore(icon("plus"), add.firstChild);
       box.appendChild(add);
-    }
-    if (b.can_add) {
-      var other = btn("Add", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
-      other.insertBefore(icon("plus"), other.firstChild);
-      box.appendChild(other);
     }
     // The whole list as plain words, to paste somewhere else.
     if (b.count && n) {
       var copy = btn("Copy the list", "cta ghost", function () {
         var text = b.heading + " (" + total + ")\n" + b.people.map(function (p) {
-          return "\n" + p.name + (p.role ? ", " + p.role : "") + " (" + p.items.length + ")\n" + p.items.map(function (i) { return "- " + i; }).join("\n");
+          return "\n" + p.name + (p.role ? ", " + p.role : "") + " (" + headsOf(p.items, true) + ")\n" + p.items.map(function (i) { return "- " + i; }).join("\n");
         }).join("\n");
         try { navigator.clipboard.writeText(text).then(function () { oops("Copied."); }, function () { oops("Couldn't copy here."); }); } catch (e) { oops("Couldn't copy here."); }
       });
@@ -860,7 +956,7 @@ const SCRIPT = String.raw`
   }
   // Their own part (p theirs, or none yet), someone's that is there (p), or a new one for
   // someone they name (other).
-  function ownEdit(b, p, other) {
+  function ownEdit(b, p, other, kept) {
     if (sheet) { unveil(false); }
     sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
@@ -870,6 +966,20 @@ const SCRIPT = String.raw`
     box.appendChild(el("h3", b.heading));
     var theirs = other || (!!p && !isMine(p));
     var name = null;
+    // A new part, and none of their own yet: whose it is, picked here (what is written stays).
+    if (!p && !b.people.some(isMine)) {
+      var whose = el("div", null, "chips whose");
+      [["Mine", false], ["Someone else's", true]].forEach(function (w) {
+        var c = btn(w[0], "chip" + (w[1] === !!other ? " on" : ""), function () {
+          if (w[1] === !!other) return;
+          haptic("tap");
+          ownEdit(b, null, w[1], { role: role.value, items: linesNow() });
+        });
+        c.setAttribute("aria-pressed", w[1] === !!other ? "true" : "false");
+        whose.appendChild(c);
+      });
+      box.appendChild(whose);
+    }
     if (other) {
       name = el("input", null, "clock");
       name.type = "text"; name.maxLength = 60;
@@ -886,14 +996,71 @@ const SCRIPT = String.raw`
     } else if (theirs) box.appendChild(el("p", "For " + p.name, "by"));
     var role = el("input", null, "clock"), words = el("textarea", null, "clock");
     var hint = b.role_hint || (theirs ? "A word beside the name" : "A word beside your name");
-    role.type = "text"; role.maxLength = 40; role.value = p ? p.role : "";
+    role.type = "text"; role.maxLength = 40; role.value = kept ? kept.role : p ? p.role : "";
     role.placeholder = hint;
     role.setAttribute("aria-label", hint);
-    words.rows = 6; words.value = p ? p.items.join("\n") : "";
+    var first = kept ? kept.items : p ? p.items : [];
+    words.rows = 6; words.value = first.join("\n");
     words.placeholder = "One on each line";
     words.setAttribute("aria-label", (theirs ? "Theirs" : "Yours") + ", one on each line");
     box.appendChild(role);
-    box.appendChild(words);
+    // A counted list: a row for each name, with how many come with them beside it.
+    var rows = null, sum = null;
+    function clean(l) { return l.trim().replace(/\s+/g, " "); }
+    function linesNow() {
+      if (!rows) return words.value.split("\n").map(clean).filter(Boolean);
+      var out = [];
+      Array.prototype.forEach.call(rows.children, function (r) {
+        var v = clean(r.firstChild.value);
+        if (v) out.push(v + (r.plus ? " +" + r.plus : ""));
+      });
+      return out;
+    }
+    function tally() {
+      if (!sum) return;
+      var all = headsOf(linesNow(), true);
+      sum.textContent = all ? all + " in all" : "";
+    }
+    function row(line) {
+      var g = plusOf(line || ""), k = rows.children.length + 1;
+      var r = el("div", null, "grow"), inp = el("input", null, "clock"), num = el("span", null, "num");
+      r.plus = g.plus;
+      inp.type = "text"; inp.maxLength = 190; inp.value = g.name;
+      inp.placeholder = "Name";
+      inp.setAttribute("aria-label", "Name " + k);
+      inp.addEventListener("input", tally);
+      function show() {
+        num.textContent = "+" + r.plus;
+        num.className = "num" + (r.plus ? " on" : "");
+        less.disabled = r.plus <= 0; more.disabled = r.plus >= 20;
+        tally();
+      }
+      var less = btn("\u2212", "step", function () { haptic("tap"); r.plus = Math.max(0, r.plus - 1); show(); });
+      var more = btn("+", "step", function () { haptic("tap"); r.plus = Math.min(20, r.plus + 1); show(); });
+      less.setAttribute("aria-label", "One fewer with name " + k);
+      more.setAttribute("aria-label", "One more with name " + k);
+      num.setAttribute("aria-label", "With name " + k);
+      r.appendChild(inp); r.appendChild(less); r.appendChild(num); r.appendChild(more);
+      rows.appendChild(r);
+      show();
+      return inp;
+    }
+    if (b.count) {
+      rows = el("div", null, "grows");
+      box.appendChild(rows);
+      first.forEach(function (l) { row(l); });
+      if (first.length < 40) row("");
+      var another = btn("Another name", "cta ghost", function () {
+        haptic("tap");
+        if (rows.children.length >= 40) return oops("That's 40 names, the most one part holds.");
+        row("").focus();
+      });
+      another.insertBefore(icon("plus"), another.firstChild);
+      box.appendChild(another);
+      sum = el("p", null, "by sum");
+      box.appendChild(sum);
+      tally();
+    } else box.appendChild(words);
     function send(items) {
       var r = role.value.trim().replace(/\s+/g, " ");
       var to = null, part = p;
@@ -918,8 +1085,8 @@ const SCRIPT = String.raw`
       change("/own", m);
     }
     box.appendChild(btn("Save", "go", function () {
-      var items = words.value.split("\n").map(function (l) { return l.trim().replace(/\s+/g, " "); }).filter(Boolean);
-      if (!items.length) return oops("Write at least one line.");
+      var items = linesNow();
+      if (!items.length) return oops(rows ? "Write at least one name." : "Write at least one line.");
       if (items.length > 40) return oops("That's more than 40 lines.");
       if (items.some(function (l) { return l.length > 200; })) return oops("One of the lines is too long.");
       send(items);
@@ -1730,14 +1897,49 @@ const SCRIPT = String.raw`
     });
     return out.sort(function (a, c) { return a.at - c.at; });
   }
+  var held = null;
   function upNext(b) {
     var now = Date.now();
     var soon = moments(b).filter(function (m) { return m.at.getTime() + (m.minutes ? m.minutes * 60000 : 6 * 3600000) > now; });
-    var box = card("Up next");
+    // The next page with a day of its own, large: how long is left, and what waits on it.
+    var lead = soon.filter(function (m) { return m.main; })[0] || null;
+    var out = [];
+    if (lead) {
+      var p = lead.page, big = btn(null, "nextup", function () { haptic("tap"); go(p.id); });
+      var hd = el("div", null, "nh");
+      hd.appendChild(el("small", "Next"));
+      if (p.label) hd.appendChild(el("span", p.label, "pill"));
+      big.appendChild(hd);
+      big.appendChild(el("b", p.title));
+      var when = [lead.at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + clockOf(lead.at)];
+      if (p.place) when.push(p.place);
+      big.appendChild(el("span", when.join(" · "), "when"));
+      var rest = until(lead.at), foot = el("div", null, "nf");
+      foot.appendChild(el("span", rest ? rest.text : "Under way", "left"));
+      var go2 = el("span", "Open", "open");
+      go2.appendChild(icon("arrow"));
+      foot.appendChild(go2);
+      var nd = p.needs || null, asks = el("div", null, "needs");
+      function need(text, hot) { var n = el("span", text, "need" + (hot ? " hot" : "")); asks.appendChild(n); }
+      if (nd && nd.ask) need(nd.ask === 1 ? "Your answer is awaited" : nd.ask + " questions await your answer", true);
+      if (nd && nd.todo) need(nd.todo + (nd.todo === 1 ? " thing to do" : " things to do"), true);
+      if (nd && nd.waiting) need(nd.waiting + (nd.waiting === 1 ? " person hasn't answered" : " people haven't answered"), false);
+      if (!asks.firstChild && nd === null) need("Nothing waits on you", false);
+      big.appendChild(asks);
+      big.appendChild(foot);
+      out.push(big);
+      soon = soon.filter(function (m) { return m !== lead; });
+    }
+    var box = card(lead ? "Coming up" : "Up next");
     box.className += " upnext";
-    if (!soon.length) { box.appendChild(el("p", "Nothing coming up.", "by")); return box; }
-    soon.slice(0, 3).forEach(function (m, i) {
-      var r = btn(null, "line" + (i ? "" : " first"), function () { haptic("tap"); go(m.page.id); });
+    if (!soon.length) {
+      if (lead) return out;
+      box.appendChild(el("p", "Nothing coming up.", "by"));
+      return [box];
+    }
+    out.push(box);
+    soon.slice(0, lead ? 4 : 3).forEach(function (m, i) {
+      var r = btn(null, "line" + (i || lead ? "" : " first"), function () { haptic("tap"); go(m.page.id); });
       var d = el("div", null, "date");
       d.appendChild(el("span", m.at.toLocaleDateString([], { month: "short" })));
       d.appendChild(el("b", String(m.at.getDate())));
@@ -1753,7 +1955,7 @@ const SCRIPT = String.raw`
       if (left) r.appendChild(el("span", left.text, "here"));
       box.appendChild(r);
     });
-    return box;
+    return out;
   }
   var calAt = null, calDay = "";
   function dayKey(d) { return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()); }
@@ -2337,6 +2539,7 @@ const SCRIPT = String.raw`
   function media(b) {
     var items = b.items.filter(function (i) { return !gone[i.id]; });
     var box = card(b.heading, items.length ? String(items.length) : "");
+    box.className += " media";
     var page = pageId();
     if (b.can_add) {
       var inp = el("input");
@@ -2364,25 +2567,200 @@ const SCRIPT = String.raw`
       return box;
     }
     var key = keyFor(page);
-    var grid = el("div", null, "shots");
-    items.forEach(function (i, k) {
-      var film = i.kind === "video";
-      var t = btn(null, "shot" + (film ? " film" : ""), function () { haptic("tap"); large(b, items, k); });
-      t.setAttribute("aria-label", (film ? "Video" : "Photo") + " from " + i.by + ", " + ago(i.at));
-      if (key) {
-        var img = el("img");
-        img.alt = "";
-        img.loading = "lazy";
-        img.decoding = "async";
-        img.addEventListener("error", function () { img.remove(); });
-        img.src = fileUrl(key, i.id, true);
-        t.appendChild(img);
-      }
-      if (film) t.appendChild(icon("play"));
-      grid.appendChild(t);
+    var st = libOf(page, b.key);
+    // Which of them: all, the best, one kind, or one person's.
+    var people = [];
+    items.forEach(function (i) { if (people.indexOf(i.by) < 0) people.push(i.by); });
+    if (st.f === "who" && people.indexOf(st.who) < 0) st.who = people[0];
+    var seen = items.filter(function (i) {
+      return st.f === "best" ? !!i.best : st.f === "photo" ? i.kind === "photo" : st.f === "video" ? i.kind === "video" : st.f === "who" ? i.by === st.who : true;
     });
-    box.appendChild(grid);
+    var bar = el("div", null, "chips libf");
+    [["all", "All"], ["best", "Best of"], ["photo", "Photos"], ["video", "Videos"], ["who", "By person"]].forEach(function (f) {
+      var c = btn(f[1], "chip", function () { haptic("tap"); st.f = f[0]; repaint(); });
+      if (f[0] === "best") c.insertBefore(icon("star"), c.firstChild);
+      c.setAttribute("aria-pressed", st.f === f[0] ? "true" : "false");
+      bar.appendChild(c);
+    });
+    box.appendChild(bar);
+    if (st.f === "who") {
+      var whoBar = el("div", null, "chips libf");
+      people.forEach(function (n) {
+        var c = btn(n, "chip who", function () { haptic("tap"); st.who = n; repaint(); });
+        c.setAttribute("aria-pressed", st.who === n ? "true" : "false");
+        whoBar.appendChild(c);
+      });
+      box.appendChild(whoBar);
+    }
+    var picking = !!st.sel;
+    if (picking) main.classList.add("picking");
+    var pick = btn(picking ? "Done" : "Select", "chip libsel", function () { haptic("tap"); st.sel = picking ? null : {}; repaint(); });
+    pick.setAttribute("aria-pressed", picking ? "true" : "false");
+    // Beside the button that adds, or by itself where nothing may be added.
+    var top = el("div", null, "libtop"), adder = box.querySelector(".go");
+    if (adder) { box.insertBefore(top, adder); top.appendChild(adder); } else box.insertBefore(top, bar);
+    top.appendChild(pick);
+    if (!seen.length) {
+      box.appendChild(el("p", st.f === "best" ? "None marked yet. Select some and tap Best of." : "None of these here.", "none"));
+      if (picking) box.appendChild(libBar(b, st, items));
+      return box;
+    }
+    // Together by the day they were added, and by what was on then, as the page's dated things say.
+    var groups = [];
+    seen.forEach(function (i) {
+      var name = groupOf(i.at), g = groups[groups.length - 1];
+      if (!g || g.name !== name) { g = { name: name, items: [] }; groups.push(g); }
+      g.items.push(i);
+    });
+    groups.forEach(function (g) {
+      var head = el("div", null, "libg");
+      head.appendChild(el("b", g.name));
+      head.appendChild(el("span", String(g.items.length)));
+      if (picking) {
+        var all = g.items.every(function (i) { return st.sel[i.id]; });
+        head.appendChild(btn(all ? "Clear these" : "Select these", "chip", function () {
+          haptic("tap");
+          g.items.forEach(function (i) { if (all) delete st.sel[i.id]; else st.sel[i.id] = 1; });
+          repaint();
+        }));
+      }
+      box.appendChild(head);
+      var grid = el("div", null, "shots");
+      g.items.forEach(function (i) {
+        var film = i.kind === "video", on = picking && !!st.sel[i.id];
+        var t = btn(null, "shot" + (film ? " film" : "") + (on ? " on" : ""), function () {
+          haptic("tap");
+          if (!st.sel) return large(b, seen, seen.indexOf(i));
+          if (st.sel[i.id]) delete st.sel[i.id]; else st.sel[i.id] = 1;
+          repaint();
+        });
+        t.setAttribute("aria-label", (film ? "Video" : "Photo") + " from " + i.by + ", " + ago(i.at) + (i.best ? ", one of the best" : ""));
+        if (picking) t.setAttribute("aria-pressed", on ? "true" : "false");
+        if (key) {
+          var img = el("img");
+          img.alt = "";
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.addEventListener("error", function () { img.remove(); });
+          img.src = fileUrl(key, i.id, true);
+          t.appendChild(img);
+        }
+        if (film) t.appendChild(icon("play"));
+        if (i.best) { var s1 = el("i", null, "bestm"); s1.appendChild(icon("star")); t.appendChild(s1); }
+        if (picking) { var tk = el("i", null, "tick"); if (on) tk.appendChild(icon("check")); t.appendChild(tk); }
+        grid.appendChild(t);
+      });
+      box.appendChild(grid);
+    });
+    if (picking) box.appendChild(libBar(b, st, items));
     return box;
+  }
+  // How a page's photos and videos are being looked through, a page and a block at a time.
+  var libs = {};
+  function libOf(page, key) {
+    var k = page + "|" + key;
+    return libs[k] || (libs[k] = { f: "all", who: "", sel: null, sure: false, busy: false });
+  }
+  // The name a photo goes under: its day, and what was on at that hour if the page says.
+  function groupOf(iso) {
+    var at = new Date(iso);
+    if (isNaN(at)) return "Earlier";
+    var day = at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+    var on = null;
+    ((shown && shown.blocks) || []).forEach(function (x) {
+      if (x.type !== "events") return;
+      (x.items || []).forEach(function (e) {
+        var from = new Date(e.at);
+        if (isNaN(from) || dayKey(from) !== dayKey(at) || from > at) return;
+        if (!on || from > on.from) on = { from: from, title: e.title };
+      });
+    });
+    return on ? on.title + " · " + day : day;
+  }
+  // What is done with the ones picked: kept on the phone, sent on, marked as the best, taken off.
+  function libBar(b, st, items) {
+    var page = pageId(), key = keyFor(page);
+    var picked = items.filter(function (i) { return st.sel && st.sel[i.id]; });
+    var n = picked.length;
+    var bar = el("div", null, "libbar");
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "With the ones selected");
+    bar.appendChild(el("span", n ? n + " selected" : "Tap to select", "n"));
+    function act(text, ic, cls, tap) {
+      var a = btn(null, "act" + (cls ? " " + cls : ""), tap);
+      a.appendChild(icon(ic));
+      a.appendChild(el("span", text));
+      a.disabled = !n || st.busy;
+      bar.appendChild(a);
+      return a;
+    }
+    function done() { st.sel = null; st.sure = false; st.busy = false; }
+    function link(i) { return location.origin + fileUrl(key, i.id, false); }
+    act("Save", "down", null, function () {
+      haptic("tap");
+      if (!key) return oops("Not ready yet. Try again in a moment.");
+      // One at a time: the phone asks about each as it comes.
+      picked.forEach(function (i, k) {
+        setTimeout(function () {
+          try { app.downloadFile({ url: link(i), file_name: i.name }); } catch (e) { open(link(i)); }
+        }, k * 700);
+      });
+      done(); repaint();
+    });
+    if (navigator.share && window.File) act("Share", "arrow", null, function () {
+      haptic("tap");
+      if (!key) return oops("Not ready yet. Try again in a moment.");
+      if (n > 10) return oops("Share ten at a time, or fewer.");
+      st.busy = true; repaint();
+      Promise.all(picked.map(function (i) {
+        return fetch(fileUrl(key, i.id, false)).then(function (r) {
+          if (!r.ok) throw new Error("no");
+          return r.blob();
+        }).then(function (blob) { return new File([blob], i.name, { type: blob.type }); });
+      })).then(function (files) {
+        st.busy = false;
+        if (navigator.canShare && !navigator.canShare({ files: files })) { oops("This phone can't share these from here. Save them instead."); return repaint(); }
+        return navigator.share({ files: files }).then(function () { done(); repaint(); }, function () { repaint(); });
+      }, function () { st.busy = false; oops("Those couldn't be fetched. Check your connection."); repaint(); });
+    });
+    if (b.can_add) {
+      var allBest = n > 0 && picked.every(function (i) { return i.best; });
+      act(allBest ? "Not best" : "Best of", "star", allBest ? "lit" : null, function () {
+        haptic("tap");
+        var ids = picked.map(function (i) { return i.id; }), on = !allBest;
+        picked.forEach(function (i) { i.best = on; });
+        done(); repaint();
+        ask("/media/best", { ids: ids, on: on }, 20000).then(function (r) {
+          if (pageId() !== page) return;
+          if (r.status !== 200) { picked.forEach(function (i) { i.best = !on; }); oops("That didn't save. Try again."); return repaint(); }
+          if (!waiting && !owed.length && !lists.busy() && !sheet && pageId() === r.body.page.id) answered(r.body.page); else load(true);
+        }, function () { if (pageId() !== page) return; picked.forEach(function (i) { i.best = !on; }); oops("That didn't save. Check your connection."); repaint(); });
+      });
+    }
+    var mine = picked.filter(function (i) { return i.can_remove; });
+    if (items.some(function (i) { return i.can_remove; })) {
+      var rm = act(st.sure ? "Remove " + mine.length + "?" : "Remove", "bin", "bad", function () {
+        haptic("tap");
+        if (!st.sure) { st.sure = true; return repaint(); }
+        mine.forEach(function (i) { gone[i.id] = 1; });
+        done(); repaint();
+        // One after another; each that fails comes back and is said once.
+        var failed = 0;
+        mine.reduce(function (before, i) {
+          return before.then(function () {
+            return ask("/media/remove", { id: i.id }, 20000).then(function (r) { if (r.status !== 200) { failed++; delete gone[i.id]; } }, function () { failed++; delete gone[i.id]; });
+          });
+        }, Promise.resolve()).then(function () {
+          if (pageId() !== page) return;
+          if (failed) oops(failed === 1 ? "One wasn't removed. Try again." : failed + " weren't removed. Try again.");
+          load(true);
+        });
+      });
+      // Only their own (or anyone's, for whoever the group is linked to) can be taken off.
+      rm.disabled = !mine.length || mine.length !== n || st.busy;
+      if (n && mine.length !== n) rm.title = "Some of these were added by someone else";
+    }
+    return bar;
   }
   // One of them, large: the photo, or the film to play; the next and the one before; and, for
   // whoever may, taking it off the page.
@@ -2461,7 +2839,7 @@ const SCRIPT = String.raw`
     if (b.type === "own") return [own(b)];
     if (b.type === "money") return money(b);
     if (b.type === "polls") return polls(b);
-    if (b.type === "pages") return (b.next ? [upNext(b)] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : [], b.tips && b.tips.length ? [tips(b)] : []);
+    if (b.type === "pages") return (b.next ? upNext(b) : []).concat(held ? [held] : []).concat(b.calendar ? [calendar(b)] : [], [pagesList(b)], b.numbers ? [numbers(b)] : [], b.tips && b.tips.length ? [tips(b)] : []);
     if (b.type === "events") return [events(b)];
     if (b.type === "media") return [media(b)];
     if (b.type === "button" && /^https:\/\//.test(b.url)) {
@@ -2494,10 +2872,18 @@ const SCRIPT = String.raw`
     if (at && isNaN(at)) at = null;
     var many = (page.others || []).length;
     var top = el("div", null, "topbar");
-    var crumb = many ? btn(null, "crumb", function () { haptic("tap"); pages(true); }) : el("div", null, "crumb");
+    // The way around: from any page, back to the one that lists them all; on that one the
+    // name alone (its list is the page). A group with no such page keeps the list in a sheet.
+    var home = page.home || null, lists = (page.blocks || []).some(function (b) { return b.type === "pages"; });
+    var crumb = home ? btn(null, "crumb back", function () { haptic("tap"); go(home.id); })
+      : many && !lists ? btn(null, "crumb", function () { haptic("tap"); pages(true); }) : el("div", null, "crumb");
+    if (home) {
+      crumb.appendChild(icon("chev"));
+      crumb.setAttribute("aria-label", "Back to " + (page.group || home.title));
+    }
     crumb.appendChild(el("i", initials(page.group || "?")));
-    crumb.appendChild(el("span", (page.group || "") + (many ? " · " + (many + 1) + " pages" : "")));
-    if (many) crumb.appendChild(icon("chev"));
+    crumb.appendChild(el("span", (page.group || "") + (many && !home && !lists ? " · " + (many + 1) + " pages" : "")));
+    if (many && !home && !lists) crumb.appendChild(icon("chev"));
     top.appendChild(crumb);
     if (small && at) {
       var eta = el("span", "", "eta");
@@ -3167,7 +3553,7 @@ const SCRIPT = String.raw`
       } else d.lines.push(days.length ? "All " + days.length + " are over" : "Nothing yet");
     } else if (b.type === "own") {
       var ppl = b.people || [], total = 0;
-      ppl.forEach(function (x) { total += x.items.length; });
+      ppl.forEach(function (x) { total += headsOf(x.items, b.count); });
       if (ppl.length) {
         d.n = String(b.count ? total : ppl.length); d.part = d.whole = 1; d.cls = "blue";
         d.lines.push(b.count ? total + " in all" : ppl.length + (ppl.length === 1 ? " person has added" : " people have added"));
@@ -3193,19 +3579,24 @@ const SCRIPT = String.raw`
     }
     return d;
   }
-  function tile(v, open) {
+  var EMPTY = { "Nothing added yet": 1, "Nothing yet": 1, "Nothing entered yet": 1, "No answers yet": 1 };
+  function tileEmpty(v) { var d = detail(v.mine); return !d.lines.length || (d.lines.length === 1 && !!EMPTY[d.lines[0]]); }
+  function tile(v, open, wide) {
     var d = detail(v.mine);
-    var t = btn(null, "tile" + (v.n ? " due" : ""), open);
+    var none = tileEmpty(v) && !v.n;
+    var t = btn(null, "tile c-" + v.mine[0].type + (v.n ? " due" : "") + (none ? " none" : wide ? " wide" : ""), open);
     var th = el("span", null, "th");
-    var dial = el("span", null, "dial" + (d.n ? "" : " plain"));
-    if (d.n) { dial.appendChild(ring(d.part, d.whole, d.cls || "")); dial.appendChild(el("b", d.n)); }
+    var dial = el("span", null, "dial" + (d.n && !none ? "" : " plain"));
+    if (d.n && !none) { dial.appendChild(ring(d.part, d.whole, d.cls || "")); dial.appendChild(el("b", d.n)); }
     else dial.appendChild(icon(v.kind));
     th.appendChild(dial);
     th.appendChild(el("span", v.name, "k"));
     t.appendChild(th);
     var val = el("span", null, "v");
-    d.lines.slice(0, 3).forEach(function (l, i) { val.appendChild(el("small", l, i ? "" : "top")); });
+    if (none) val.appendChild(el("small", "Empty", "top"));
+    else d.lines.slice(0, 3).forEach(function (l, i) { val.appendChild(el("small", l, i ? "" : "top")); });
     t.appendChild(val);
+    var go = icon("chev"); go.setAttribute("class", "ic tgo"); t.appendChild(go);
     if (v.n) {
       var due = el("i", String(v.n));
       due.setAttribute("aria-label", v.n + " waiting");
@@ -3229,6 +3620,15 @@ const SCRIPT = String.raw`
     });
     return of;
   }
+  // The page's views by name, in the order its tiles are made.
+  function viewNames(page) {
+    if (!tabsOf(page).length) return [];
+    var names = [];
+    viewsOf(page.blocks || []).forEach(function (v) { if (v && v !== "#top" && names.indexOf(v) < 0) names.push(v); });
+    return names;
+  }
+  // Opened by a link to one view: what is there is lit for a moment, once.
+  var flash = false;
   var lastFront = null;
   function draw(page) {
     shown = page;
@@ -3310,15 +3710,21 @@ const SCRIPT = String.raw`
           return 4;
         };
         var tiles = el("div", null, "tiles");
-        views.slice().sort(function (x, y) { return press(x) - press(y) || x.at - y.at; }).forEach(function (v) {
+        // The ones with nothing in them go last, small; when that leaves an odd one out
+        // among the rest, the first (the most pressing) takes the whole width.
+        var order = views.slice().sort(function (x, y) { return (tileEmpty(x) && !x.n ? 1 : 0) - (tileEmpty(y) && !y.n ? 1 : 0) || press(x) - press(y) || x.at - y.at; });
+        var full = order.filter(function (v) { return !(tileEmpty(v) && !v.n); }).length;
+        order.forEach(function (v, vi) {
           tiles.appendChild(tile(v, function () {
             // A list with rows opens large at once: it is what is read from across a room.
             var b0 = v.mine[0];
             if (b0.type === "list" && b0.rows.length && v.mine.length === 1) { tabs[page.id] = v.name; try { sessionStorage.setItem("tab:" + page.id, v.name); } catch (e) {} haptic("move"); return lists.open(b0); }
             pickTab(v.name);
-          }));
+          }, vi === 0 && full % 2 === 1 && full > 1));
         });
-        pane.appendChild(tiles);
+        // On the page that lists the others, what is next comes before the tiles.
+        if (blocks.some(function (b, i) { return b.type === "pages" && b.next && sec[i] === sel; })) held = tiles;
+        else pane.appendChild(tiles);
       }
       (page.sections || []).forEach(function (s) { pane.appendChild(lines(s)); });
     }
@@ -3326,6 +3732,12 @@ const SCRIPT = String.raw`
       if (b.type === "header" || sec[i] !== sel) return;
       drawBlock(b).forEach(function (x) { pane.appendChild(x); });
     });
+    held = null;
+    if (flash && sel && sel !== SET) {
+      flash = false;
+      var lit = pane.querySelector(".card, .list");
+      if (lit) lit.className += " lit";
+    }
     if (sel === SET) {
       var sh = el("div", null, "sethead");
       sh.appendChild(el("h2", "Settings"));
@@ -3516,9 +3928,10 @@ const SCRIPT = String.raw`
             if (!first) {
               first = r.body.page.id || null;
               // A link may name one of the page's views to open on ("_t" and its place among them).
-              var asked = /_t(\d{1,2})$/.exec(tg(function () { return app.initDataUnsafe.start_param; }) || "");
-              var view = asked ? tabsOf(r.body.page)[Number(asked[1]) - 1] : "";
-              if (view && first) tabs[first] = view;
+              // ("_t", from links posted earlier, counts only the views that are named.)
+              var asked = /_([tv])(\d{1,2})$/.exec(tg(function () { return app.initDataUnsafe.start_param; }) || "");
+              var view = asked ? (asked[1] === "t" ? tabsOf(r.body.page) : viewNames(r.body.page))[Number(asked[2]) - 1] : "";
+              if (view && first) { tabs[first] = view; flash = true; }
             }
             if (!(r.body.page.id in tabs)) tabs[r.body.page.id] = tg(function () { return sessionStorage.getItem("tab:" + r.body.page.id); }) || "";
             return answered(r.body.page);

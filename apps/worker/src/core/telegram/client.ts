@@ -448,6 +448,9 @@ export const fakeDeleteGone = new Set<number>();
 /** TESTS ONLY: the stand-in waits on `hold` before answering for message `id`. */
 export const fakeDeleteHold: { id: number | null; hold: Promise<void> | null } = { id: null, hold: null };
 const fakeDeleted = new Set<string>();
+/** TESTS ONLY: whether the fake was asked to delete that message. */
+export const fakeWasDeleted = (chatId: string | number, messageId: number) =>
+  fakeDeleted.has(`${chatId}:${messageId}`);
 
 /**
  * Deletes one message for everyone and says how it went: deleted; missing (Telegram found no

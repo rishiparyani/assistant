@@ -932,6 +932,142 @@ test("photos and videos: added from the page through a dropped line, looked at l
   await expect(page.getByRole("button", { name: "Add photos or videos" })).toHaveCount(0);
 });
 
+test("photos looked through: by kind, by person and the best of them; several picked at once, marked, and taken off", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  await page.clock.install({ time: NOW });
+  type Shot = ReturnType<typeof shot> & { best?: boolean };
+  const long = "Test Chandra-with-a-very-long-name-and-no-spaces-at-all";
+  let items: Shot[] = [
+    { ...shot("A1", "photo", "Test Bela", false), at: at(-2 * HOUR) },
+    { ...shot("A2", "video", "Test Ada", true), at: at(-3 * HOUR) },
+    { ...shot("A3", "photo", "Test Ada", true), at: at(-30 * HOUR) },
+    { ...shot("A4", "photo", long, false), at: at(-31 * HOUR), best: true },
+  ];
+  const body = () => ({
+    ...withMedia(items),
+    blocks: [
+      { type: "media", key: "Photos", heading: "Photos", can_add: true, items },
+      {
+        type: "events",
+        key: "days",
+        heading: "The day",
+        tab: "The day",
+        items: [{ id: "e1", title: "Test set-up", at: at(-5 * HOUR) }],
+      },
+    ],
+  });
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: body() } }));
+  await page.route("**/api/telegram/app/media/key", (route) =>
+    route.fulfill({ json: { key: "K1", for_s: 3600 } }),
+  );
+  await page.route("**/api/telegram/app/media/file/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: PNG }),
+  );
+  const marked: { ids: string[]; on: boolean }[] = [];
+  let lose = 1;
+  await page.route("**/api/telegram/app/media/best", (route) => {
+    // The first try is lost: the mark comes off again and it is said.
+    if (lose-- > 0) return route.abort();
+    const m = route.request().postDataJSON() as { ids: string[]; on: boolean };
+    marked.push({ ids: m.ids, on: m.on });
+    items = items.map((i) => (m.ids.includes(i.id) ? { ...i, best: m.on } : i));
+    return route.fulfill({ json: { page: body() } });
+  });
+  const removed: string[] = [];
+  await page.route("**/api/telegram/app/media/remove", (route) => {
+    const id = (route.request().postDataJSON() as { id: string }).id;
+    removed.push(id);
+    items = items.filter((i) => i.id !== id);
+    return route.fulfill({ json: { page: body() } });
+  });
+  await page.goto("/api/telegram/app");
+  await page.locator(".tile", { hasText: "Photos" }).click();
+  const card = page.locator(".card.media");
+  const shots = card.locator(".shot");
+  // Together by the day they were added; what was on then, where the page's dated things say.
+  await expect(card.locator(".libg b")).toHaveCount(2);
+  await expect(card.locator(".libg b").first()).toContainText("Test set-up · ");
+  await expect(card.locator(".libg b").nth(1)).not.toContainText("Test set-up");
+  await expect(shots).toHaveCount(4);
+  await expect(card.locator(".shot .bestm")).toHaveCount(1);
+  // Which of them.
+  const chip = (name: string) => card.getByRole("button", { name, exact: true });
+  for (const n of ["All", "Best of", "Photos", "Videos", "By person"])
+    expect((await chip(n).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await chip("Videos").click();
+  await expect(shots).toHaveCount(1);
+  await chip("Photos").click();
+  await expect(shots).toHaveCount(3);
+  await chip("Best of").click();
+  await expect(shots).toHaveCount(1);
+  await chip("By person").click();
+  await expect(shots).toHaveCount(1);
+  await chip("Test Ada").click();
+  await expect(shots).toHaveCount(2);
+  await chip(long).scrollIntoViewIfNeeded();
+  await expectNoSideways(page);
+  // One of them large moves among the ones shown, not all of them.
+  await shots.first().click();
+  await expect(page.getByRole("dialog")).toContainText("1 of 2");
+  await page.getByRole("button", { name: "Close" }).click();
+  await chip("All").click();
+
+  // Picking: a tap picks instead of opening; a whole group at once; the way out of the views is put away.
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  const bar = page.getByRole("toolbar", { name: "With the ones selected" });
+  await expect(bar).toContainText("Tap to select");
+  await expect(bar.getByRole("button", { name: "Best of" })).toBeDisabled();
+  await expect(allSections(page)).toBeHidden();
+  await shots.nth(0).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(shots.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(bar).toContainText("1 selected");
+  for (const b of await bar.getByRole("button").all()) {
+    const box = (await b.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  // Someone else's among them: marking is for anyone, taking off is not.
+  await expect(bar.getByRole("button", { name: "Remove" })).toBeDisabled();
+  await bar.getByRole("button", { name: "Best of" }).click();
+  await expect(page.getByRole("status")).toContainText("That didn't save.");
+  await expect(card.locator(".shot .bestm")).toHaveCount(1);
+  expect(marked).toEqual([]);
+  // Again, and it stays; picking is over once something was done.
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  await shots.nth(0).click();
+  await bar.getByRole("button", { name: "Best of" }).click();
+  await expect(card.locator(".shot .bestm")).toHaveCount(2);
+  await expect.poll(() => marked).toEqual([{ ids: ["A1"], on: true }]);
+  await expect(bar).toHaveCount(0);
+  await expect(allSections(page)).toBeVisible();
+  // The best ones picked together read "Not best", and that takes the mark off.
+  await chip("Best of").click();
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  await card.getByRole("button", { name: "Select these" }).first().click();
+  await bar.getByRole("button", { name: "Not best" }).click();
+  await expect.poll(() => marked.at(-1)).toEqual({ ids: ["A1"], on: false });
+  await chip("All").click();
+
+  // Their own, two at once: asked once more, then both go, one request each.
+  await chip("By person").click();
+  await chip("Test Ada").click();
+  await card.getByRole("button", { name: "Select", exact: true }).click();
+  await shots.nth(0).click();
+  await shots.nth(1).click();
+  await bar.getByRole("button", { name: "Remove" }).click();
+  expect(removed).toEqual([]);
+  await bar.getByRole("button", { name: "Remove 2?" }).click();
+  await expect.poll(() => removed.slice().sort()).toEqual(["A2", "A3"]);
+  await chip("All").click();
+  await expect(shots).toHaveCount(2);
+  await expectNoSideways(page);
+  expect(errors).toEqual([]);
+});
+
 test("a photo whose sending goes silent is not waited on for ever: it is picked up again, and the next one follows", async ({
   page,
 }) => {
@@ -1050,7 +1186,9 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   await page.goto("/api/telegram/app");
   const tiles = page.locator(".tile");
   // More views than the five that may be named: a part with a heading is one by itself.
-  await expect(tiles.locator(".k")).toHaveText(["Plan", ...names, "Who I am bringing"]);
+  // The ones with nothing in them yet come last.
+  const filled = ["Plan", "Order", "Who I am bringing"];
+  await expect(tiles.locator(".k")).toHaveText([...filled, ...names.filter((n) => !filled.includes(n))]);
   const look = () =>
     tiles.evaluateAll((all) =>
       all.map((t) => {
@@ -1075,9 +1213,11 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
     expect(t.left).toBeGreaterThanOrEqual(0);
     expect(t.right).toBeLessThanOrEqual(390);
   }
-  // Two across.
-  expect(seen[0]!.top).toBe(seen[1]!.top);
-  expect(seen[2]!.top).toBeGreaterThan(seen[0]!.top);
+  // Two across; three with something in them leave an odd one out, so the first takes the whole width.
+  expect(seen[0]!.w).toBeGreaterThan(300);
+  expect(seen[1]!.top).toBe(seen[2]!.top);
+  expect(seen[1]!.top).toBeGreaterThan(seen[0]!.top);
+  expect(seen[3]!.top).toBe(seen[4]!.top);
   // What each holds, in a few words; an empty one says so.
   const tile = (name: string) => page.locator(".tile", { hasText: name });
   await expect(tile("Plan")).toContainText("Doors at six");
@@ -1086,8 +1226,8 @@ test("the tiles: two across, every name whole, a link out in the top, a list nea
   await expect(tile("Order")).toContainText("From Test soup to Test rice");
   await expect(tile("Who I am bringing")).toContainText("3 in all");
   await expect(tile("Who I am bringing")).toContainText("From Test Ada, Test Bela");
-  await expect(tile("Needs")).toContainText("Nothing added yet");
-  await expect(tile("Photos")).toContainText("Nothing added yet");
+  await expect(tile("Needs")).toContainText("Empty");
+  await expect(tile("Photos")).toContainText("Empty");
   await expect(page.locator(".tile.due")).toHaveCount(0);
   // The link out is pressed, not read: it is in the top, not a tile and not under them.
   const seat = page.locator(".hero").getByRole("button", { name: "Book a seat" });
@@ -1538,9 +1678,17 @@ test("each person's own lines: theirs and anyone else's added, changed and taken
   await expect(page.getByRole("button", { name: "Add what I'll bring" })).toBeVisible();
   expect(sent.at(-1)).toEqual({ block: "bring", role: "Cake stall", items: [] });
 
-  // Someone else's: a name picked from the people of the chat or typed, then theirs.
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await sheet.getByLabel("Theirs, one on each line").fill("A tent");
+  // Someone else's: one button on the page, and the sheet says whose (what was written stays);
+  // a name picked from the people of the chat or typed, then theirs.
+  await expect(page.locator(".own").getByRole("button", { name: /^Add/ })).toHaveCount(1);
+  await page.getByRole("button", { name: "Add what I'll bring" }).click();
+  await expect(sheet.getByRole("button", { name: "Mine", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await sheet.getByLabel("Yours, one on each line").fill("A tent");
+  await sheet.getByRole("button", { name: "Someone else's" }).click();
+  await expect(sheet.getByLabel("Theirs, one on each line")).toHaveValue("A tent");
   await sheet.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Write whose it is.")).toBeVisible();
   await sheet.getByLabel("Whose it is").fill("test bela");
@@ -3047,6 +3195,105 @@ test("own lines that are counted: how many in all and each person's, and the who
   await expect(copy).toHaveCount(0);
 });
 
+test("a counted list: a row for each name with how many come with them, counted in every total, and one button to add", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  type Person = { key?: string; name: string; role: string; items: string[]; mine: boolean };
+  let people: Person[] = [
+    { key: "n:test bela", name: "Test Bela", role: "", items: ["Test Dev +2", "Test Esha"], mine: false },
+  ];
+  const sent: { items: string[]; to?: unknown }[] = [];
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test weekend at the hall",
+          group: "Test group",
+          updated_at: at(sent.length),
+          blocks: [
+            {
+              type: "own",
+              key: "bringing",
+              heading: "Who I'm bringing",
+              add: "Add who I'm bringing",
+              can_add: true,
+              count: true,
+              people,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/api/telegram/app/own", async (route) => {
+    const m = route.request().postDataJSON() as { items: string[]; role: string; to?: unknown };
+    sent.push({ items: m.items, ...(m.to ? { to: m.to } : {}) });
+    if (!m.to) {
+      people = people.filter((p) => !p.mine);
+      if (m.items.length)
+        people.push({ key: "701", name: "Test Asha", role: m.role, items: m.items, mine: true });
+    }
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".own");
+  // One with two more is three: four in all with the one alone.
+  await expect(card).toContainText("4 in all · 1 person");
+  await expect(card.locator(".ownh .here")).toHaveText(["4"]);
+  await expect(card.locator("li").first()).toHaveText("Test Dev+2");
+  await expect(card.locator("li .plus")).toHaveText(["+2"]);
+  // One button to add, not two.
+  await expect(card.getByRole("button", { name: /^Add/ })).toHaveCount(1);
+  await card.getByRole("button", { name: "Add who I'm bringing" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByLabel("Name 1", { exact: true }).fill("Test Farid");
+  const more = sheet.getByRole("button", { name: "One more with name 1" });
+  const less = sheet.getByRole("button", { name: "One fewer with name 1" });
+  await expect(less).toBeDisabled();
+  for (const b of [more, less]) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Tapped twice quickly is two, never more; one back is one.
+  await more.dblclick();
+  await expect(sheet.getByLabel("With name 1", { exact: true })).toHaveText("+2");
+  await less.click();
+  await expect(sheet.getByLabel("With name 1", { exact: true })).toHaveText("+1");
+  await expect(sheet.locator(".sum")).toHaveText("2 in all");
+  await sheet.getByRole("button", { name: "Another name" }).click();
+  await sheet
+    .getByLabel("Name 2", { exact: true })
+    .fill("Test a-very-long-name-with-no-spaces-at-all-that-must-still-fit-inside-its-row");
+  await expect(sheet.locator(".sum")).toHaveText("3 in all");
+  await expectNoSideways(page);
+  // A row left empty is not a name, whatever its number says.
+  await sheet.getByRole("button", { name: "Another name" }).click();
+  await sheet.getByRole("button", { name: "One more with name 3" }).click();
+  await expect(sheet.locator(".sum")).toHaveText("3 in all");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect
+    .poll(() => sent.at(-1))
+    .toEqual({
+      items: [
+        "Test Farid +1",
+        "Test a-very-long-name-with-no-spaces-at-all-that-must-still-fit-inside-its-row",
+      ],
+    });
+  await expect(card).toContainText("7 in all · 2 people");
+  await expect(card.locator(".ownh .here")).toHaveText(["4", "3"]);
+  // Opened again: each name with its number, as it was saved. Theirs is there, so the one
+  // button is now for somebody else.
+  await card.getByRole("button", { name: "Edit mine in Who I'm bringing" }).click();
+  await expect(sheet.getByLabel("Name 1", { exact: true })).toHaveValue("Test Farid");
+  await expect(sheet.getByLabel("With name 1", { exact: true })).toHaveText("+1");
+  await expect(sheet.getByRole("button", { name: "Mine", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(card.getByRole("button", { name: /^Add/ })).toHaveText(["Add for someone else"]);
+  expect(errors).toEqual([]);
+});
+
 test("money on a page: what was spent and by whom, each one's part, who sends what to whom, and nothing for a guest", async ({
   page,
 }) => {
@@ -3272,6 +3519,60 @@ test("a link that names a view opens the page on it, once; another page opens as
   await expect(page.locator("h1")).toContainText("Test second");
   await expect(page.locator(".tile")).toHaveCount(3);
   await expect(allSections(page)).toHaveCount(0);
+});
+
+test("a link to a part that has only a heading opens the page on that part, lit for a moment", async ({
+  page,
+}) => {
+  // (The owner, 2026-12-18: "Show me" took him to the top of the page, not to the question.)
+  await telegram(page);
+  await page.addInitScript(() => {
+    const set = () => {
+      const tg = (window as unknown as { Telegram?: { WebApp: { initDataUnsafe: Record<string, unknown> } } })
+        .Telegram;
+      if (tg) tg.WebApp.initDataUnsafe.start_param = "n100_01M9XT6RZGJNJ52MBDYBV61V7K_v2";
+      else setTimeout(set, 0);
+    };
+    set();
+  });
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test first",
+          group: "Test group",
+          updated_at: at(1),
+          blocks: [
+            { type: "header", at: at(50 * HOUR) },
+            { type: "lines", heading: "Test plan", items: ["Test plan words"], tab: "Plan" },
+            {
+              type: "choices",
+              key: "coming",
+              heading: "Test coming?",
+              options: [
+                { text: "Test yes", people: [], mine: false },
+                { text: "Test no", people: [], mine: false },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/api/telegram/app");
+  // Straight on the question, not on the tiles; and it is the thing lit.
+  await expect(page.locator(".tile")).toHaveCount(0);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await expect(page.locator(".card.lit")).toContainText("Test coming?");
+  await expect(page.getByRole("button", { name: /Test yes/ })).toBeVisible();
+  // Looked at again (the page reads itself anew): it is not lit a second time.
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await allSections(page).click();
+  await expect(page.locator(".tile")).toHaveCount(2);
+  await page.locator(".tile", { hasText: "Test coming?" }).click();
+  await expect(page.locator(".card")).toHaveCount(1);
+  await expect(page.locator(".card.lit")).toHaveCount(0);
 });
 
 test("a link that names a view the page does not have opens its first view", async ({ page }) => {
@@ -3588,6 +3889,69 @@ test("paying from the page: how to pay me, written once; Pay only for the one wh
   await expect(page.getByRole("link", { name: "Open a UPI app" })).toHaveCount(0);
 });
 
+test("the way around: the next page opened from the one that lists them, and one tap back from it", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  await page.clock.install({ time: NOW });
+  const home = {
+    page: {
+      id: "H",
+      title: "Test street",
+      group: "Test group",
+      others: [{ id: "P1", title: "Test fair", at: at(50 * HOUR) }],
+      sections: [],
+      updated_at: at(0),
+      blocks: [
+        { type: "pages", next: true, pages: [{ id: "P1", title: "Test fair", at: at(50 * HOUR) }] },
+        { type: "lines", heading: "Test notes", tab: "Notes", items: ["Test line"] },
+      ],
+    },
+  };
+  const fair = {
+    page: {
+      id: "P1",
+      title: "Test fair",
+      group: "Test group",
+      others: [{ id: "H", title: "Test street", at: null }],
+      home: { id: "H", title: "Test street" },
+      sections: [],
+      updated_at: at(0),
+      blocks: [{ type: "header", at: at(50 * HOUR) }],
+    },
+  };
+  await page.route("**/api/telegram/app/page", async (route) => {
+    const id = (route.request().postDataJSON() as { page?: string }).page;
+    await route.fulfill({ json: id === "P1" ? fair : home });
+  });
+  await page.goto("/api/telegram/app");
+  // The page that lists them: its name alone at the top (nothing to open there), what is
+  // next first, and its own tiles under that.
+  const crumb = page.locator(".crumb");
+  await expect(crumb).toHaveText("TGTest group");
+  expect(await crumb.evaluate((e) => e.tagName)).toBe("DIV");
+  const big = page.locator(".nextup");
+  await expect(big.locator("b")).toHaveText("Test fair");
+  expect((await big.boundingBox())!.y).toBeLessThan((await page.locator(".tile").first().boundingBox())!.y);
+  await big.click();
+  await expect(page.locator(".hero h1")).toHaveText("Test fair");
+  // From any other page: one tap back, no list in between.
+  const back = page.getByRole("button", { name: "Back to Test group" });
+  expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await back.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".hero h1")).toHaveText("Test street");
+  // Tapped twice quickly: it opens once, and the way back still works.
+  await big.dblclick();
+  await expect(page.locator(".hero h1")).toHaveText("Test fair");
+  await back.click();
+  await expect(page.locator(".hero h1")).toHaveText("Test street");
+  await expectNoSideways(page);
+  expect(errors).toEqual([]);
+});
+
 test("the page that lists the others: what comes next, a month to look through, and the numbers", async ({
   page,
 }) => {
@@ -3606,6 +3970,7 @@ test("the page that lists the others: what comes next, a month to look through, 
         { title: "Test run-through", at: at(-2 * HOUR), minutes: 60 },
       ],
       money: { in: 123456700, got: 100000000, out: 20000000, left: 103456700 },
+      needs: { todo: 2, ask: 1, waiting: 3 },
     },
     {
       id: "P2",
@@ -3641,8 +4006,20 @@ test("the page that lists the others: what comes next, a month to look through, 
   await page.goto("/api/telegram/app");
 
   // Up next: the three soonest of the pages' moments and the things on them; one over is not there.
+  // The next page with a day of its own stands large, with what waits on it for this person;
+  // the things before and after it are listed under it.
+  const big = page.locator(".nextup");
+  await expect(big.locator("b")).toHaveText(long);
+  await expect(big).toContainText("Maybe");
+  await expect(big).toContainText("Test Square");
+  await expect(big).toContainText("In 8 days, 7 h");
+  await expect(big.locator(".need")).toHaveText([
+    "Your answer is awaited",
+    "2 things to do",
+    "3 people haven't answered",
+  ]);
   const next = page.locator(".upnext");
-  await expect(next.locator(".line .tx b")).toHaveText(["Test set-up", long]);
+  await expect(next.locator(".line .tx b")).toHaveText(["Test set-up"]);
   await expect(next.locator(".line").first()).toContainText("In 1 day, 5 h");
   await expect(next.locator(".line").first()).toContainText("Test Hall");
   await expectNoSideways(page);

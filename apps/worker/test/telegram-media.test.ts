@@ -4,7 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeMembers, fakeSent, initDataHash } from "../src/core/telegram/client.ts";
+import {
+  fakeMembers,
+  fakeRewrites,
+  fakeSent,
+  fakeWasDeleted,
+  initDataHash,
+} from "../src/core/telegram/client.ts";
 import { fakeMedia } from "../src/core/telegram/media.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said } from "./telegram-kit.ts";
 
@@ -251,6 +257,110 @@ describe("Telegram groups: photos and videos on a page", () => {
           .sort(),
       ).toEqual(["Test Anu added 2 photos and 1 video to Photos", "Test Cara added 1 photo to Photos"]),
     );
+  });
+
+  it("counts one taken off again out of the line: before it is said, after it is said, and the line itself when none is left", async () => {
+    const { chat, add, post } = await setUp(await theOwner(), "Test Media Untold", true);
+    const due = async () => {
+      await runInDurableObject(stubOf(chat), (_o, state) => {
+        state.storage.sql.exec(
+          `update page_tells set due_at = '2000-01-01T00:00:00.000Z' where due_at is not null`,
+        );
+      });
+      await runDurableObjectAlarm(stubOf(chat));
+    };
+    const before = fakeSent.length;
+    const said = () => fakeSent.slice(before).map((m) => m.text);
+    // Taken off before anything was said: the line counts what is left.
+    const one = await add(ANU, "1.jpg", "image/jpeg");
+    const two = await add(ANU, "2.jpg", "image/jpeg");
+    const film = await add(ANU, "3.mp4", "video/mp4");
+    expect((await post("/media/remove", ANU, { id: one.id })).status).toBe(200);
+    // Asked twice (the first answer was lost): counted out once.
+    expect((await post("/media/remove", ANU, { id: one.id })).status).toBe(200);
+    await due();
+    await vi.waitFor(() => expect(said()).toEqual(["Test Anu added 1 photo and 1 video to Photos"]));
+    // Taken off after it was said: the same line is put right, no new one.
+    const edits = fakeRewrites.length;
+    expect((await post("/media/remove", ANU, { id: film.id })).status).toBe(200);
+    await vi.waitFor(() =>
+      expect(fakeRewrites.slice(edits).map((m) => m.text)).toEqual(["Test Anu added 1 photo to Photos"]),
+    );
+    // The last one too: the line goes out of the chat with it.
+    const line = fakeRewrites.at(-1)!.messageId;
+    expect((await post("/media/remove", ANU, { id: two.id })).status).toBe(200);
+    await vi.waitFor(() => expect(fakeWasDeleted(chat.id, line)).toBe(true));
+    expect(said()).toHaveLength(1);
+    // One from an older line (its time for rewriting long over) taken off while a newer line
+    // of the same person waits: the newer line still counts its own.
+    const old = await add(ANU, "old.jpg", "image/jpeg");
+    await due();
+    await vi.waitFor(() => expect(said()).toHaveLength(2));
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(
+        `update page_tells set until = '2000-01-01T00:00:00.000Z', at = '2000-01-01T00:00:00.000Z' where tg_id is not null`,
+      );
+      state.storage.sql.exec(`update page_media set at = '2000-01-01T00:00:00.000Z' where id = ?`, old.id);
+    });
+    await add(ANU, "new.jpg", "image/jpeg");
+    // Taken off while the newer line waits: its time moves by a moment, so a sender that is
+    // saying it this instant leaves it due instead of calling it said.
+    const waits = () =>
+      runInDurableObject(stubOf(chat), (_o, state) =>
+        state.storage.sql
+          .exec<{ due_at: string; before: string }>(
+            `select due_at, before from page_tells where tg_id is null and kind = 'media'`,
+          )
+          .toArray(),
+      );
+    const was = await waits();
+    expect((await post("/media/remove", ANU, { id: old.id })).status).toBe(200);
+    expect(await waits()).toEqual(was);
+    const extra = await add(ANU, "extra.jpg", "image/jpeg");
+    const mid = await waits();
+    expect((await post("/media/remove", ANU, { id: extra.id })).status).toBe(200);
+    expect((await waits())[0]!.before).toBe(JSON.stringify({ photo: 1 }));
+    expect((await waits())[0]!.due_at).not.toBe(mid[0]!.due_at);
+    await due();
+    await vi.waitFor(() => expect(said().at(-1)).toBe("Test Anu added 1 photo to Photos"));
+    const lines = said().length;
+
+    const lone = await add(CARA, "4.jpg", "image/jpeg");
+    expect((await post("/media/remove", CARA, { id: lone.id })).status).toBe(200);
+    await due();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(said()).toHaveLength(lines);
+  });
+
+  it("marks some as the best, for everyone: by anyone of the group, never a guest or a stranger, and not what is gone", async () => {
+    const { add, post, block } = await setUp(await theOwner(), "Test Media Best");
+    const one = await add(ANU, "1.jpg", "image/jpeg");
+    const two = await add(CARA, "2.jpg", "image/jpeg");
+    const best = async () =>
+      ((await block(BIJU)).items as { id: string; best?: boolean }[]).filter((i) => i.best).map((i) => i.id);
+    // Someone else's too: the mark is the group's, not the adder's. Said twice, it stands.
+    expect((await post("/media/best", ANU, { ids: [one.id, two.id], on: true })).status).toBe(200);
+    expect((await post("/media/best", ANU, { ids: [one.id, two.id], on: true })).status).toBe(200);
+    expect((await best()).sort()).toEqual([one.id, two.id].sort());
+    expect((await post("/media/best", CARA, { ids: [one.id], on: false })).status).toBe(200);
+    expect(await best()).toEqual([two.id]);
+    // A guest only looks; a stranger gets nothing; a list that is no list is refused.
+    expect((await post("/media/best", BIJU, { ids: [one.id], on: true })).status).toBe(404);
+    expect(
+      (await post("/media/best", { id: 777, first_name: "Test Stranger" }, { ids: [one.id], on: true }))
+        .status,
+    ).toBe(404);
+    expect((await post("/media/best", ANU, { ids: [], on: true })).status).toBe(404);
+    expect((await post("/media/best", ANU, { ids: ["nonsense"], on: true })).status).toBe(404);
+    expect((await post("/media/best", ANU, { ids: [one.id], on: "yes" })).status).toBe(404);
+    expect(await best()).toEqual([two.id]);
+    // One taken off the page, and one that never was: passed over, the rest still marked.
+    expect((await post("/media/remove", CARA, { id: two.id })).status).toBe(200);
+    expect(
+      (await post("/media/best", ANU, { ids: [two.id, "01ARZ3NDEKTSV4RRFFQ69G5FAV", one.id], on: true }))
+        .status,
+    ).toBe(200);
+    expect(await best()).toEqual([one.id]);
   });
 
   it("is only for a group linked to the app team's account, with Drive connected", async () => {
