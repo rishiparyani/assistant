@@ -135,38 +135,23 @@ export interface FeatureSeen {
 
 /**
  * The things the group's pages offer as they stand: each with the pages that have the part,
- * and which of a page's views it is on (its place among the page's views, 1 up; 0 for the first view).
+ * and which of a page's views it is on (the place of its `tab` among the page's own, 1 up).
  */
-/**
- * The view each of a page's parts is on, as the page itself sorts them (`viewsOf` in
- * page-html.ts, kept in step with this): a page with no view named has none; on one that has,
- * a part with no view named makes one by its heading, and one with no heading goes with the
- * part before it. "" for what stays on the first view.
- */
-export function viewsOf(blocks: PageBlock[]): string[] {
-  const tabOf = (b: PageBlock) => ("tab" in b && b.tab ? b.tab : "");
-  if (!blocks.some(tabOf)) return blocks.map(() => "");
-  let last = "";
-  return blocks.map((b) => {
-    if (b.type === "header") return "";
-    if (b.type === "pages" && !tabOf(b)) return "";
-    if (b.type === "button" && !tabOf(b)) return "";
-    last = tabOf(b) || ("heading" in b && b.heading ? b.heading : "") || last || "More";
-    return last;
-  });
-}
-
 export function featuresOf(pages: { id: string; title: string; blocks: PageBlock[] }[]): FeatureSeen[] {
   return FEATURES.map((f) => ({
     id: f.id,
     name: f.name,
     how: f.how,
     pages: pages.flatMap((p) => {
-      const views = viewsOf(p.blocks);
-      const names = [...new Set(views.filter((v) => v))];
-      const at = p.blocks.findIndex(f.on);
-      const t = at < 0 ? "" : views[at]!;
-      return at < 0 ? [] : [{ id: p.id, title: p.title, tab: t ? names.indexOf(t) + 1 : 0, view: t }];
+      const tabOf = (b: PageBlock) => ("tab" in b ? b.tab : undefined);
+      const tabs: string[] = [];
+      for (const b of p.blocks) {
+        const t = tabOf(b);
+        if (t && !tabs.includes(t)) tabs.push(t);
+      }
+      const at = p.blocks.find(f.on);
+      const t = at && tabOf(at);
+      return at ? [{ id: p.id, title: p.title, tab: t ? tabs.indexOf(t) + 1 : 0, view: t ?? "" }] : [];
     }),
   })).filter((f) => f.pages.length);
 }

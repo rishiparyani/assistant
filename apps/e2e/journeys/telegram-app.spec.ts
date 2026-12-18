@@ -3521,60 +3521,6 @@ test("a link that names a view opens the page on it, once; another page opens as
   await expect(allSections(page)).toHaveCount(0);
 });
 
-test("a link to a part that has only a heading opens the page on that part, lit for a moment", async ({
-  page,
-}) => {
-  // (The owner, 2026-12-18: "Show me" took him to the top of the page, not to the question.)
-  await telegram(page);
-  await page.addInitScript(() => {
-    const set = () => {
-      const tg = (window as unknown as { Telegram?: { WebApp: { initDataUnsafe: Record<string, unknown> } } })
-        .Telegram;
-      if (tg) tg.WebApp.initDataUnsafe.start_param = "n100_01M9XT6RZGJNJ52MBDYBV61V7K_v2";
-      else setTimeout(set, 0);
-    };
-    set();
-  });
-  await page.route("**/api/telegram/app/page", (route) =>
-    route.fulfill({
-      json: {
-        page: {
-          id: "p1",
-          title: "Test first",
-          group: "Test group",
-          updated_at: at(1),
-          blocks: [
-            { type: "header", at: at(50 * HOUR) },
-            { type: "lines", heading: "Test plan", items: ["Test plan words"], tab: "Plan" },
-            {
-              type: "choices",
-              key: "coming",
-              heading: "Test coming?",
-              options: [
-                { text: "Test yes", people: [], mine: false },
-                { text: "Test no", people: [], mine: false },
-              ],
-            },
-          ],
-        },
-      },
-    }),
-  );
-  await page.goto("/api/telegram/app");
-  // Straight on the question, not on the tiles; and it is the thing lit.
-  await expect(page.locator(".tile")).toHaveCount(0);
-  await expect(page.locator(".card")).toHaveCount(1);
-  await expect(page.locator(".card.lit")).toContainText("Test coming?");
-  await expect(page.getByRole("button", { name: /Test yes/ })).toBeVisible();
-  // Looked at again (the page reads itself anew): it is not lit a second time.
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await allSections(page).click();
-  await expect(page.locator(".tile")).toHaveCount(2);
-  await page.locator(".tile", { hasText: "Test coming?" }).click();
-  await expect(page.locator(".card")).toHaveCount(1);
-  await expect(page.locator(".card.lit")).toHaveCount(0);
-});
-
 test("a link that names a view the page does not have opens its first view", async ({ page }) => {
   await telegram(page);
   await page.addInitScript(() => {

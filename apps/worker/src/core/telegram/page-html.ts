@@ -451,9 +451,6 @@ li:first-child > .pick { border-top: 0; }
 .libbar .act.lit { color: var(--lit); }
 .libbar .act.bad:not(:disabled) { color: #ff9a8f; }
 .picking .tabs { display: none; }
-.card.lit, .list.lit { animation: lit 1.6s ease-out 0.3s 2 both; }
-@keyframes lit { 0%, 100% { box-shadow: var(--shadow); } 40% { box-shadow: 0 0 0 3px var(--accent), var(--shadow); } }
-@media (prefers-reduced-motion: reduce) { .card.lit, .list.lit { animation: none; } }
 .shot.film .ic { padding: 6px; border-radius: 50%; background: rgba(13, 10, 19, 0.6); color: #fff; fill: #fff; width: 40px; height: 40px; }
 .none { margin-top: 10px; color: var(--muted); }
 .ups { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -3620,15 +3617,6 @@ const SCRIPT = String.raw`
     });
     return of;
   }
-  // The page's views by name, in the order its tiles are made.
-  function viewNames(page) {
-    if (!tabsOf(page).length) return [];
-    var names = [];
-    viewsOf(page.blocks || []).forEach(function (v) { if (v && v !== "#top" && names.indexOf(v) < 0) names.push(v); });
-    return names;
-  }
-  // Opened by a link to one view: what is there is lit for a moment, once.
-  var flash = false;
   var lastFront = null;
   function draw(page) {
     shown = page;
@@ -3733,11 +3721,6 @@ const SCRIPT = String.raw`
       drawBlock(b).forEach(function (x) { pane.appendChild(x); });
     });
     held = null;
-    if (flash && sel && sel !== SET) {
-      flash = false;
-      var lit = pane.querySelector(".card, .list");
-      if (lit) lit.className += " lit";
-    }
     if (sel === SET) {
       var sh = el("div", null, "sethead");
       sh.appendChild(el("h2", "Settings"));
@@ -3928,10 +3911,9 @@ const SCRIPT = String.raw`
             if (!first) {
               first = r.body.page.id || null;
               // A link may name one of the page's views to open on ("_t" and its place among them).
-              // ("_t", from links posted earlier, counts only the views that are named.)
-              var asked = /_([tv])(\d{1,2})$/.exec(tg(function () { return app.initDataUnsafe.start_param; }) || "");
-              var view = asked ? (asked[1] === "t" ? tabsOf(r.body.page) : viewNames(r.body.page))[Number(asked[2]) - 1] : "";
-              if (view && first) { tabs[first] = view; flash = true; }
+              var asked = /_t(\d{1,2})$/.exec(tg(function () { return app.initDataUnsafe.start_param; }) || "");
+              var view = asked ? tabsOf(r.body.page)[Number(asked[1]) - 1] : "";
+              if (view && first) tabs[first] = view;
             }
             if (!(r.body.page.id in tabs)) tabs[r.body.page.id] = tg(function () { return sessionStorage.getItem("tab:" + r.body.page.id); }) || "";
             return answered(r.body.page);

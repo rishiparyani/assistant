@@ -63,38 +63,11 @@ describe("what the pages can do: the list", () => {
     expect(by.money).toEqual([{ id: "P2", title: "Test fair", tab: 2, view: "Money" }]);
   });
 
-  it("names the view of a part that has only a heading, as the page's own tiles count them", () => {
-    // (The owner, 2026-12-18: "Show me" opened the top of the page, not the question.)
-    const seen = featuresOf([
-      {
-        id: "P3",
-        title: "Test picnic",
-        blocks: [
-          { type: "header", place: "Test Park" },
-          { type: "lines", heading: "Plan", items: ["x"] },
-          { type: "lines", items: ["goes with the plan"] },
-          { type: "checklist", heading: "To do", items: ["Test rug"] },
-          { type: "money", heading: "Test money", tab: "Money" },
-        ],
-      },
-      // No view is named anywhere on it: the page is one sheet, and there is nothing to name.
-      { id: "P4", title: "Test stroll", blocks: [{ type: "checklist", heading: "To do", items: ["x"] }] },
-    ]);
-    const by = Object.fromEntries(seen.map((f) => [f.id, f.pages]));
-    expect(by.todo).toEqual([
-      { id: "P3", title: "Test picnic", tab: 2, view: "To do" },
-      { id: "P4", title: "Test stroll", tab: 0, view: "" },
-    ]);
-    expect(by.money).toEqual([{ id: "P3", title: "Test picnic", tab: 3, view: "Money" }]);
-  });
-
   it("lets a link name a view of the page, and nothing else after the page's id", () => {
     const id = "01M9XT6RZGJNJ52MBDYBV61V7K";
     expect(readPageParam(`n100123_${id}`)).toEqual({ key: "-100123", pageId: id });
-    expect(readPageParam(`n100123_${id}_v2`)).toEqual({ key: "-100123", pageId: id });
-    // (A link posted before views were counted this way still opens its page.)
     expect(readPageParam(`n100123_${id}_t2`)).toEqual({ key: "-100123", pageId: id });
-    for (const bad of [`n100123_${id}_v`, `n100123_${id}_v123`, `n100123_${id}_x2`, `n100123_${id}_v2_v3`])
+    for (const bad of [`n100123_${id}_t`, `n100123_${id}_t123`, `n100123_${id}_x2`, `n100123_${id}_t2_t3`])
       expect(readPageParam(bad)).toBeNull();
   });
 });
@@ -145,7 +118,7 @@ describe("Telegram groups: what the pages can do", () => {
     const link1 = features.find((f) => f.id === "place")!.pages[0]!.link;
     const link2 = features.find((f) => f.id === "money")!.pages[0]!.link;
     expect(link1).toBe(made.page.link);
-    expect(link2).toBe(`${made.page.link}_v2`);
+    expect(link2).toBe(`${made.page.link}_t2`);
     // The link that names a view opens the same page, for someone of the group only.
     const param = new URL(link2).searchParams.get("startapp")!;
     expect(
@@ -266,7 +239,7 @@ describe("Telegram groups: how-to pictures", () => {
     expect(sent.photo).toMatch(/\/tips\/money\.jpg$/);
     expect(sent.text).toContain("Keep track of shared money\n\nAdd what was spent");
     expect(sent.text.length).toBeLessThanOrEqual(1024);
-    expect(sent.keyboard).toEqual([[{ text: "Show me", url: `${made.page.link}_v2` }]]);
+    expect(sent.keyboard).toEqual([[{ text: "Show me", url: `${made.page.link}_t2` }]]);
     // The same key again (a retry): the same answer, nothing posted twice.
     const firstId = (await json<Sent>(first)).message.id;
     const again = await show("money", "tele-pictures-show-1");
@@ -366,7 +339,7 @@ describe("Telegram groups: how-to pictures", () => {
     expect(pic!.photo).toMatch(/\/tips\/todo\.jpg$/);
     expect(pic!.replyTo).toBe(n);
     expect(pic!.text).toContain("Tick things off");
-    expect(pic!.keyboard).toEqual([[{ text: "Show me", url: `${made.page.link}_v1` }]]);
+    expect(pic!.keyboard).toEqual([[{ text: "Show me", url: `${made.page.link}_t1` }]]);
     expect(got.filter((m) => m.photo)).toHaveLength(1);
     expect(got.map((m) => m.text).join(" ")).toContain("Done: a picture");
 
