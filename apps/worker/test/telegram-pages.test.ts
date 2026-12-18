@@ -1347,6 +1347,33 @@ describe("Telegram groups: pages", () => {
     // Every other page knows the way back; the page that lists them has none to itself.
     expect((await see(soon)).home).toEqual({ id: home.id, title: "Test street" });
     expect((await see(home)).home).toBeUndefined();
+    // A second page that lists the others, with a day of its own to come: each lists the
+    // other without reading it for what waits (they would read each other without end).
+    const twin = await post("tele-needs-twin", "Test lane", [
+      { type: "header", at: "2030-02-01T19:00:00+05:30" },
+      { type: "pages", next: true },
+    ]);
+    expect(
+      (
+        await call(`/api/telegram/groups/${group.id}/pages/${home.id}`, {
+          method: "PUT",
+          cookie: me.cookie,
+          body: {
+            title: "Test street",
+            blocks: [
+              { type: "header", at: "2030-02-02T19:00:00+05:30" },
+              { type: "pages", next: true },
+            ],
+          },
+          idempotencyKey: "tele-needs-home-dated",
+        })
+      ).status,
+    ).toBe(200);
+    expect((await listed()).map((p) => p.title)).toContain("Test lane");
+    expect((await see(twin)).blocks.find((b) => b.type === "pages")!.pages!.map((p) => p.title)).toContain(
+      "Test picnic",
+    );
+    await call(`/api/telegram/groups/${group.id}/pages/${twin.id}`, { method: "DELETE", cookie: me.cookie });
     // That page taken down: no way back is offered to it.
     await call(`/api/telegram/groups/${group.id}/pages/${home.id}`, { method: "DELETE", cookie: me.cookie });
     expect((await see(soon)).home).toBeUndefined();

@@ -4047,6 +4047,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const sums = !!wants?.numbers && (moneyOpen || (viewer !== null && this.mayEdit(viewer)));
     const dated = !!wants && (wants.next === true || wants.calendar === true);
     const listed: OtherPage[] = [];
+    const listers = new Set<string>();
     const others: OtherPage[] = this.sql
       .exec<{
         id: string;
@@ -4098,6 +4099,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
             money.left_to += sum.upto.left_paise;
             if (sum.rough) money.rough = true;
           }
+        // (Another page that lists the others says nothing of what waits on it: see below.)
+        if (all.some((b) => b.type === "pages")) listers.add(r.id);
         listed.push({ ...plain, ...(events.length ? { events } : {}), ...(money ? { money } : {}) });
         return plain;
       });
@@ -4106,12 +4109,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (wants && viewer !== null) {
       const from = Date.now() - 12 * 3600_000;
       const soon = listed
-        .filter((p) => p.at && Date.parse(p.at) > from)
+        // Never one that lists the others itself: two such pages would read each other without end.
+        .filter((p) => p.at && Date.parse(p.at) > from && !listers.has(p.id))
         .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!))
         .slice(0, NEEDS_LISTED);
       for (const p of soon) {
         const seen = this.pageSeen(p.id, viewer);
-        if (!seen || seen.blocks.some((b) => b.type === "pages")) continue;
+        if (!seen) continue;
         const needs = { todo: 0, ask: 0, waiting: 0 };
         for (const b of seen.blocks) {
           if (b.type === "checklist") needs.todo += b.items.filter((i) => !i.done).length;
@@ -4400,10 +4404,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * the line counts one fewer, and with none left it is not said (or is taken back out of
    * the chat). An older line is left as it was said.
    */
-  private untellMedia(pageId: string, block: string, who: string, kind: "photo" | "video") {
+  private untellMedia(pageId: string, block: string, who: string, kind: "photo" | "video", addedAt: string) {
     const open = this.sql
-      .exec<{ id: string; before: string | null; tg_id: number | null; due_at: string | null }>(
-        `select id, before, tg_id, due_at from page_tells where page_id = ? and block = ? and who = ? and kind = 'media'
+      .exec<{ id: string; before: string | null; tg_id: number | null; due_at: string | null; at: string }>(
+        `select id, before, tg_id, due_at, at from page_tells where page_id = ? and block = ? and who = ? and kind = 'media'
            and (tg_id is null or until > ?) order by at desc limit 1`,
         pageId,
         block,
@@ -4411,15 +4415,19 @@ export class TelegramGroupObject extends DurableObject<Env> {
         nowIso(),
       )
       .toArray()[0];
-    if (!open) return;
+    // Only a line that counted this very one: something added before the line was begun was
+    // told of in an older line, which is left as it was said.
+    if (!open || Date.parse(addedAt) < Date.parse(open.at) - 5000) return;
     const n = JSON.parse(open.before ?? "{}") as { photo?: number; video?: number };
     if (!n[kind]) return;
     n[kind] -= 1;
     this.sql.exec(
       `update page_tells set before = ?, due_at = ?, tries = 0 where id = ?`,
       JSON.stringify(n),
-      // One already said is put right now; one still waiting keeps its time.
-      open.tg_id === null ? open.due_at : nowIso(),
+      // One already said is put right now. One still waiting keeps its time, but for a
+      // moment's difference: if it is being said this instant, the sender sees it changed
+      // meanwhile and leaves it due, so the line is put right straight after.
+      open.tg_id === null && open.due_at ? new Date(Date.parse(open.due_at) + 1).toISOString() : nowIso(),
       open.id,
     );
   }
@@ -4617,9 +4625,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
         drive_id: string | null;
         file_name: string;
         mime: string;
+        at: string;
         deleted_at: string | null;
       }>(
-        `select who, block, drive_id, file_name, mime, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
+        `select who, block, drive_id, file_name, mime, at, deleted_at from page_media where id = ? and page_id = ? and state = 'ready'`,
         id,
         pageId,
       )
@@ -4633,7 +4642,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         { pageId },
         { block: row.block, change: "remove", item: row.file_name },
       );
-      this.untellMedia(pageId, row.block, row.who, row.mime.startsWith("video/") ? "video" : "photo");
+      this.untellMedia(pageId, row.block, row.who, row.mime.startsWith("video/") ? "video" : "photo", row.at);
       audit(
         this.sql,
         { userId: null, source: "link" },

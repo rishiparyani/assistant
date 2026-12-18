@@ -291,12 +291,45 @@ describe("Telegram groups: photos and videos on a page", () => {
     expect((await post("/media/remove", ANU, { id: two.id })).status).toBe(200);
     await vi.waitFor(() => expect(fakeWasDeleted(chat.id, line)).toBe(true));
     expect(said()).toHaveLength(1);
-    // All of a run taken off before its time: nothing is ever said of it.
+    // One from an older line (its time for rewriting long over) taken off while a newer line
+    // of the same person waits: the newer line still counts its own.
+    const old = await add(ANU, "old.jpg", "image/jpeg");
+    await due();
+    await vi.waitFor(() => expect(said()).toHaveLength(2));
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(
+        `update page_tells set until = '2000-01-01T00:00:00.000Z', at = '2000-01-01T00:00:00.000Z' where tg_id is not null`,
+      );
+      state.storage.sql.exec(`update page_media set at = '2000-01-01T00:00:00.000Z' where id = ?`, old.id);
+    });
+    await add(ANU, "new.jpg", "image/jpeg");
+    // Taken off while the newer line waits: its time moves by a moment, so a sender that is
+    // saying it this instant leaves it due instead of calling it said.
+    const waits = () =>
+      runInDurableObject(stubOf(chat), (_o, state) =>
+        state.storage.sql
+          .exec<{ due_at: string; before: string }>(
+            `select due_at, before from page_tells where tg_id is null and kind = 'media'`,
+          )
+          .toArray(),
+      );
+    const was = await waits();
+    expect((await post("/media/remove", ANU, { id: old.id })).status).toBe(200);
+    expect(await waits()).toEqual(was);
+    const extra = await add(ANU, "extra.jpg", "image/jpeg");
+    const mid = await waits();
+    expect((await post("/media/remove", ANU, { id: extra.id })).status).toBe(200);
+    expect((await waits())[0]!.before).toBe(JSON.stringify({ photo: 1 }));
+    expect((await waits())[0]!.due_at).not.toBe(mid[0]!.due_at);
+    await due();
+    await vi.waitFor(() => expect(said().at(-1)).toBe("Test Anu added 1 photo to Photos"));
+    const lines = said().length;
+
     const lone = await add(CARA, "4.jpg", "image/jpeg");
     expect((await post("/media/remove", CARA, { id: lone.id })).status).toBe(200);
     await due();
     await new Promise((r) => setTimeout(r, 300));
-    expect(said()).toHaveLength(1);
+    expect(said()).toHaveLength(lines);
   });
 
   it("marks some as the best, for everyone: by anyone of the group, never a guest or a stranger, and not what is gone", async () => {
