@@ -183,6 +183,17 @@ export const OWN_NAME_MAX = 60;
 export type OwnTo = { key?: string; name: string };
 /** What a part is kept under when it is written for someone by name, not by that person. */
 export const ownKey = (name: string) => `n:${name.trim().replace(/\s+/g, " ").toLowerCase()}`;
+/**
+ * How many a counted list's lines stand for: each line is one, and one ending "+2" (the
+ * page's own stepper writes it) is that one and two more with them.
+ */
+export function headsOf(items: string[]): number {
+  return items.reduce((n, line) => {
+    const m = /\S\s*\+\s*(\d{1,2})$/.exec(line.trim());
+    return n + 1 + (m ? Math.min(20, Number(m[1])) : 0);
+  }, 0);
+}
+
 /** What a person's own lines are kept under, where a phone's changes are counted by block: this, then the block's name. */
 export const OWN_SLOT = "#own:";
 
@@ -1450,7 +1461,7 @@ export function plainSections(
       if (b.count && b.people.length)
         out.push({
           items: [
-            `"${b.heading}" is counted, one to a line: ${b.people.reduce((n, p) => n + p.items.length, 0)} in all (${b.people.map((p) => `${p.name} ${p.items.length}`).join(", ")})`,
+            `"${b.heading}" is counted, one to a line (a line ending "+2" is that one and two more with them): ${b.people.reduce((n, p) => n + headsOf(p.items), 0)} in all (${b.people.map((p) => `${p.name} ${headsOf(p.items)}`).join(", ")})`,
           ],
         });
       out.push({

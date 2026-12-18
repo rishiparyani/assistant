@@ -1538,9 +1538,17 @@ test("each person's own lines: theirs and anyone else's added, changed and taken
   await expect(page.getByRole("button", { name: "Add what I'll bring" })).toBeVisible();
   expect(sent.at(-1)).toEqual({ block: "bring", role: "Cake stall", items: [] });
 
-  // Someone else's: a name picked from the people of the chat or typed, then theirs.
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await sheet.getByLabel("Theirs, one on each line").fill("A tent");
+  // Someone else's: one button on the page, and the sheet says whose (what was written stays);
+  // a name picked from the people of the chat or typed, then theirs.
+  await expect(page.locator(".own").getByRole("button", { name: /^Add/ })).toHaveCount(1);
+  await page.getByRole("button", { name: "Add what I'll bring" }).click();
+  await expect(sheet.getByRole("button", { name: "Mine", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await sheet.getByLabel("Yours, one on each line").fill("A tent");
+  await sheet.getByRole("button", { name: "Someone else's" }).click();
+  await expect(sheet.getByLabel("Theirs, one on each line")).toHaveValue("A tent");
   await sheet.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Write whose it is.")).toBeVisible();
   await sheet.getByLabel("Whose it is").fill("test bela");
@@ -3045,6 +3053,105 @@ test("own lines that are counted: how many in all and each person's, and the who
   await expect(card).toContainText("Nobody has added theirs yet.");
   await expect(card).not.toContainText("in all");
   await expect(copy).toHaveCount(0);
+});
+
+test("a counted list: a row for each name with how many come with them, counted in every total, and one button to add", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await telegram(page);
+  type Person = { key?: string; name: string; role: string; items: string[]; mine: boolean };
+  let people: Person[] = [
+    { key: "n:test bela", name: "Test Bela", role: "", items: ["Test Dev +2", "Test Esha"], mine: false },
+  ];
+  const sent: { items: string[]; to?: unknown }[] = [];
+  await page.route("**/api/telegram/app/page", (route) =>
+    route.fulfill({
+      json: {
+        page: {
+          id: "p1",
+          title: "Test weekend at the hall",
+          group: "Test group",
+          updated_at: at(sent.length),
+          blocks: [
+            {
+              type: "own",
+              key: "bringing",
+              heading: "Who I'm bringing",
+              add: "Add who I'm bringing",
+              can_add: true,
+              count: true,
+              people,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/api/telegram/app/own", async (route) => {
+    const m = route.request().postDataJSON() as { items: string[]; role: string; to?: unknown };
+    sent.push({ items: m.items, ...(m.to ? { to: m.to } : {}) });
+    if (!m.to) {
+      people = people.filter((p) => !p.mine);
+      if (m.items.length)
+        people.push({ key: "701", name: "Test Asha", role: m.role, items: m.items, mine: true });
+    }
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/api/telegram/app");
+  const card = page.locator(".own");
+  // One with two more is three: four in all with the one alone.
+  await expect(card).toContainText("4 in all · 1 person");
+  await expect(card.locator(".ownh .here")).toHaveText(["4"]);
+  await expect(card.locator("li").first()).toHaveText("Test Dev+2");
+  await expect(card.locator("li .plus")).toHaveText(["+2"]);
+  // One button to add, not two.
+  await expect(card.getByRole("button", { name: /^Add/ })).toHaveCount(1);
+  await card.getByRole("button", { name: "Add who I'm bringing" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByLabel("Name 1", { exact: true }).fill("Test Farid");
+  const more = sheet.getByRole("button", { name: "One more with name 1" });
+  const less = sheet.getByRole("button", { name: "One fewer with name 1" });
+  await expect(less).toBeDisabled();
+  for (const b of [more, less]) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Tapped twice quickly is two, never more; one back is one.
+  await more.dblclick();
+  await expect(sheet.getByLabel("With name 1", { exact: true })).toHaveText("+2");
+  await less.click();
+  await expect(sheet.getByLabel("With name 1", { exact: true })).toHaveText("+1");
+  await expect(sheet.locator(".sum")).toHaveText("2 in all");
+  await sheet.getByRole("button", { name: "Another name" }).click();
+  await sheet
+    .getByLabel("Name 2", { exact: true })
+    .fill("Test a-very-long-name-with-no-spaces-at-all-that-must-still-fit-inside-its-row");
+  await expect(sheet.locator(".sum")).toHaveText("3 in all");
+  await expectNoSideways(page);
+  // A row left empty is not a name, whatever its number says.
+  await sheet.getByRole("button", { name: "Another name" }).click();
+  await sheet.getByRole("button", { name: "One more with name 3" }).click();
+  await expect(sheet.locator(".sum")).toHaveText("3 in all");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect
+    .poll(() => sent.at(-1))
+    .toEqual({
+      items: [
+        "Test Farid +1",
+        "Test a-very-long-name-with-no-spaces-at-all-that-must-still-fit-inside-its-row",
+      ],
+    });
+  await expect(card).toContainText("7 in all · 2 people");
+  await expect(card.locator(".ownh .here")).toHaveText(["4", "3"]);
+  // Opened again: each name with its number, as it was saved. Theirs is there, so the one
+  // button is now for somebody else.
+  await card.getByRole("button", { name: "Edit mine in Who I'm bringing" }).click();
+  await expect(sheet.getByLabel("Name 1", { exact: true })).toHaveValue("Test Farid");
+  await expect(sheet.getByLabel("With name 1", { exact: true })).toHaveText("+1");
+  await expect(sheet.getByRole("button", { name: "Mine", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect(card.getByRole("button", { name: /^Add/ })).toHaveText(["Add for someone else"]);
+  expect(errors).toEqual([]);
 });
 
 test("money on a page: what was spent and by whom, each one's part, who sends what to whom, and nothing for a guest", async ({

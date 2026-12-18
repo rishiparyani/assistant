@@ -134,6 +134,16 @@ li.todo.late .by { color: var(--bad); }
 .own .ownp li { position: relative; padding: 5px 0 5px 16px; overflow-wrap: anywhere; }
 .own .ownp li::before { content: ""; position: absolute; left: 0; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .own .go { margin-top: 12px; }
+.own .ownp li .plus { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: var(--tint); color: var(--accent); font-size: 12px; font-weight: 700; vertical-align: 1px; }
+.ownsheet .whose { margin-bottom: 10px; }
+.ownsheet .grows { margin-top: 2px; }
+.ownsheet .grow { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.ownsheet .grow input.clock { flex: 1 1 auto; min-width: 0; width: auto; margin: 0; }
+.ownsheet .grow .step { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 50%; background: var(--soft); color: var(--fg); font-size: 20px; font-weight: 600; line-height: 1; }
+.ownsheet .grow .step:disabled { opacity: 0.35; }
+.ownsheet .grow .num { flex: 0 0 30px; text-align: center; font-weight: 700; font-size: 15px; color: var(--muted); }
+.ownsheet .grow .num.on { color: var(--accent); }
+.ownsheet p.sum { text-align: right; font-weight: 600; min-height: 20px; }
 .ownsheet input.clock { font: 500 17px var(--body); min-height: 50px; }
 .plan button.where { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: 0 0 0 -10px; padding: 4px 10px; border-radius: 14px; color: var(--accent); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 .plan button.where .ic { flex: 0 0 16px; width: 16px; height: 16px; }
@@ -819,11 +829,24 @@ const SCRIPT = String.raw`
   // of the group may write, change or take off anyone's; a guest only reads.
   function sameName(x, y) { return String(x).trim().toLowerCase() === String(y).trim().toLowerCase(); }
   function isMine(p) { return p.mine || (!!me() && sameName(p.name, me())); }
+  // A counted line may end in "+2": that one and two more with them. The sheet's stepper
+  // writes it; the line itself stays plain words.
+  function plusOf(line) {
+    var m = /^(.*\S)\s*\+\s*(\d{1,2})$/.exec(String(line).trim());
+    var k = m ? Math.min(20, Number(m[2])) : 0;
+    return k > 0 ? { name: m[1], plus: k } : { name: String(line).trim(), plus: 0 };
+  }
+  function headsOf(items, counted) {
+    var t = 0;
+    items.forEach(function (i) { t += 1 + (counted ? plusOf(i).plus : 0); });
+    return t;
+  }
   function own(b) {
     var n = b.people.length;
-    // A list that is counted: how many lines there are in all, before how many people wrote them.
+    // A list that is counted: how many there are in all (each line, and those coming with
+    // them), before how many people wrote them.
     var total = 0;
-    b.people.forEach(function (p) { total += p.items.length; });
+    b.people.forEach(function (p) { total += headsOf(p.items, b.count); });
     var box = card(b.heading, n ? (b.count ? total + " in all · " : "") + n + (n === 1 ? " person" : " people") : "");
     box.className += " own";
     var mine = null;
@@ -837,7 +860,7 @@ const SCRIPT = String.raw`
       who.appendChild(el("b", p.name));
       if (p.role) who.appendChild(el("small", p.role));
       top.appendChild(who);
-      if (b.count) top.appendChild(el("span", String(p.items.length), "here"));
+      if (b.count) top.appendChild(el("span", String(headsOf(p.items, true)), "here"));
       if (b.can_add) {
         var edit = btn("Edit", "chip", function () { haptic("tap"); ownEdit(b, p, false); });
         edit.setAttribute("aria-label", "Edit " + (my ? "mine" : p.name + "'s") + " in " + b.heading);
@@ -845,26 +868,30 @@ const SCRIPT = String.raw`
       }
       part.appendChild(top);
       var list = el("ul");
-      p.items.forEach(function (i) { list.appendChild(el("li", i)); });
+      p.items.forEach(function (i) {
+        var g = b.count ? plusOf(i) : { name: i, plus: 0 };
+        var li = el("li", g.name);
+        if (g.plus) li.appendChild(el("span", "+" + g.plus, "plus"));
+        list.appendChild(li);
+      });
       part.appendChild(list);
       box.appendChild(part);
     });
     if (!n) box.appendChild(el("p", b.can_add ? "Nobody has added theirs yet." : "Nothing here yet.", "by"));
-    if (b.can_add && !mine) {
-      var add = btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null, false); });
+    // One button: their own part first; once it is there, one for somebody else. (The sheet
+    // itself moves between the two.)
+    if (b.can_add) {
+      var add = mine
+        ? btn("Add for someone else", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); })
+        : btn(b.add || "Add mine", "go", function () { haptic("tap"); ownEdit(b, null, false); });
       add.insertBefore(icon("plus"), add.firstChild);
       box.appendChild(add);
-    }
-    if (b.can_add) {
-      var other = btn("Add", "cta ghost", function () { haptic("tap"); ownEdit(b, null, true); });
-      other.insertBefore(icon("plus"), other.firstChild);
-      box.appendChild(other);
     }
     // The whole list as plain words, to paste somewhere else.
     if (b.count && n) {
       var copy = btn("Copy the list", "cta ghost", function () {
         var text = b.heading + " (" + total + ")\n" + b.people.map(function (p) {
-          return "\n" + p.name + (p.role ? ", " + p.role : "") + " (" + p.items.length + ")\n" + p.items.map(function (i) { return "- " + i; }).join("\n");
+          return "\n" + p.name + (p.role ? ", " + p.role : "") + " (" + headsOf(p.items, true) + ")\n" + p.items.map(function (i) { return "- " + i; }).join("\n");
         }).join("\n");
         try { navigator.clipboard.writeText(text).then(function () { oops("Copied."); }, function () { oops("Couldn't copy here."); }); } catch (e) { oops("Couldn't copy here."); }
       });
@@ -881,7 +908,7 @@ const SCRIPT = String.raw`
   }
   // Their own part (p theirs, or none yet), someone's that is there (p), or a new one for
   // someone they name (other).
-  function ownEdit(b, p, other) {
+  function ownEdit(b, p, other, kept) {
     if (sheet) { unveil(false); }
     sheet = veil();
     sheet.addEventListener("click", function (e) { if (e.target === sheet) pages(false); });
@@ -891,6 +918,20 @@ const SCRIPT = String.raw`
     box.appendChild(el("h3", b.heading));
     var theirs = other || (!!p && !isMine(p));
     var name = null;
+    // A new part, and none of their own yet: whose it is, picked here (what is written stays).
+    if (!p && !b.people.some(isMine)) {
+      var whose = el("div", null, "chips whose");
+      [["Mine", false], ["Someone else's", true]].forEach(function (w) {
+        var c = btn(w[0], "chip" + (w[1] === !!other ? " on" : ""), function () {
+          if (w[1] === !!other) return;
+          haptic("tap");
+          ownEdit(b, null, w[1], { role: role.value, items: linesNow() });
+        });
+        c.setAttribute("aria-pressed", w[1] === !!other ? "true" : "false");
+        whose.appendChild(c);
+      });
+      box.appendChild(whose);
+    }
     if (other) {
       name = el("input", null, "clock");
       name.type = "text"; name.maxLength = 60;
@@ -907,14 +948,71 @@ const SCRIPT = String.raw`
     } else if (theirs) box.appendChild(el("p", "For " + p.name, "by"));
     var role = el("input", null, "clock"), words = el("textarea", null, "clock");
     var hint = b.role_hint || (theirs ? "A word beside the name" : "A word beside your name");
-    role.type = "text"; role.maxLength = 40; role.value = p ? p.role : "";
+    role.type = "text"; role.maxLength = 40; role.value = kept ? kept.role : p ? p.role : "";
     role.placeholder = hint;
     role.setAttribute("aria-label", hint);
-    words.rows = 6; words.value = p ? p.items.join("\n") : "";
+    var first = kept ? kept.items : p ? p.items : [];
+    words.rows = 6; words.value = first.join("\n");
     words.placeholder = "One on each line";
     words.setAttribute("aria-label", (theirs ? "Theirs" : "Yours") + ", one on each line");
     box.appendChild(role);
-    box.appendChild(words);
+    // A counted list: a row for each name, with how many come with them beside it.
+    var rows = null, sum = null;
+    function clean(l) { return l.trim().replace(/\s+/g, " "); }
+    function linesNow() {
+      if (!rows) return words.value.split("\n").map(clean).filter(Boolean);
+      var out = [];
+      Array.prototype.forEach.call(rows.children, function (r) {
+        var v = clean(r.firstChild.value);
+        if (v) out.push(v + (r.plus ? " +" + r.plus : ""));
+      });
+      return out;
+    }
+    function tally() {
+      if (!sum) return;
+      var all = headsOf(linesNow(), true);
+      sum.textContent = all ? all + " in all" : "";
+    }
+    function row(line) {
+      var g = plusOf(line || ""), k = rows.children.length + 1;
+      var r = el("div", null, "grow"), inp = el("input", null, "clock"), num = el("span", null, "num");
+      r.plus = g.plus;
+      inp.type = "text"; inp.maxLength = 190; inp.value = g.name;
+      inp.placeholder = "Name";
+      inp.setAttribute("aria-label", "Name " + k);
+      inp.addEventListener("input", tally);
+      function show() {
+        num.textContent = "+" + r.plus;
+        num.className = "num" + (r.plus ? " on" : "");
+        less.disabled = r.plus <= 0; more.disabled = r.plus >= 20;
+        tally();
+      }
+      var less = btn("\u2212", "step", function () { haptic("tap"); r.plus = Math.max(0, r.plus - 1); show(); });
+      var more = btn("+", "step", function () { haptic("tap"); r.plus = Math.min(20, r.plus + 1); show(); });
+      less.setAttribute("aria-label", "One fewer with name " + k);
+      more.setAttribute("aria-label", "One more with name " + k);
+      num.setAttribute("aria-label", "With name " + k);
+      r.appendChild(inp); r.appendChild(less); r.appendChild(num); r.appendChild(more);
+      rows.appendChild(r);
+      show();
+      return inp;
+    }
+    if (b.count) {
+      rows = el("div", null, "grows");
+      box.appendChild(rows);
+      first.forEach(function (l) { row(l); });
+      if (first.length < 40) row("");
+      var another = btn("Another name", "cta ghost", function () {
+        haptic("tap");
+        if (rows.children.length >= 40) return oops("That's 40 names, the most one part holds.");
+        row("").focus();
+      });
+      another.insertBefore(icon("plus"), another.firstChild);
+      box.appendChild(another);
+      sum = el("p", null, "by sum");
+      box.appendChild(sum);
+      tally();
+    } else box.appendChild(words);
     function send(items) {
       var r = role.value.trim().replace(/\s+/g, " ");
       var to = null, part = p;
@@ -939,8 +1037,8 @@ const SCRIPT = String.raw`
       change("/own", m);
     }
     box.appendChild(btn("Save", "go", function () {
-      var items = words.value.split("\n").map(function (l) { return l.trim().replace(/\s+/g, " "); }).filter(Boolean);
-      if (!items.length) return oops("Write at least one line.");
+      var items = linesNow();
+      if (!items.length) return oops(rows ? "Write at least one name." : "Write at least one line.");
       if (items.length > 40) return oops("That's more than 40 lines.");
       if (items.some(function (l) { return l.length > 200; })) return oops("One of the lines is too long.");
       send(items);
@@ -3188,7 +3286,7 @@ const SCRIPT = String.raw`
       } else d.lines.push(days.length ? "All " + days.length + " are over" : "Nothing yet");
     } else if (b.type === "own") {
       var ppl = b.people || [], total = 0;
-      ppl.forEach(function (x) { total += x.items.length; });
+      ppl.forEach(function (x) { total += headsOf(x.items, b.count); });
       if (ppl.length) {
         d.n = String(b.count ? total : ppl.length); d.part = d.whole = 1; d.cls = "blue";
         d.lines.push(b.count ? total + " in all" : ppl.length + (ppl.length === 1 ? " person has added" : " people have added"));
