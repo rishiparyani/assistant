@@ -217,6 +217,27 @@ button.badge { min-height: 44px; border-radius: 22px; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
 .tile { position: relative; background: var(--card); border-radius: 22px; padding: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; text-align: left; }
 .tile.due { box-shadow: var(--shadow), inset 0 0 0 2px var(--coral); }
+.tile { --k: var(--accent); --ks: var(--tint); }
+.tile.c-polls { --k: #0f9960; --ks: #e0f5ec; } .tile.c-checklist { --k: #2f6fed; --ks: #e4edff; }
+.tile.c-list { --k: #5b3df5; --ks: #efeaff; } .tile.c-events { --k: #c26a00; --ks: #fff1d6; }
+.tile.c-media { --k: #e0457b; --ks: #ffe6ef; } .tile.c-money { --k: #0e8f8f; --ks: #dcf5f3; }
+.tile.c-own { --k: #b0489d; --ks: #fae6f6; } .tile.c-choices { --k: #7a4ce0; --ks: #f0e9ff; }
+.tile.c-lines { --k: #55607a; --ks: #e9edf5; } .tile.c-button { --k: #0e8f8f; --ks: #dcf5f3; }
+:root.dark .tile.c-polls { --k: #3dd68c; --ks: #12301f; } :root.dark .tile.c-checklist { --k: #7fa8ff; --ks: #17233f; }
+:root.dark .tile.c-list { --k: #a796ff; --ks: #241d40; } :root.dark .tile.c-events { --k: #ffc24d; --ks: #33260d; }
+:root.dark .tile.c-media { --k: #ff8fb3; --ks: #3a1826; } :root.dark .tile.c-money { --k: #4fd1cf; --ks: #0f2e2e; }
+:root.dark .tile.c-own { --k: #e59bd6; --ks: #351a30; } :root.dark .tile.c-choices { --k: #c0a6ff; --ks: #281d44; }
+:root.dark .tile.c-lines { --k: #a9b4cc; --ks: #1e2330; } :root.dark .tile.c-button { --k: #4fd1cf; --ks: #0f2e2e; }
+.tile .dial.plain { background: var(--ks); color: var(--k); }
+.tile .ring circle { stroke: var(--ks); } .tile .ring .on, .tile .ring.blue .on { stroke: var(--k); }
+.tile.wide { grid-column: 1 / -1; padding: 14px; }
+.tile.wide .dial { width: 48px; height: 48px; } .tile.wide .dial b { font-size: 18px; } .tile.wide .k { font-size: 18px; }
+.tile.wide .v small { -webkit-line-clamp: 3; }
+.tile.none { flex-direction: row; align-items: center; gap: 10px; padding: 8px 12px 8px 8px; min-height: 56px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
+.tile.none .th { flex: 1 1 auto; } .tile.none .dial { width: 36px; height: 36px; } .tile.none .k { font-size: 15px; color: var(--muted); }
+.tile.none .v { flex: 0 0 auto; } .tile.none .v small.top { margin: 0; color: var(--muted); font-weight: 500; font-size: 12px; }
+.tile .tgo { position: absolute; top: 14px; right: 10px; width: 16px; height: 16px; color: var(--muted); opacity: 0.55; transform: rotate(-90deg); }
+.tile.due .tgo, .tile.none .tgo { display: none; }
 .tile .th { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tile i { position: absolute; top: 8px; right: 8px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--coral); color: #fff; font: 600 11.5px/20px var(--body); font-style: normal; text-align: center; font-variant-numeric: tabular-nums; }
 .dial { position: relative; flex: 0 0 auto; width: 40px; height: 40px; display: grid; place-items: center; }
@@ -3193,19 +3214,24 @@ const SCRIPT = String.raw`
     }
     return d;
   }
-  function tile(v, open) {
+  var EMPTY = { "Nothing added yet": 1, "Nothing yet": 1, "Nothing entered yet": 1, "No answers yet": 1 };
+  function tileEmpty(v) { var d = detail(v.mine); return !d.lines.length || (d.lines.length === 1 && !!EMPTY[d.lines[0]]); }
+  function tile(v, open, wide) {
     var d = detail(v.mine);
-    var t = btn(null, "tile" + (v.n ? " due" : ""), open);
+    var none = tileEmpty(v) && !v.n;
+    var t = btn(null, "tile c-" + v.mine[0].type + (v.n ? " due" : "") + (none ? " none" : wide ? " wide" : ""), open);
     var th = el("span", null, "th");
-    var dial = el("span", null, "dial" + (d.n ? "" : " plain"));
-    if (d.n) { dial.appendChild(ring(d.part, d.whole, d.cls || "")); dial.appendChild(el("b", d.n)); }
+    var dial = el("span", null, "dial" + (d.n && !none ? "" : " plain"));
+    if (d.n && !none) { dial.appendChild(ring(d.part, d.whole, d.cls || "")); dial.appendChild(el("b", d.n)); }
     else dial.appendChild(icon(v.kind));
     th.appendChild(dial);
     th.appendChild(el("span", v.name, "k"));
     t.appendChild(th);
     var val = el("span", null, "v");
-    d.lines.slice(0, 3).forEach(function (l, i) { val.appendChild(el("small", l, i ? "" : "top")); });
+    if (none) val.appendChild(el("small", "Empty", "top"));
+    else d.lines.slice(0, 3).forEach(function (l, i) { val.appendChild(el("small", l, i ? "" : "top")); });
     t.appendChild(val);
+    var go = icon("chev"); go.setAttribute("class", "ic tgo"); t.appendChild(go);
     if (v.n) {
       var due = el("i", String(v.n));
       due.setAttribute("aria-label", v.n + " waiting");
@@ -3310,13 +3336,17 @@ const SCRIPT = String.raw`
           return 4;
         };
         var tiles = el("div", null, "tiles");
-        views.slice().sort(function (x, y) { return press(x) - press(y) || x.at - y.at; }).forEach(function (v) {
+        // The ones with nothing in them go last, small; when that leaves an odd one out
+        // among the rest, the first (the most pressing) takes the whole width.
+        var order = views.slice().sort(function (x, y) { return (tileEmpty(x) && !x.n ? 1 : 0) - (tileEmpty(y) && !y.n ? 1 : 0) || press(x) - press(y) || x.at - y.at; });
+        var full = order.filter(function (v) { return !(tileEmpty(v) && !v.n); }).length;
+        order.forEach(function (v, vi) {
           tiles.appendChild(tile(v, function () {
             // A list with rows opens large at once: it is what is read from across a room.
             var b0 = v.mine[0];
             if (b0.type === "list" && b0.rows.length && v.mine.length === 1) { tabs[page.id] = v.name; try { sessionStorage.setItem("tab:" + page.id, v.name); } catch (e) {} haptic("move"); return lists.open(b0); }
             pickTab(v.name);
-          }));
+          }, vi === 0 && full % 2 === 1 && full > 1));
         });
         pane.appendChild(tiles);
       }
