@@ -2276,3 +2276,9 @@ The owner (2026-12-21, through another session): "bot edits all page content exc
 The owner (2026-12-21, through another session): "Add rehearsal on the page (posts an I'm in poll in the gig's topic)".
 
 Not a new kind of thing (the app has no words of one trade): every block of dated things that takes them from the page now offers, when adding, the names its things already have when it names none of its own (`titlesOf`); a tap on one brings the last one's time, length and place, so adding the next of a kind is a name and a day. And it always offers "Ask in the chat who is coming" (ticked): the post in the page's topic carries the block's own answers, or "I'm in" / "Can't make it" (`ASK_DEFAULT`), counted on the page as before. Live pages change no data: their blocks simply offer this when someone adds.
+
+## 2026-12-21: Waiting on, at the top of a page
+
+The owner (2026-12-21, through another session): a "Waiting on" line on pages.
+
+Under the top of a page still to come (or with no day), one line names who the page waits on: the people who haven't answered its questions (polls and choices posted in its topic), and those whose things to do are still open; under it, smaller, what for ("Who's in: Rushi and Omkar · Before the gig: Raffi, 1 for nobody yet"). Drawn on the phone from what the page already holds; nothing waits, no line. From six hours after the page's moment it is no longer shown.

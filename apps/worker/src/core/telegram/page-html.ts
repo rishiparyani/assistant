@@ -188,6 +188,10 @@ input.clock, select.clock { display: block; width: 100%; min-height: 56px; margi
 .hero .shade { position: absolute; inset: 0; background: linear-gradient(rgba(20, 12, 44, 0.74), rgba(20, 12, 44, 0.9)); }
 .hero img { display: block; width: 100%; max-height: 180px; object-fit: cover; border-radius: 18px; margin: 0 0 16px; }
 .sub { margin-top: 8px; font-size: 16px; opacity: 0.85; }
+.waiting { position: relative; display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; padding: 9px 12px; border-radius: 14px; background: rgba(255, 255, 255, 0.13); font-size: 14px; line-height: 1.35; }
+.waiting::before { content: ""; flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: #ffc94d; }
+.waiting b { font-weight: 700; }
+.waiting small { display: block; margin-top: 2px; font-size: 13px; opacity: 0.85; }
 .facts { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .fact { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; }
 .fact .ic { margin-top: 2px; width: 18px; height: 18px; opacity: 0.8; }
@@ -2959,6 +2963,12 @@ const SCRIPT = String.raw`
       });
       box.appendChild(bd);
     }
+    // Who the page waits on, while it is still to come: who hasn't answered its questions, and
+    // whose things to do are still open (decision "Waiting on, at the top of a page").
+    if (!at || at.getTime() > Date.now() - 6 * 3600000) {
+      var wo = waitingOn(page.blocks || []);
+      if (wo) box.appendChild(wo);
+    }
     if (at) box.appendChild(countdown(at, false));
     var next = nextEvent(page.blocks || [], at ? at.getTime() : 0);
     if (next) box.appendChild(countdown(new Date(next.t), true, next.item.title));
@@ -2970,6 +2980,40 @@ const SCRIPT = String.raw`
       box.appendChild(bs);
     }
     return box;
+  }
+  // "Waiting on" a few people, and for what: the questions they haven't answered, and their
+  // things to do still open (those for nobody are counted). Nothing waits: no line.
+  function waitingOn(blocks) {
+    var who = [], what = [];
+    function add(name) { if (who.indexOf(name) < 0) who.push(name); }
+    blocks.forEach(function (b) {
+      if (b.type === "polls")
+        (b.polls || []).forEach(function (q) {
+          if (!q.waiting || !q.waiting.length) return;
+          q.waiting.forEach(add);
+          what.push(q.question + ": " + names(q.waiting));
+        });
+      if (b.type === "checklist") {
+        var open = (b.items || []).filter(function (i) { return !i.done; });
+        if (!open.length) return;
+        var mine = {}, nobody = 0;
+        open.forEach(function (i) { if (i.for) { add(i.for); mine[i.for] = (mine[i.for] || 0) + 1; } else nobody++; });
+        var bits = Object.keys(mine).map(function (n) { return n + (mine[n] > 1 ? " (" + mine[n] + ")" : ""); });
+        if (nobody) bits.push(nobody + " for nobody yet");
+        what.push((b.heading || "To do") + ": " + bits.join(", "));
+      }
+    });
+    if (!what.length) return null;
+    var box = el("div", null, "waiting");
+    var tx = el("div");
+    tx.appendChild(el("b", who.length ? "Waiting on " + names(who) : "Waiting on things to do"));
+    tx.appendChild(el("small", what.join(" · ")));
+    box.appendChild(tx);
+    return box;
+  }
+  function names(list) {
+    if (list.length <= 4) return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : list[0] || "";
+    return list.slice(0, 3).join(", ") + " and " + (list.length - 3) + " more";
   }
   // The picture kept here for behind the top: asked for with the same proof as the page, and
   // held while the page is open. One that can't be had now is asked for again at the next drawing.

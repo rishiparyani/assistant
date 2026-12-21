@@ -693,6 +693,30 @@ test("short things at the top show as badges, and those who may change one's wor
   await expect(page.getByRole("button", { name: /Change What to wear/ })).toHaveCount(0);
 });
 
+test("waiting on: who hasn't answered and whose things to do are open, at the top, gone once nothing waits", async ({
+  page,
+}) => {
+  await telegram(page, "dark");
+  let p = big(new Set(["Test milk"]));
+  const todo = p.blocks.find((b) => b.type === "checklist") as { items: (Tick & { for?: string })[] };
+  todo.items[0]!.for = "Test Bela";
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: p } }));
+  await page.goto("/api/telegram/app");
+  const line = page.locator(".hero .waiting");
+  await expect(line).toBeVisible();
+  await expect(line.locator("b")).toHaveText("Waiting on Test Esha and Test Bela");
+  await expect(line.locator("small")).toHaveText(
+    "Coming to set up?: Test Esha · Coming on the day?: Test Esha · To bring: Test Bela, 1 for nobody yet",
+  );
+  await expectNoSideways(page);
+  // Everyone answered and everything done: no line.
+  p = big(new Set(ticks(new Set()).map((t) => t.text)));
+  for (const b of p.blocks) if (b.type === "polls") for (const q of b.polls!) q.waiting = [];
+  await page.reload();
+  await expect(page.locator(".hero h1")).toBeVisible();
+  await expect(line).toHaveCount(0);
+});
+
 test("a time still to be confirmed says so, and is set from the page by those who may", async ({ page }) => {
   await telegram(page);
   let at = "2031-03-08T18:00:00+05:30";
