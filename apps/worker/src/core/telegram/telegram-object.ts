@@ -143,6 +143,7 @@ import {
   ADD_SLOT,
   EVENTS_MAX,
   eventsKey,
+  ASK_DEFAULT,
   ADDED_ITEM_MAX,
   ADDED_MAX,
   type AddedRow,
@@ -5673,8 +5674,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
         });
         const words = `${title}, ${stretchWords(add.at, add.minutes)}${place ? `, ${place}` : ""}`;
         // Asked about in the chat, the post itself tells of it; otherwise a line does.
-        if (add.ask && block.ask?.length)
-          post = { text: words.slice(0, 1000), answers: block.ask, topic: page.topic };
+        if (add.ask)
+          post = {
+            text: words.slice(0, 1000),
+            answers: block.ask?.length ? block.ask : ASK_DEFAULT,
+            topic: page.topic,
+          };
         else this.tell(pageId, body, by, `${viewer.name} added ${words} to ${block.heading}`);
       } else if (set) {
         // Gone, or changed meanwhile by someone else: nothing is guessed at.

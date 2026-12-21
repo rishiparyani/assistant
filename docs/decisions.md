@@ -2270,3 +2270,9 @@ A photo or video sent where a page keeps them is now saved there by itself, as t
 The owner (2026-12-21, through another session): "bot edits all page content except the layout".
 
 `change_page` now also changes a row's note and links, a button's words and link, and at the top the smaller line under the title, the page's day and time, and its title. Parts themselves (adding, removing, moving or renaming one, tabs, kinds) stay out of reach: that is the layout, changed by whoever linked the group through their own assistant. The page's day and time and its title are what the page is, so only the person who linked the group changes them from the chat (a time of day left open to change keeps its own tool for everyone); the rest is for anyone who may change the page, as before. Money stays out of the bot's reach here (see the amounts not confirmed yet). Polls are Telegram's own posts and are not changed.
+
+## 2026-12-21: Adding a dated thing offers what is there, and asks who comes
+
+The owner (2026-12-21, through another session): "Add rehearsal on the page (posts an I'm in poll in the gig's topic)".
+
+Not a new kind of thing (the app has no words of one trade): every block of dated things that takes them from the page now offers, when adding, the names its things already have when it names none of its own (`titlesOf`); a tap on one brings the last one's time, length and place, so adding the next of a kind is a name and a day. And it always offers "Ask in the chat who is coming" (ticked): the post in the page's topic carries the block's own answers, or "I'm in" / "Can't make it" (`ASK_DEFAULT`), counted on the page as before. Live pages change no data: their blocks simply offer this when someone adds.
