@@ -334,6 +334,7 @@ export async function myTelegramGroups(ctx: UserCtx) {
         last_message_at: s.last_message_at,
         replies: s.replies,
         persona: s.persona,
+        handovers_open: s.handovers_open,
       };
     }),
   );
@@ -928,6 +929,25 @@ export async function removeTelegramPlace(ctx: OpUserCtx, i: { group_id: string;
   const out = await telegramGroupOf(ctx.objects, link.chat_id).removePlace(
     { userId: ctx.user.id, source: ctx.source },
     { placeId: i.place_id },
+    ctx.idempotencyKey,
+  );
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function telegramHandovers(ctx: UserCtx, i: { group_id: string; show?: "open" | "all" }) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).handovers(ctx.user.id, i.show === "all");
+  return { group: { id: link.id, title: link.title }, ...out };
+}
+
+export async function telegramHandoverDone(
+  ctx: OpUserCtx,
+  i: { group_id: string; handover_id: string; state?: "done" | "dropped"; say?: string },
+) {
+  const link = await myLink(ctx, i.group_id);
+  const out = await telegramGroupOf(ctx.objects, link.chat_id).handoverDone(
+    { userId: ctx.user.id, source: ctx.source },
+    { id: i.handover_id, state: i.state ?? "done", ...(i.say ? { say: i.say } : {}) },
     ctx.idempotencyKey,
   );
   return { group: { id: link.id, title: link.title }, ...out };

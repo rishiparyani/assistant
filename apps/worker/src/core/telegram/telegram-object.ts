@@ -21,6 +21,7 @@ import {
 import { ObjectError, toAppError } from "../objects/errors.ts";
 import { FEATURES, type FeatureSeen, featurePicture, featuresOf, featureWords, tipsOf } from "./features.ts";
 import { isAdmin } from "../admin/service.ts";
+import { notify } from "../push/notify.ts";
 import { MEDIA_ROOT, type MediaEnv, type MediaStore, mediaKind, mediaName, openMedia } from "./media.ts";
 import {
   TelegramError,
@@ -786,6 +787,25 @@ const MIGRATIONS: Migrations = [
   );
   create index reply_checks_at_idx on reply_checks (at);
   `,
+  // What the bot could not do, handed over to the person who linked the group (decision
+  // "What the bot can't do goes to the main assistant"): who asked, where, in a line, and what
+  // came of it.
+  `
+  create table handovers (
+    id text primary key,
+    msg_tg integer,
+    topic integer,
+    who text not null,
+    name text not null,
+    what text not null,
+    at text not null,
+    state text not null,
+    note text not null default '',
+    done_at text,
+    said_at text
+  ) without rowid;
+  create index handovers_state_idx on handovers (state, at);
+  `,
 ];
 
 /** A list of a page as another app reads it (decision "A list counts its changes"). */
@@ -1024,6 +1044,21 @@ type RunRow = {
   created_at: string;
   updated_at: string;
 };
+
+/** Something the bot could not do, handed over to whoever linked the group. */
+export interface TelegramHandoverView {
+  id: string;
+  from: string;
+  what: string;
+  at: string;
+  state: "open" | "done" | "dropped";
+  /** The topic's name where it was asked ("" when not known yet); null outside topics. */
+  topic: string | null;
+  note?: string;
+  done_at?: string;
+}
+const HANDOVER_MAX = 300;
+const HANDOVERS_A_DAY = 20;
 
 /** Whether the bot answers when addressed, in which voice, and the voices set up. */
 export interface TelegramRepliesView {
@@ -1322,6 +1357,8 @@ export interface TelegramTopicView {
 }
 
 export interface TelegramGroupSummary {
+  /** What the bot passed on to whoever linked the group and is still open (telegram_handovers). */
+  handovers_open: number;
   title: string;
   type: string;
   /** The group has topics turned on. */
@@ -1914,6 +1951,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
       last_message_at: stats.last,
       replies: getMeta(this.sql, "reply_user") !== null,
       persona: this.personaNow()?.name ?? null,
+      handovers_open: this.sql
+        .exec<{ n: number }>(`select count(*) as n from handovers where state = 'open'`)
+        .one().n,
     };
   }
 
@@ -8324,13 +8364,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       name !== "set_backdrop" &&
       name !== "save_media" &&
       name !== "change_page" &&
-      name !== "show_how"
+      name !== "show_how" &&
+      name !== "hand_over"
     )
       return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
     if (name === "show_how") return this.botShowHow(a, asked);
+    if (name === "hand_over") return this.botHandOver(a, asked);
     const pageId = typeof a.page === "string" ? a.page.trim().slice(0, 40) : "";
     const label = typeof a.label === "string" ? a.label.trim().slice(0, 24) : "";
     // A change is made as the person who asked. With more than one person waiting on this
@@ -10350,6 +10392,164 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
     }
+  }
+
+  /**
+   * What the bot can't do, handed over to whoever answering is turned on by: kept here, read
+   * by their own assistant through `telegram_handovers`, and told to them as a notification
+   * (decision "What the bot can't do goes to the main assistant"). Only so many a day.
+   */
+  private async botHandOver(a: Record<string, unknown>, asked: { tgIds: number[]; topic: number | null }) {
+    const what = typeof a.what === "string" ? a.what.replace(/\s+/g, " ").trim().slice(0, HANDOVER_MAX) : "";
+    if (!what) return "Not done: say in a line what they asked for.";
+    const user = getMeta(this.sql, "reply_user");
+    const first = this.sql
+      .exec<{
+        tg_id: number;
+        from_id: string | null;
+        from_name: string;
+      }>(`select tg_id, from_id, from_name from messages where tg_id = ?`, asked.tgIds[0]!)
+      .toArray()[0];
+    if (!user || !first?.from_id) return "Not done: it is not known who asked.";
+    const day = new Date(Date.now() - 86_400_000).toISOString();
+    const today = this.sql
+      .exec<{ n: number }>(`select count(*) as n from handovers where at > ?`, day)
+      .toArray()[0]!.n;
+    if (today >= HANDOVERS_A_DAY)
+      return "Not done: enough has been handed over today. Tell them to ask the person who set the bot up themselves.";
+    const open = this.sql
+      .exec<{ id: string }>(
+        `select id from handovers where state = 'open' and who = ? and lower(what) = lower(?)`,
+        first.from_id,
+        what,
+      )
+      .toArray()[0];
+    if (open) return "Already handed over, and still waiting: say so, and nothing more.";
+    const id = ulid();
+    this.sql.exec(
+      `insert into handovers (id, msg_tg, topic, who, name, what, at, state) values (?, ?, ?, ?, ?, ?, ?, 'open')`,
+      id,
+      first.tg_id,
+      asked.topic,
+      first.from_id,
+      first.from_name.slice(0, 200),
+      what,
+      nowIso(),
+    );
+    audit(
+      this.sql,
+      { userId: user, source: "system" },
+      {
+        action: "telegram.hand_over",
+        entityType: "telegram_handover",
+        entityId: id,
+        // Never the words: only that one was handed over, and where.
+        after: { topic: asked.topic },
+      },
+    );
+    const title = getMeta(this.sql, "title") ?? "your Telegram group";
+    await notify(this.env, user, {
+      kind: "telegram_handover",
+      title: `${title}: a request for you`.slice(0, 120),
+      body: `${first.from_name}: ${what}`.slice(0, 300),
+    });
+    return `Handed over: the person who set the bot up will find it with their own assistant. Tell ${first.from_name} that it was passed on and that you can't say when it will be done. Nothing else was done.`;
+  }
+
+  private handoverRows(all: boolean) {
+    return this.sql
+      .exec<{
+        id: string;
+        msg_tg: number | null;
+        topic: number | null;
+        name: string;
+        what: string;
+        at: string;
+        state: string;
+        note: string;
+        done_at: string | null;
+      }>(
+        `select id, msg_tg, topic, name, what, at, state, note, done_at from handovers
+         where state = 'open' or ?1 order by at desc limit 100`,
+        all ? 1 : 0,
+      )
+      .toArray();
+  }
+
+  /** What the bot handed over, newest first: the open ones, or all of the last hundred. */
+  async handovers(userId: string, all: boolean): Promise<{ handovers: TelegramHandoverView[] }> {
+    this.need(userId);
+    const topics = new Map(
+      this.sql
+        .exec<{ tg_id: number; name: string }>(`select tg_id, name from topics`)
+        .toArray()
+        .map((t) => [t.tg_id, t.name]),
+    );
+    return {
+      handovers: this.handoverRows(all).map((h) => ({
+        id: h.id,
+        from: h.name,
+        what: h.what,
+        at: h.at,
+        state: h.state as TelegramHandoverView["state"],
+        topic: h.topic === null ? null : (topics.get(h.topic) ?? ""),
+        ...(h.note ? { note: h.note } : {}),
+        ...(h.done_at ? { done_at: h.done_at } : {}),
+      })),
+    };
+  }
+
+  /**
+   * Closes a handed-over request: done, or not to be done. With `say`, the bot answers the
+   * person in the chat, under what they asked.
+   */
+  async handoverDone(
+    actor: Actor,
+    input: { id: string; state: "done" | "dropped"; say?: string },
+    key: string | null,
+  ): Promise<{ handover: TelegramHandoverView; said: boolean }> {
+    const userId = actor.userId ?? "";
+    const row = idempotent(this.ctx.storage, key, await hashOf({ handover_done: input }), () => {
+      this.need(userId);
+      const had = this.sql
+        .exec<{ msg_tg: number | null; topic: number | null; state: string }>(
+          `select msg_tg, topic, state from handovers where id = ?`,
+          input.id,
+        )
+        .toArray()[0];
+      if (!had) throw new ObjectError("not_found", "No such request in this group");
+      this.sql.exec(
+        `update handovers set state = ?, note = ?, done_at = ? where id = ?`,
+        input.state,
+        (input.say ?? "").slice(0, 500),
+        nowIso(),
+        input.id,
+      );
+      audit(this.sql, actor, {
+        action: "telegram.handover_done",
+        entityType: "telegram_handover",
+        entityId: input.id,
+        before: { state: had.state },
+        after: { state: input.state, said: !!input.say },
+      });
+      return had;
+    });
+    // The answer in the chat goes once, however often this is asked (claimed before it is posted).
+    if (
+      input.say &&
+      this.sql.exec(`update handovers set said_at = ? where id = ? and said_at is null`, nowIso(), input.id)
+        .rowsWritten === 1
+    )
+      // Not posted (Telegram said no): it may be asked again.
+      await this.sayPlain(input.say, row.topic, row.msg_tg).catch(
+        () => void this.sql.exec(`update handovers set said_at = null where id = ?`, input.id),
+      );
+    const view = (await this.handovers(userId, true)).handovers.find((h) => h.id === input.id)!;
+    // Whether an answer to it was posted in the chat (by this or an earlier close).
+    const said = this.sql
+      .exec<{ said_at: string | null }>(`select said_at from handovers where id = ?`, input.id)
+      .toArray()[0]?.said_at;
+    return { handover: view, said: !!said };
   }
 
   /**
