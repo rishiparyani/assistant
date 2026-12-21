@@ -704,14 +704,20 @@ test("waiting on: who hasn't answered and whose things to do are open, at the to
   await page.goto("/api/telegram/app");
   const line = page.locator(".hero .waiting");
   await expect(line).toBeVisible();
-  await expect(line.locator("b")).toHaveText("Waiting on Test Esha and Test Bela");
+  // The person looking, who hasn't answered one, is among them as "you".
+  await expect(line.locator("b")).toHaveText("Waiting on you, Test Esha and Test Bela");
   await expect(line.locator("small")).toHaveText(
-    "Coming to set up?: Test Esha · Coming on the day?: Test Esha · To bring: Test Bela, 1 for nobody yet",
+    "Coming to set up?: you and Test Esha · Coming on the day?: Test Esha · To bring: Test Bela, 1 for nobody yet",
   );
   await expectNoSideways(page);
   // Everyone answered and everything done: no line.
   p = big(new Set(ticks(new Set()).map((t) => t.text)));
-  for (const b of p.blocks) if (b.type === "polls") for (const q of b.polls!) q.waiting = [];
+  for (const b of p.blocks)
+    if (b.type === "polls")
+      for (const q of b.polls!) {
+        q.waiting = [];
+        q.waiting_me = false;
+      }
   await page.reload();
   await expect(page.locator(".hero h1")).toBeVisible();
   await expect(line).toHaveCount(0);
@@ -725,6 +731,8 @@ test("needs work: each person marks a row on a list for people, sees who else di
   const order = p.blocks.find((b) => b.type === "list") as Record<string, unknown>;
   order.can_work = true;
   order.work = [{ id: "b", people: ["Test Bela", "Test Dia"], mine: false }];
+  // A row may be called anything, a name every object has too.
+  (order.rows as { id: string }[])[0]!.id = "constructor";
   await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: p } }));
   const sent: Record<string, unknown>[] = [];
   await page.route("**/api/telegram/app/mark", async (route) => {

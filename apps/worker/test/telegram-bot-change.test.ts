@@ -466,5 +466,30 @@ describe("Telegram groups: the bot changes what a page says", () => {
     );
     expect((await all())[0]!.at).toBe(day);
     expect(await ask(LINKER, { do: "change", part: "top", at: "next Friday" })).toContain("`at` is a date");
+    // The place given with the day is changed with it; a named short thing with them is not half done.
+    const day2 = soon(11, "20:00");
+    expect(await ask(LINKER, { do: "change", part: "top", at: day2, place: "Test Park" })).toContain(
+      "it is now at Test Park",
+    );
+    expect((await all())[0]).toMatchObject({ at: day2, place: "Test Park" });
+    expect(await ask(LINKER, { do: "change", part: "top", subtitle: "x", was: "Wear", now: "y" })).toContain(
+      "in a call of their own",
+    );
+    // A row added with its note and links keeps them.
+    expect(
+      await ask(ANU, {
+        do: "add",
+        part: "Order",
+        now: "Raffle",
+        note: "Tickets at the door",
+        links: [{ text: "Prizes", url: "https://example.com/prizes" }],
+      }),
+    ).toContain("Done:");
+    expect(
+      (await all()).find((b) => b.type === "list")!.rows!.find((r) => r.title === "Raffle"),
+    ).toMatchObject({
+      note: "Tickets at the door",
+      links: [{ text: "Prizes", url: "https://example.com/prizes" }],
+    });
   });
 });

@@ -276,6 +276,37 @@ export const REPLY_TOOLS: ToolSpec[] = [
   {
     type: "function",
     function: {
+      name: "set_money",
+      description:
+        "Put an amount on a page's money part, for the person who asked, when they give one: something that comes in (`kind` in, like a fee) or was spent (`kind` out, by `who`, the asker unless they name someone). It is not confirmed unless they say it is final (`confirmed`); a range is `amount` up to `upto`; `each` when what comes in is for each person who shares. `do` confirm gives an amount not confirmed yet its final `amount`, named by its words as on the page (`what`). Never a payment between two people (that is marked on the page by them). The app checks that the asker may and answers with what happened.",
+      parameters: {
+        type: "object",
+        properties: {
+          page: { type: "string", description: "The page's id, from the notes." },
+          part: { type: "string", description: "The money part's heading, when the page has more than one." },
+          do: { type: "string", enum: ["add", "confirm"] },
+          kind: { type: "string", enum: ["in", "out"] },
+          what: {
+            type: "string",
+            description: "What it is for, in a few words (for confirm: as on the page).",
+          },
+          amount: { type: "number", description: "In rupees (the low end of a range)." },
+          upto: { type: "number", description: "The high end of a range, in rupees." },
+          confirmed: { type: "boolean", description: "True only when they say the amount is final." },
+          each: { type: "boolean", description: "What comes in is for each person who shares." },
+          received: {
+            type: "boolean",
+            description: "What comes in is already held by someone (`who`): then it is counted, confirmed.",
+          },
+          who: { type: "string", description: "Who spent it, or who holds what came in, by their name." },
+        },
+        required: ["page", "do", "amount"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "hand_over",
       description:
         "Pass something you can't do to the person who set the bot up: their own assistant (with their account, calendar and the group's setup) finds it and can do it. Use it when someone asks for a thing none of your other tools does and that needs doing, not for questions you can answer, chat, or what a page's own buttons do. The app answers with what happened; say only that it was passed on, never that it is done.",
