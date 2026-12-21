@@ -540,7 +540,8 @@ function PageList(h) {
       box.appendChild(tip);
     }
     var people = b.people || [];
-    var work = {};
+    // (A row's id can be any word, "constructor" too: no inherited names here.)
+    var work = Object.create(null);
     (b.work || []).forEach(function (w) { work[w.id] = w; });
     var worked = (b.work || []).length;
     if (people.length && !s.big) {

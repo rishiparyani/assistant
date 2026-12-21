@@ -813,6 +813,9 @@ const MIGRATIONS: Migrations = [
   ) without rowid;
   create index handovers_state_idx on handovers (state, at);
   `,
+  // All of what the person said that "Was that for me?" asks about (a JSON list of message
+  // numbers), so a Yes answers the whole of it.
+  `alter table reply_checks add column msgs text;`,
 ];
 
 /** A list of a page as another app reads it (decision "A list counts its changes"). */
@@ -1733,6 +1736,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // The message is kept whatever becomes of the form's own message.
     await this.formAfter(forms).catch(() => undefined);
     if (media) await this.wakeBy(Date.now() + MEDIA_AUTO_WAIT_MS);
+    // Pages put up before the day's sheet existed get theirs scheduled now, not at the next reminder.
+    this.dayScan();
     // Whether one that may be for the bot is is the model's to say: no "typing…" before then.
     if (maybe && !told.size) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
     if (told.size) {
@@ -1840,6 +1845,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from places`);
         this.sql.exec(`delete from bot_asks`);
         this.sql.exec(`delete from reply_checks`);
+        this.sql.exec(`delete from handovers`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
@@ -2376,13 +2382,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     await this.replyNow().catch(() => undefined);
     await this.mediaAutoNow().catch(() => undefined);
     // Pages put up before the day's sheet and the wrap existed get theirs, once.
-    if (getMeta(this.sql, "day_scan") !== "1") {
-      for (const { id } of this.sql
-        .exec<{ id: string }>(`select id from pages where deleted_at is null`)
-        .toArray())
-        this.daySet(id);
-      setMeta(this.sql, "day_scan", "1");
-    }
+    this.dayScan();
     await this.tellNow().catch(() => undefined);
     // The voices list owed a drawing after a pick that Telegram didn't take.
     if (getMeta(this.sql, "voices_redraw") !== null) {
@@ -4903,23 +4903,48 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // One already waiting for the moment the page asks for stays as it is (it may be being tried).
       if (had.length === 1 && had[0]!.text === due) continue;
       for (const h of had) this.sql.exec(`delete from page_tells where id = ?`, h.id);
-      if (!due || due <= now || getMeta(this.sql, `${kind}_said:${pageId}`) === due) continue;
-      // Too late for a sheet once the moment itself has begun.
+      if (!due || getMeta(this.sql, `${kind}_said:${pageId}`) === due) continue;
+      // Its time gone by unseen (the page was put up, or this came in, after it): still said
+      // while it is of use, now; the sheet until the moment begins, the wrap for twelve hours.
+      const head = body?.blocks?.find((b) => b.type === "header");
+      const start = head?.type === "header" && head.at ? new Date(head.at).toISOString() : "";
+      // (Only for a page that was there before it was due: one put up later starts from what is to come.)
+      const made =
+        this.sql
+          .exec<{ created_at: string }>(`select created_at from pages where id = ?`, pageId)
+          .toArray()[0]?.created_at ?? now;
+      const late =
+        due <= now &&
+        (made >= due ||
+          (kind === "day"
+            ? !start || start <= now
+            : new Date(Date.parse(due) + 12 * 3600_000).toISOString() <= now));
+      if (late) continue;
       this.sql.exec(
         `insert into page_tells (id, page_id, kind, who, name, text, due_at, at) values (?, ?, ?, '', '', ?, ?, ?)`,
         ulid(),
         pageId,
         kind,
         due,
-        due,
+        due <= now ? now : due,
         now,
       );
       this.ctx.waitUntil(this.tellWake().catch(() => undefined));
     }
   }
 
+  /** Once: the pages put up before the day's sheet and the wrap existed get theirs. */
+  private dayScan() {
+    if (getMeta(this.sql, "day_scan") === "1" || !this.owners().length) return;
+    for (const { id } of this.sql
+      .exec<{ id: string }>(`select id from pages where deleted_at is null`)
+      .toArray())
+      this.daySet(id);
+    setMeta(this.sql, "day_scan", "1");
+  }
+
   /** The words of the day's sheet or the wrap, from the page as it stands then; null: nothing to say. */
-  private dayWords(pageId: string, kind: "day" | "wrap"): string | null {
+  private dayWords(pageId: string, kind: "day" | "wrap", due: string = nowIso()): string | null {
     const page = this.pageRow(pageId);
     const seen = this.pageSeen(pageId, null);
     if (!page || !seen) return null;
@@ -4932,8 +4957,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!m) return null;
     const lines: string[] = [];
     if (kind === "day") {
-      lines.push(`Today: ${page.title}`);
-      lines.push([clock(m[2]!), head.place].filter(Boolean).join(" · "));
+      // Posted the evening before (an early start): it says tomorrow, and which day.
+      const before = dayOn(due, head.at) < m[1]!;
+      lines.push(before ? `Tomorrow: ${page.title}` : `Today: ${page.title}`);
+      if (before) lines.push(momentWords(head.at));
+      else lines.push([clock(m[2]!), head.place].filter(Boolean).join(" · "));
+      if (before && head.place) lines.push(head.place);
       for (const f of head.facts ?? []) lines.push(`${f.label}: ${f.text}`);
       // What else the day holds, in order of time.
       const today = seen.blocks
@@ -7156,7 +7185,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
           mentions = said.mentions;
         }
         if (r.kind === "day" || r.kind === "wrap") {
-          const words = this.dayWords(r.page_id, r.kind);
+          // (Worded for when it goes: one caught up late is said as of now.)
+          const words = this.dayWords(r.page_id, r.kind, r.text > now ? r.text : now);
           if (!words) {
             setMeta(this.sql, `${r.kind}_said:${r.page_id}`, r.text);
             drop();
@@ -7914,6 +7944,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
           : after === "first"
             ? null
             : (one(str(a.after))?.id ?? undefined);
+      // A row's note and links, as given (`none` / an empty list takes them off): why not, or null.
+      function noteLinks(row: { note?: string; links?: { text: string; url: string }[] }): string | null {
+        if (has("note")) {
+          const v = str(a.note, 400);
+          if (v.length > 200) return "a row's note takes up to 200 characters.";
+          if (v && low(v) !== "none") row.note = v;
+          else delete row.note;
+        }
+        if (Array.isArray(a.links)) {
+          const links = (a.links as unknown[]).flatMap((l) => {
+            const o = (l && typeof l === "object" ? l : {}) as Record<string, unknown>;
+            const text = str(o.text, 30);
+            const url = typeof o.url === "string" ? o.url.trim() : "";
+            return text && /^https:\/\/\S+$/.test(url) && url.length <= 500 ? [{ text, url }] : [];
+          });
+          if (links.length !== a.links.length || links.length > 3)
+            return "`links` are up to three, each a short `text` and an https `url`.";
+          if (links.length) row.links = links;
+          else delete row.links;
+        }
+        return null;
+      }
       if (act === "add") {
         if (!now) return no("give `now`, the row's title.");
         const put = spot();
@@ -7923,20 +7975,16 @@ export class TelegramGroupObject extends DurableObject<Env> {
         const tag = str(a.tag, 12);
         const run = has("steps") && low(str(a.steps)) !== "none" ? stepsFrom(str(a.steps, 2000)) : [];
         if (!run) return no(STEPS_NO);
-        return edit(
-          {
-            kind: "add",
-            row: {
-              id: ulid().slice(-12),
-              title: now.slice(0, 80),
-              ...(sub ? { sub } : {}),
-              ...(tag ? { tag } : {}),
-              ...(run.length ? { steps: run } : {}),
-            },
-            after: put,
-          },
-          `"${now}" is on ${heading} of "${title}"`,
-        );
+        const fresh: Extract<ListRow, { title: string }> = {
+          id: ulid().slice(-12),
+          title: now.slice(0, 80),
+          ...(sub ? { sub } : {}),
+          ...(tag ? { tag } : {}),
+          ...(run.length ? { steps: run } : {}),
+        };
+        const extra = noteLinks(fresh);
+        if (extra) return no(extra);
+        return edit({ kind: "add", row: fresh, after: put }, `"${now}" is on ${heading} of "${title}"`);
       }
       const row = one(was);
       if (!row)
@@ -7986,34 +8034,25 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (run.length) next.steps = run;
         else delete next.steps;
       }
-      if (has("note")) {
-        const v = str(a.note, 400);
-        if (v.length > 200) return no("a row's note takes up to 200 characters.");
-        if (v && low(v) !== "none") next.note = v;
-        else delete next.note;
-      }
-      if (Array.isArray(a.links)) {
-        const links = (a.links as unknown[]).flatMap((l) => {
-          const o = (l && typeof l === "object" ? l : {}) as Record<string, unknown>;
-          const text = str(o.text, 30);
-          const url = typeof o.url === "string" ? o.url.trim() : "";
-          return text && /^https:\/\/\S+$/.test(url) && url.length <= 500 ? [{ text, url }] : [];
-        });
-        if (links.length !== a.links.length || links.length > 3)
-          return no("`links` are up to three, each a short `text` and an https `url`.");
-        if (links.length) next.links = links;
-        else delete next.links;
-      }
+      const extra = noteLinks(next);
+      if (extra) return no(extra);
       return edit({ kind: "set", row: next }, `"${words}" was changed in ${heading} of "${title}"`);
     }
 
     // The top's smaller line, its day and time, and the page's own title.
-    if (part.type === "header" && act === "change" && (has("subtitle") || has("title") || has("at")))
+    if (part.type === "header" && act === "change" && (has("subtitle") || has("title") || has("at"))) {
+      // (A short thing named at the top is changed in a call of its own: nothing is half done.)
+      if (was)
+        return no(
+          "change the short things named at the top in a call of their own, apart from the line under the title, the day and the title.",
+        );
       return this.botTop(pageId, who, {
         ...(has("subtitle") ? { subtitle: str(a.subtitle, 200) } : {}),
         ...(has("title") ? { title: str(a.title, 200) } : {}),
         ...(has("at") ? { at: str(a.at, 40) } : {}),
+        ...(has("place") ? { place: str(a.place, 300) } : {}),
       });
+    }
     // One of the short things at the top, by its name: its words.
     if (act === "change" && was && !has("place")) {
       if (!now) return no("say what it should read (`now`).");
@@ -8190,7 +8229,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   private botTop(
     pageId: string,
     who: { from_id: string; from_name: string },
-    set: { subtitle?: string; title?: string; at?: string },
+    set: { subtitle?: string; title?: string; at?: string; place?: string },
   ): string {
     const no = (why: string) => `Not done: ${why} Nothing changed.`;
     if ((set.title !== undefined || set.at !== undefined) && !this.listRights(pageId, who.from_id).owner)
@@ -8215,6 +8254,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
             ? `the line under the title now reads "${set.subtitle}"`
             : "the line under the title is gone",
         );
+      }
+      if (set.place !== undefined && (top.place ?? "") !== set.place) {
+        if (set.place) top.place = set.place;
+        else delete top.place;
+        delete top.place_url;
+        said.push(set.place ? `it is now at ${set.place}` : "it has no place now");
       }
       if (set.at !== undefined && top.at !== set.at) {
         top.at = set.at;
@@ -8547,14 +8592,22 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql
         .exec(`select 1 from page_media where page_id = ? and tg_id = ? and deleted_at is null`, page.id, tg)
         .toArray().length > 0;
+    // As it stands now: more may have come in while these were saved, and they stay.
+    const queued = JSON.parse(getMeta(this.sql, "media_auto") ?? "[]") as number[];
+    const counts = {
+      ...(JSON.parse(getMeta(this.sql, "media_auto_tries") ?? "{}") as Record<string, number>),
+      ...tries,
+    };
     const again = lot.filter(
-      (tg) => page && !saved(tg) && (tries[tg] = (tries[tg] ?? 0) + 1) < MEDIA_AUTO_TRIES,
+      (tg) => page && !saved(tg) && (counts[tg] = (counts[tg] ?? 0) + 1) < MEDIA_AUTO_TRIES,
     );
-    const left = [...queue.filter((tg) => !lot.includes(tg) && rows.some((r) => r.tg_id === tg)), ...again];
+    const dropped = new Set(queue.filter((tg) => !rows.some((r) => r.tg_id === tg)));
+    const left = [...queued.filter((tg) => !lot.includes(tg) && !dropped.has(tg)), ...again];
+    // Each one still waiting keeps its count, whichever lot it is in.
     setMeta(
       this.sql,
       "media_auto_tries",
-      JSON.stringify(Object.fromEntries(again.map((tg) => [tg, tries[tg]]))),
+      JSON.stringify(Object.fromEntries(left.filter((tg) => counts[tg]).map((tg) => [tg, counts[tg]]))),
     );
     rest(left);
     // The next lot soon; one tried again a little later.
@@ -8915,7 +8968,6 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     const a = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
     if (name === "show_how") return this.botShowHow(a, asked);
-    if (name === "hand_over") return this.botHandOver(a, asked);
     const pageId = typeof a.page === "string" ? a.page.trim().slice(0, 40) : "";
     const label = typeof a.label === "string" ? a.label.trim().slice(0, 24) : "";
     // A change is made as the person who asked. With more than one person waiting on this
@@ -8934,6 +8986,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const who = askers[0];
     const chatId = getMeta(this.sql, "chat_id");
     if (!who?.from_id || !chatId) return "Not done: it is not known who asked.";
+    // (Handed over as the one person who asked: never another's words under someone's name.)
+    if (name === "hand_over") return this.botHandOver(a, asked);
     const page = this.pageRow(pageId);
     if (!page || page.topic !== asked.topic)
       return "Not done: there is no such page in this part of the chat. Use a page id from the notes.";
@@ -10580,14 +10634,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
     topic: number | null,
     replyTo: number | null = null,
     more: { photo?: string; keyboard?: Keyboard } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const chatId = getMeta(this.sql, "chat_id");
     const user = this.owners()[0];
-    if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
+    if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return false;
     const linked = getMeta(this.sql, "linked_gen") ?? "0";
     const sent = await this.post(chatId, text, replyTo, topic, more.keyboard ?? null, more.photo);
     if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || getMeta(this.sql, "chat_id") !== chatId)
-      return;
+      return true;
     const id = ulid();
     const account = getMeta(this.sql, "reply_user") ?? user;
     this.sql.exec(
@@ -10613,6 +10667,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         after: { tg_id: sent.messageId, chars: text.length, reply_to: replyTo, topic },
       },
     );
+    return true;
   }
 
   /** When the replies of the last hour went out. */
@@ -11078,6 +11133,38 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return `Handed over: the person who set the bot up will find it with their own assistant. Tell ${first.from_name} that it was passed on and that you can't say when it will be done. Nothing else was done.`;
   }
 
+  /** One handed-over request as listed, by its id. */
+  private handoverView(id: string): TelegramHandoverView | null {
+    const h = this.sql
+      .exec<{
+        id: string;
+        topic: number | null;
+        name: string;
+        what: string;
+        at: string;
+        state: string;
+        note: string;
+        done_at: string | null;
+      }>(`select id, topic, name, what, at, state, note, done_at from handovers where id = ?`, id)
+      .toArray()[0];
+    if (!h) return null;
+    const topic =
+      h.topic === null
+        ? null
+        : (this.sql.exec<{ name: string }>(`select name from topics where tg_id = ?`, h.topic).toArray()[0]
+            ?.name ?? "");
+    return {
+      id: h.id,
+      from: h.name,
+      what: h.what,
+      at: h.at,
+      state: h.state as TelegramHandoverView["state"],
+      topic,
+      ...(h.note ? { note: h.note } : {}),
+      ...(h.done_at ? { done_at: h.done_at } : {}),
+    };
+  }
+
   private handoverRows(all: boolean) {
     return this.sql
       .exec<{
@@ -11162,11 +11249,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
       this.sql.exec(`update handovers set said_at = ? where id = ? and said_at is null`, nowIso(), input.id)
         .rowsWritten === 1
     )
-      // Not posted (Telegram said no): it may be asked again.
-      await this.sayPlain(input.say, row.topic, row.msg_tg).catch(
-        () => void this.sql.exec(`update handovers set said_at = null where id = ?`, input.id),
-      );
-    const view = (await this.handovers(userId, true)).handovers.find((h) => h.id === input.id)!;
+      // Not posted (Telegram said no, or the bot is no longer in the group): it may be asked again.
+      if (!(await this.sayPlain(input.say, row.topic, row.msg_tg).catch(() => false)))
+        this.sql.exec(`update handovers set said_at = null where id = ?`, input.id);
+    const view = this.handoverView(input.id)!;
     // Whether an answer to it was posted in the chat (by this or an earlier close).
     const said = this.sql
       .exec<{ said_at: string | null }>(`select said_at from handovers where id = ?`, input.id)
@@ -11189,6 +11275,13 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }>(`select tg_id, from_id, from_name from messages where tg_id = ?`, p.tgIds[0]!)
       .toArray()[0];
     if (!chatId || !first?.from_id) return false;
+    // All that this person said in the batch: a Yes answers the whole of it.
+    const theirs = p.tgIds.filter(
+      (tg) =>
+        this.sql
+          .exec<{ from_id: string | null }>(`select from_id from messages where tg_id = ?`, tg)
+          .toArray()[0]?.from_id === first.from_id,
+    );
     const name = first.from_name.split(" ")[0] || first.from_name;
     const text = `Was that for me, ${name}?`.slice(0, 200);
     const buttons: ButtonInput[] = [{ text: "Yes" }, { text: "No" }];
@@ -11216,14 +11309,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       this.sql.exec(`delete from reply_checks where at < ?`, new Date(Date.now() - 86_400_000).toISOString());
       this.sql.exec(
-        `insert into reply_checks (tg_id, msg_tg, topic, who, name, at, state)
-         values (?, ?, ?, ?, ?, ?, 'open') on conflict (tg_id) do nothing`,
+        `insert into reply_checks (tg_id, msg_tg, topic, who, name, at, state, msgs)
+         values (?, ?, ?, ?, ?, ?, 'open', ?) on conflict (tg_id) do nothing`,
         sent.messageId,
         first.tg_id,
         p.topic,
         first.from_id,
         first.from_name.slice(0, 200),
         nowIso(),
+        JSON.stringify(theirs),
       );
     });
     return true;
@@ -11246,7 +11340,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         name: string;
         at: string;
         state: string;
-      }>(`select msg_tg, topic, who, name, at, state from reply_checks where tg_id = ?`, tgId)
+        msgs: string | null;
+      }>(`select msg_tg, topic, who, name, at, state, msgs from reply_checks where tg_id = ?`, tgId)
       .toArray()[0];
     if (!ask) return null;
     const say = (toast: string) => ({ toast: toast.slice(0, 190), changed: false });
@@ -11260,7 +11355,11 @@ export class TelegramGroupObject extends DurableObject<Env> {
       late ? "late" : yes ? "yes" : "no",
       tgId,
     );
-    const answer = yes && !late && this.noteAddressed(ask.msg_tg, ask.topic);
+    const msgs = ask.msgs ? (JSON.parse(ask.msgs) as number[]) : [ask.msg_tg];
+    let answer = false;
+    if (yes && !late)
+      for (const tg of msgs.length ? msgs : [ask.msg_tg])
+        answer = this.noteAddressed(tg, ask.topic) || answer;
     this.sql.exec(`update messages set buttons = null where tg_id = ?`, tgId);
     const chatId = getMeta(this.sql, "chat_id");
     if (chatId) {
@@ -12399,7 +12498,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
 
   /** Says something in the group with links under it (a command's answer), and keeps it like any post. */
   private async sayLinks(text: string, links: ButtonInput[], topic: number | null): Promise<void> {
-    if (!links.length) return this.sayPlain(text, topic);
+    if (!links.length) return void (await this.sayPlain(text, topic));
     const chatId = getMeta(this.sql, "chat_id");
     const user = this.owners()[0];
     if (!chatId || !user || getMeta(this.sql, "left_at") !== null) return;
@@ -12447,6 +12546,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from places`);
         this.sql.exec(`delete from bot_asks`);
         this.sql.exec(`delete from reply_checks`);
+        this.sql.exec(`delete from handovers`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);

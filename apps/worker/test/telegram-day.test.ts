@@ -147,4 +147,57 @@ describe("Telegram groups: the day's sheet and the wrap", () => {
     await comes(chat, "wrap");
     expect(fakeSent.slice(before).filter((m) => /^(Today|That's a wrap)/.test(m.text))).toEqual([]);
   });
+
+  it("catches up a sheet whose time went by unseen on a page that was already there, and says tomorrow the evening before", async () => {
+    const me = await signUp("Test Tele Day Late");
+    const { chat, group } = await link(me, newChat("Test Day Late Lane"));
+    await hook(said(chat, 900, "Hello"));
+    // An hour from now: its sheet's time (eight that morning, or eight the evening before) has gone by.
+    const at = `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 16)}:00+00:00`;
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: { title: "Street party", blocks: [{ type: "header", at }], remind: false },
+      idempotencyKey: "tele-day-late-1",
+    });
+    expect(made.status).toBe(201);
+    // Put up after its time: nothing waits.
+    expect((await waiting(chat)).map((w) => w[0])).toEqual(["wrap"]);
+    // As a page from before the sheets existed: it gets its sheet at once.
+    await runInDurableObject(stubOf(chat), (_o, state) => {
+      state.storage.sql.exec(`update pages set created_at = '2000-01-01T00:00:00.000Z'`);
+      state.storage.sql.exec(`delete from page_tells`);
+      state.storage.sql.exec(`delete from _meta where key = 'day_scan'`);
+    });
+    await hook(said(chat, 901, "Anyone?"));
+    expect((await waiting(chat)).map((w) => w[0])).toEqual(["day", "wrap"]);
+    const before = fakeSent.length;
+    await runDurableObjectAlarm(stubOf(chat));
+    const sheet = fakeSent.slice(before).find((m) => /^(Today|Tomorrow): Street party/.test(m.text))!;
+    expect(sheet).toBeTruthy();
+    // Worded as of when it goes: today, unless the moment falls after midnight from now.
+    const tomorrow = new Date().toISOString().slice(0, 10) < at.slice(0, 10);
+    expect(sheet.text.startsWith(tomorrow ? "Tomorrow: Street party" : "Today: Street party")).toBe(true);
+  });
+
+  it("says tomorrow, with the day, on a sheet posted the evening before an early start", async () => {
+    const me = await signUp("Test Tele Day Early");
+    const { chat, group } = await link(me, newChat("Test Day Early Lane"));
+    await hook(said(chat, 900, "Hello"));
+    await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        blocks: [{ type: "header", at: `${dayIn(3)}T07:00:00+05:30`, place: "Test Lane" }],
+      },
+      idempotencyKey: "tele-day-early-1",
+    });
+    const before = fakeSent.length;
+    await comes(chat, "day");
+    const sheet = fakeSent.slice(before).find((m) => m.text.startsWith("Tomorrow: Street party"))!;
+    expect(sheet.text.split("\n").slice(0, 3)).toEqual([
+      "Tomorrow: Street party",
+      expect.stringMatching(/^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, 7:00 AM$/),
+      "Test Lane",
+    ]);
+  });
 });

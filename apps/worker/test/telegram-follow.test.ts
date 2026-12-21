@@ -150,6 +150,22 @@ describe("The bot hears what follows its answer", () => {
     expect(sentTo(chat)).toHaveLength(now);
   });
 
+  it("answers all that the person said when they tap Yes, not only their first line", async () => {
+    const { chat } = await ready("Test Follow Ask Two");
+    await ask(chat, 50, "is the lift working?");
+    await runDurableObjectAlarm(stubOf(chat));
+    // Two lines within the few seconds the bot waits for more.
+    await say(chat, 51, "Test maybe the second one too?");
+    await say(chat, 52, "and the third floor?");
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(sentTo(chat).at(-1)).toMatchObject({ text: "Was that for me, Test?" });
+    await tap(chat, fakeLastMessageId(), BIJU, "c:0");
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(sentTo(chat).at(-1)!.text).toBe(
+      "Test answer to: Test Biju: Test maybe the second one too? / Test Biju: and the third floor?",
+    );
+  });
+
   it("looks at only the next five messages after an answer", async () => {
     const { me, chat, group } = await ready("Test Follow Five");
     await ask(chat, 30, "is the water back?");

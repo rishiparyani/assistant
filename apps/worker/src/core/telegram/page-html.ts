@@ -2991,9 +2991,11 @@ const SCRIPT = String.raw`
     blocks.forEach(function (b) {
       if (b.type === "polls")
         (b.polls || []).forEach(function (q) {
-          if (!q.waiting || !q.waiting.length) return;
-          q.waiting.forEach(add);
-          what.push(q.question + ": " + names(q.waiting));
+          // The person looking is not among those waiting (the page says so apart): they are "you".
+          var w = (q.waiting_me ? ["you"] : []).concat(q.waiting || []);
+          if (!w.length) return;
+          w.forEach(add);
+          what.push(q.question + ": " + names(w));
         });
       if (b.type === "checklist") {
         var open = (b.items || []).filter(function (i) { return !i.done; });

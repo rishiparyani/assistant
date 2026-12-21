@@ -72,6 +72,10 @@ export async function systemAsk(
   const size = estimateTokens(JSON.stringify(messages));
   let why = "no model could answer";
   const passed: { model: string; why: string }[] = [];
+  // The one asked first, when it can't be asked at all (its key not set): said, not left out unseen.
+  const wanted = prefer && !s.pinned ? MODELS.find((m) => m.id === prefer) : undefined;
+  if (wanted && !askOrder(s, prefer).some((m) => m.id === wanted.id))
+    passed.push({ model: wanted.id, why: keyed(wanted) ? "no key" : "not available" });
   for (const m of askOrder(s, prefer)) {
     const model = { ...m, maxOutput: outputRoom(m, maxOutput) };
     if (m.provider === "cerebras") continue;

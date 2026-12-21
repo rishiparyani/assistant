@@ -119,4 +119,58 @@ describe("What the bot can't do goes to the main assistant", () => {
       1,
     );
   });
+
+  it("hands over nothing for a batch of two people, forgets all with the group, and says no answer went when the bot is out", async () => {
+    const { me, chat, group } = await ready("Test Handover Edges");
+    const CHITRA = { id: 963, first_name: "Test Chitra" };
+    // Two people at once: whose request it is can't be known, so none is handed over.
+    await ask(chat, 60, "hello");
+    await say(
+      chat,
+      61,
+      '@fake_test_bot Test look up hand_over {"what":"Book a van"}',
+      {
+        entities: [{ type: "mention", offset: 0, length: 14 }],
+      },
+      CHITRA,
+    );
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(sentTo(chat).at(-1)!.text).toContain("more than one person wrote to you at once");
+    // One handed over; the bot is then taken out of the group: closing it posts nothing, and says so.
+    await ask(chat, 62, 'Test look up hand_over {"what":"Book a van"}');
+    await runDurableObjectAlarm(stubOf(chat));
+    const list = async () =>
+      (
+        await json<{ handovers: { id: string }[] }>(
+          await call(`/api/telegram/groups/${group.id}/handovers?show=all`, { cookie: me.cookie }),
+        )
+      ).handovers;
+    const [one] = await list();
+    await hook({ my_chat_member: { chat, new_chat_member: { status: "kicked" } } });
+    const closed = await call(`/api/telegram/groups/${group.id}/handovers/${one!.id}`, {
+      cookie: me.cookie,
+      body: { say: "Booked." },
+      idempotencyKey: "handover-out-1",
+    });
+    expect(await json(closed)).toMatchObject({ said: false, handover: { id: one!.id, state: "done" } });
+    // Taken off the account and linked again: nothing of before is there.
+    expect(
+      (await call(`/api/telegram/groups/${group.id}`, { method: "DELETE", cookie: me.cookie })).status,
+    ).toBe(200);
+    const { code } = await json<{ code: string }>(
+      await call("/api/telegram/link-code", { cookie: me.cookie, body: {} }),
+    );
+    await say(chat, 70, `/link ${code}`, {}, ANU);
+    const { groups } = await json<{ groups: { id: string; title: string }[] }>(
+      await call("/api/telegram/groups", { cookie: me.cookie }),
+    );
+    const again = groups.find((g) => g.title === chat.title)!;
+    expect(
+      (
+        await json<{ handovers: unknown[] }>(
+          await call(`/api/telegram/groups/${again.id}/handovers?show=all`, { cookie: me.cookie }),
+        )
+      ).handovers,
+    ).toEqual([]);
+  });
 });
