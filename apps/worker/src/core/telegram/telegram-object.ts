@@ -7482,6 +7482,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const seen = this.pageSeen(pageId, who.from_id);
     if (!seen) return "Not done: the page was taken down. Nothing changed.";
     const title = seen.title;
+    // A button is named by its words (`part` button, `was` its words).
+    if (low(str(a.part, 200)) === "button" || low(str(a.part, 200)) === "buttons")
+      return this.botButton(pageId, who, { was, now, ...(has("url") ? { url: str(a.url, 500) } : {}), act });
     type Part = Extract<BlockView, { type: "lines" | "events" | "checklist" | "list" | "header" }>;
     const parts = seen.blocks.flatMap((b) =>
       b.type === "lines" ||
@@ -7811,9 +7814,34 @@ export class TelegramGroupObject extends DurableObject<Env> {
         if (run.length) next.steps = run;
         else delete next.steps;
       }
+      if (has("note")) {
+        const v = str(a.note, 400);
+        if (v.length > 200) return no("a row's note takes up to 200 characters.");
+        if (v && low(v) !== "none") next.note = v;
+        else delete next.note;
+      }
+      if (Array.isArray(a.links)) {
+        const links = (a.links as unknown[]).flatMap((l) => {
+          const o = (l && typeof l === "object" ? l : {}) as Record<string, unknown>;
+          const text = str(o.text, 30);
+          const url = typeof o.url === "string" ? o.url.trim() : "";
+          return text && /^https:\/\/\S+$/.test(url) && url.length <= 500 ? [{ text, url }] : [];
+        });
+        if (links.length !== a.links.length || links.length > 3)
+          return no("`links` are up to three, each a short `text` and an https `url`.");
+        if (links.length) next.links = links;
+        else delete next.links;
+      }
       return edit({ kind: "set", row: next }, `"${words}" was changed in ${heading} of "${title}"`);
     }
 
+    // The top's smaller line, its day and time, and the page's own title.
+    if (part.type === "header" && act === "change" && (has("subtitle") || has("title") || has("at")))
+      return this.botTop(pageId, who, {
+        ...(has("subtitle") ? { subtitle: str(a.subtitle, 200) } : {}),
+        ...(has("title") ? { title: str(a.title, 200) } : {}),
+        ...(has("at") ? { at: str(a.at, 40) } : {}),
+      });
     // One of the short things at the top, by its name: its words.
     if (act === "change" && was && !has("place")) {
       if (!now) return no("say what it should read (`now`).");
@@ -7874,6 +7902,144 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return went === "same"
       ? `Nothing to change: the place of "${title}" already reads so.`
       : `Done: the place of "${title}" is now ${place || "not given"}.`;
+  }
+
+  /**
+   * The top of a page from the chat: its smaller line (anyone who may change the page), and
+   * its day and time and the page's title (only whoever linked the group: they are what the
+   * page is). Told in the topic when the page says so; reminders follow a new time.
+   */
+  private botTop(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    set: { subtitle?: string; title?: string; at?: string },
+  ): string {
+    const no = (why: string) => `Not done: ${why} Nothing changed.`;
+    if ((set.title !== undefined || set.at !== undefined) && !this.listRights(pageId, who.from_id).owner)
+      return no(
+        `only the person who linked this group to the app may change a page's title or its day and time from the chat, and ${who.from_name} is not that person (a time of day that is open to change has its own tool).`,
+      );
+    if (set.title !== undefined && !set.title) return no("a page's title can't be empty.");
+    if (set.at !== undefined && (!dayOf(set.at) || Number.isNaN(Date.parse(set.at))))
+      return no("`at` is a date and time with its offset, like 2030-01-31T19:00:00+05:30.");
+    const by = { id: who.from_id, name: who.from_name };
+    const went = this.ctx.storage.transactionSync(() => {
+      const row = this.pageRow(pageId);
+      const body = row ? (JSON.parse(row.body) as PageBody) : null;
+      const top = body?.blocks?.find((b) => b.type === "header");
+      if (!row || !body || top?.type !== "header") return null;
+      const said: string[] = [];
+      if (set.subtitle !== undefined && (top.subtitle ?? "") !== set.subtitle) {
+        if (set.subtitle) top.subtitle = set.subtitle;
+        else delete top.subtitle;
+        said.push(
+          set.subtitle
+            ? `the line under the title now reads "${set.subtitle}"`
+            : "the line under the title is gone",
+        );
+      }
+      if (set.at !== undefined && top.at !== set.at) {
+        top.at = set.at;
+        delete top.tbc;
+        said.push(`it is now ${stretchWords(set.at, undefined)}`);
+      }
+      const title = set.title !== undefined && set.title !== row.title ? set.title : null;
+      if (title) said.push(`its title is now "${title}"`);
+      if (!said.length) return [] as string[];
+      this.sql.exec(
+        `update pages set title = ?, body = ?, updated_at = ? where id = ?`,
+        title ?? row.title,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      if (set.at !== undefined) this.remindSet(pageId);
+      this.note(
+        by,
+        "line",
+        { pageId },
+        { block: "#top", change: "change", item: said.join("; ").slice(0, 200) },
+      );
+      this.tell(pageId, body, by, `${who.from_name} changed "${row.title}": ${said.join("; ")}`);
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        {
+          action: "telegram.page_top",
+          entityType: "telegram_page",
+          entityId: pageId,
+          after: { subtitle: set.subtitle !== undefined, title: !!title, at: set.at !== undefined },
+        },
+      );
+      return said;
+    });
+    if (went === null) return no("the page has no top, or was taken down.");
+    if (!went.length) return "Nothing to change: the top of the page already reads so.";
+    this.tellSoon();
+    return `Done: ${went.join("; ")}.`;
+  }
+
+  /** A button of a page from the chat: its words or where it goes. Anyone who may change the page. */
+  private botButton(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    o: { was: string; now: string; url?: string; act: string },
+  ): string {
+    const no = (why: string) => `Not done: ${why} Nothing changed.`;
+    if (o.act !== "change")
+      return no(
+        "a button's words or link are changed here; buttons are not added or taken off from the chat.",
+      );
+    if (o.url !== undefined && !/^https:\/\/\S+$/.test(o.url))
+      return no("a button's `url` is an https link.");
+    if (o.now.length > 40) return no("a button's words take up to 40 characters.");
+    const low = (x: string) => x.trim().replace(/\s+/g, " ").toLowerCase();
+    const by = { id: who.from_id, name: who.from_name };
+    const went = this.ctx.storage.transactionSync(() => {
+      const row = this.pageRow(pageId);
+      const body = row ? (JSON.parse(row.body) as PageBody) : null;
+      const buttons = (body?.blocks ?? []).filter((b) => b.type === "button");
+      const named = o.was
+        ? buttons.filter((b) => b.type === "button" && low(b.text) === low(o.was))
+        : buttons;
+      if (!row || !body) return "gone";
+      if (named.length !== 1 || named[0]!.type !== "button")
+        return `buttons: ${buttons.map((b) => (b.type === "button" ? `"${b.text}"` : "")).join(", ") || "none"}`;
+      const b = named[0]!;
+      const before = JSON.stringify(b);
+      if (o.now) b.text = o.now;
+      if (o.url) b.url = o.url;
+      if (JSON.stringify(b) === before) return "same";
+      this.sql.exec(
+        `update pages set body = ?, updated_at = ? where id = ?`,
+        JSON.stringify(body),
+        nowIso(),
+        pageId,
+      );
+      this.note(by, "line", { pageId }, { block: "#button", change: "change", item: b.text });
+      this.tell(
+        pageId,
+        body,
+        by,
+        `${who.from_name} changed the button "${o.was || b.text}" of "${row.title}"`,
+      );
+      audit(
+        this.sql,
+        { userId: null, source: "link" },
+        {
+          action: "telegram.page_button",
+          entityType: "telegram_page",
+          entityId: pageId,
+          after: { url: !!o.url },
+        },
+      );
+      return "done";
+    });
+    if (went === "gone") return no("the page was taken down.");
+    if (went === "same") return "Nothing to change: the button already reads so.";
+    if (went !== "done") return no(`say which button by its words (\`was\`). The page has ${went}.`);
+    this.tellSoon();
+    return `Done: the button now reads "${o.now || o.was}"${o.url ? " and opens the new link" : ""}.`;
   }
 
   /**

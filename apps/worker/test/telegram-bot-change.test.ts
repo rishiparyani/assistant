@@ -392,4 +392,79 @@ describe("Telegram groups: the bot changes what a page says", () => {
     expect(await ask(ANU, { do: "change", part: "Order", was: "Quiz", now: "Big quiz" })).toContain("Done");
     expect((await titles())[0]).toEqual(["Welcome", "Big quiz", undefined]);
   });
+
+  it("changes a row's note and links, a button, and the top's smaller line; the day and title only for whoever linked the group", async () => {
+    const LINKER = { id: 501, first_name: "Test" };
+    const { chat, soon, ask, blocks } = await setUp("Top", [
+      { type: "button", text: "Book a seat", url: "https://example.com/old" },
+    ]);
+    fakeMembers.add(`${chat.id}:${LINKER.id}`);
+    type B = {
+      type: string;
+      subtitle?: string;
+      at?: string;
+      text?: string;
+      url?: string;
+      rows?: { title?: string; note?: string; links?: { text: string; url: string }[] }[];
+    };
+    const all = async () => (await blocks()) as unknown as B[];
+    // A row's note and links.
+    expect(
+      await ask(ANU, {
+        do: "change",
+        part: "Order",
+        was: "Quiz",
+        note: "Two rounds, then a break",
+        links: [{ text: "Questions", url: "https://example.com/quiz" }],
+      }),
+    ).toContain("Done:");
+    const quiz = (await all()).find((b) => b.type === "list")!.rows!.find((r) => r.title === "Quiz")!;
+    expect(quiz).toMatchObject({
+      note: "Two rounds, then a break",
+      links: [{ text: "Questions", url: "https://example.com/quiz" }],
+    });
+    expect(
+      await ask(ANU, { do: "change", part: "Order", was: "Quiz", links: [{ text: "Bad", url: "http://x" }] }),
+    ).toContain("`links` are up to three");
+    expect(await ask(ANU, { do: "change", part: "Order", was: "Quiz", note: "none", links: [] })).toContain(
+      "Done:",
+    );
+    const bare = (await all()).find((b) => b.type === "list")!.rows!.find((r) => r.title === "Quiz")!;
+    expect(bare.note).toBeUndefined();
+    expect(bare.links).toBeUndefined();
+    // A button's words and link; a guest can't.
+    expect(await ask(BIJU, { do: "change", part: "button", was: "Book a seat", now: "Seats" })).toContain(
+      "only reads",
+    );
+    expect(
+      await ask(ANU, {
+        do: "change",
+        part: "button",
+        was: "Book a seat",
+        now: "Get a seat",
+        url: "https://example.com/new",
+      }),
+    ).toContain('Done: the button now reads "Get a seat"');
+    expect((await all()).find((b) => b.type === "button")).toMatchObject({
+      text: "Get a seat",
+      url: "https://example.com/new",
+    });
+    expect(await ask(ANU, { do: "change", part: "button", was: "Nope", now: "X" })).toContain('"Get a seat"');
+    // The smaller line at the top: anyone who may change the page.
+    expect(await ask(ANU, { do: "change", part: "top", subtitle: "Bring your own mug" })).toContain(
+      "Done: the line under the title",
+    );
+    expect((await all())[0]!.subtitle).toBe("Bring your own mug");
+    // The day and the title: only whoever linked the group.
+    const day = soon(10, "20:00");
+    expect(await ask(ANU, { do: "change", part: "top", at: day })).toContain(
+      "only the person who linked this group",
+    );
+    expect((await all())[0]!.at).not.toBe(day);
+    expect(await ask(LINKER, { do: "change", part: "top", at: day, title: "Street party, moved" })).toContain(
+      'its title is now "Street party, moved"',
+    );
+    expect((await all())[0]!.at).toBe(day);
+    expect(await ask(LINKER, { do: "change", part: "top", at: "next Friday" })).toContain("`at` is a date");
+  });
 });

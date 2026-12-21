@@ -153,7 +153,7 @@ export const REPLY_TOOLS: ToolSpec[] = [
     function: {
       name: "change_page",
       description:
-        "Change what a page of this part of the chat says, for the person who asked: a plain line, a dated thing, a thing to do, a row of a list, or at the top its place or one of the short things named there (`part` top, `do` change, `was` its name, `now` its new words). Use it when they tell you a fact the page says otherwise or does not say, or ask for a thing to be added, changed, ticked, moved or taken off. `part` is the heading of the part as in the notes (`top` for the top of the page); `do` is what to do; `was` is the thing as it stands in the notes, whole and exact (a line, or the name of a dated thing, a thing to do or a row); `now` is its new words, keeping what still holds. Give only what changes. Taking a thing off (`remove`) is not done by you: the app posts a question with two buttons that only the asker can tap. Never anything about what a person of the group is paid or owes. Parts and tabs themselves are not changed from here. The app checks that the asker may and answers with what happened and how the part now reads; the group is told by a line of its own when the page says so.",
+        "Change what a page of this part of the chat says, for the person who asked: a plain line, a dated thing, a thing to do, a row of a list (its title, smaller line, mark, note, links, steps), a button (`part` button, `was` its words, `now` and/or `url`), or at the top its place, its smaller line (`subtitle`), its day and time (`at`), the page's title (`title`) or one of the short things named there (`part` top, `do` change, `was` its name, `now` its new words). Use it when they tell you a fact the page says otherwise or does not say, or ask for a thing to be added, changed, ticked, moved or taken off. `part` is the heading of the part as in the notes (`top` for the top of the page); `do` is what to do; `was` is the thing as it stands in the notes, whole and exact (a line, or the name of a dated thing, a thing to do or a row); `now` is its new words, keeping what still holds. Give only what changes. Taking a thing off (`remove`) is not done by you: the app posts a question with two buttons that only the asker can tap. Never anything about what a person of the group is paid or owes. Parts and tabs themselves are not changed from here. The app checks that the asker may and answers with what happened and how the part now reads; the group is told by a line of its own when the page says so.",
       parameters: {
         type: "object",
         properties: {
@@ -181,7 +181,7 @@ export const REPLY_TOOLS: ToolSpec[] = [
           at: {
             type: "string",
             description:
-              "A dated thing's start: date and time with its offset, written like the moments in the notes (2030-01-31T19:00:00+05:30).",
+              "A dated thing's start, or at the top the page's own day and time: date and time with its offset, written like the moments in the notes (2030-01-31T19:00:00+05:30).",
           },
           ends: {
             type: "string",
@@ -197,6 +197,26 @@ export const REPLY_TOOLS: ToolSpec[] = [
             description: "The day a thing to do is due, like 2030-01-31; `none` for no day.",
           },
           sub: { type: "string", description: "The smaller line under a row's title." },
+          note: {
+            type: "string",
+            description: "A row's note (up to 200 characters), as it should read whole; `none` takes it off.",
+          },
+          links: {
+            type: "array",
+            description:
+              "A row's links, all of them as they should stand (up to three); an empty list takes them off.",
+            items: {
+              type: "object",
+              properties: { text: { type: "string" }, url: { type: "string" } },
+              required: ["text", "url"],
+            },
+          },
+          subtitle: {
+            type: "string",
+            description: "At the top: the smaller line under the title; empty takes it off.",
+          },
+          title: { type: "string", description: "At the top: the page's own title." },
+          url: { type: "string", description: "A button's link (https)." },
           tag: { type: "string", description: "The short mark beside a row (at most 12 letters)." },
           steps: {
             type: "string",
