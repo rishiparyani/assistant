@@ -46,6 +46,17 @@ export interface EventItem {
 /** How many dated things a block holds with those added from the page. */
 export const EVENTS_MAX = 80;
 /** The name a block of dated things is known by from the page: its `id`, or its heading. */
+/** The answers under the post that asks who comes to a thing added from the page, when the block names none. */
+export const ASK_DEFAULT = ["I'm in", "Can't make it"];
+
+/** The names a block of dated things offers when adding: its own, else those its things have (up to eight). */
+export function titlesOf(b: { titles?: string[]; items: { title: string }[] }): string[] {
+  if (b.titles?.length) return b.titles;
+  const seen = new Map<string, string>();
+  for (const i of b.items) if (!seen.has(i.title.toLowerCase())) seen.set(i.title.toLowerCase(), i.title);
+  return [...seen.values()].slice(0, 8);
+}
+
 export const eventsKey = (b: { id?: string; heading: string }): string => b.id ?? b.heading;
 
 export type PageBlock =
@@ -1137,8 +1148,11 @@ export function blocksView(
         can_add: b.add === true && rights.canEdit,
         ...(viewer !== null && rights.canEdit ? { can_edit: true as const } : {}),
         ...(b.add === true ? { add: true as const } : {}),
-        ...(b.add === true && rights.canEdit && b.titles?.length ? { titles: b.titles } : {}),
-        ...(b.add === true && rights.canEdit && b.ask?.length ? { asks: true } : {}),
+        // The names offered when adding: the block's own, else the names its things already
+        // have (one tap brings the last one's time, length and place). Asking in the chat who
+        // comes is offered on every such block: with its own answers, or "I'm in" / "Can't make it".
+        ...(b.add === true && rights.canEdit && titlesOf(b).length ? { titles: titlesOf(b) } : {}),
+        ...(b.add === true && rights.canEdit ? { asks: true } : {}),
         items: b.items
           .map(({ poll, who, by, ...rest }) => {
             const p = poll ? live.poll(poll) : null;

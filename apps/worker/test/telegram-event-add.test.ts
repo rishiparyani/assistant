@@ -195,4 +195,58 @@ describe("Telegram groups: dated things added from the page", () => {
       ["Test Anu", "add"],
     ]);
   });
+
+  it("offers the names a block already has and asks the chat who comes with I'm in / Can't make it when it names nothing", async () => {
+    const me = await signUp("Test Tele Event Default");
+    const { chat, group } = await link(me, newChat("Test Event Default Lane"));
+    await hook(said(chat, 980, "I'm here", { from: ANU }));
+    fakeMembers.add(`${chat.id}:${ANU.id}`);
+    const soon = (days: number, time = "18:00") =>
+      `${new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)}T${time}:00+05:30`;
+    const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+      cookie: me.cookie,
+      body: {
+        title: "Street party",
+        blocks: [
+          { type: "header", at: soon(9, "19:00") },
+          {
+            type: "events",
+            heading: "Plan",
+            add: true,
+            items: [
+              { title: "Practice", at: soon(2, "11:00"), minutes: 180, place: "Test Hall" },
+              { title: "practice", at: soon(4, "11:00") },
+              { title: "Street party", at: soon(9, "19:00") },
+            ],
+          },
+        ],
+      },
+      idempotencyKey: "tele-event-default-1",
+    });
+    const { page } = await json<{ page: { link: string } }>(made);
+    const param = new URL(page.link).searchParams.get("startapp")!;
+    const post = async (path: string, body: Record<string, unknown> = {}) =>
+      call(`${APP}${path}`, { body: { init_data: await initData(ANU.id, param, ANU.first_name), ...body } });
+    const seen = await json<{ page: { blocks: { titles?: string[]; asks?: boolean }[] } }>(
+      await post("/page"),
+    );
+    expect(seen.page.blocks[1]).toMatchObject({ titles: ["Practice", "Street party"], asks: true });
+    const before = fakeSent.length;
+    expect(
+      (
+        await post("/event", {
+          block: "Plan",
+          id: "TESTDEFAULT0001",
+          add: { title: "Practice", at: soon(6, "11:00"), minutes: 180, place: "Test Hall", ask: true },
+        })
+      ).status,
+    ).toBe(200);
+    const asked = fakeSent.slice(before).filter((m) => m.keyboard);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.text).toContain("Practice, ");
+    expect(asked[0]!.keyboard!.flat().map((k) => k.text.replace(/ \(\d+\)$/, ""))).toEqual([
+      "I'm in",
+      "Can't make it",
+    ]);
+  });
 });
