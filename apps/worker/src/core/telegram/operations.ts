@@ -761,7 +761,7 @@ export const telegramOperations = [
     id: "core.telegram_replies",
     tool: "telegram_replies",
     description:
-      "Whether the bot answers by itself when it is addressed in a linked Telegram group, the voice it answers in, the voices set up for the group, and `last`: how the last time it was addressed went (answered; no_model with `why`, when no model could answer, in which case it said so in the group; nothing_said, when the model chose to stay quiet; nothing_asked; not_posted; turned_off), never a word of it.",
+      "Whether the bot answers by itself when it is addressed in a linked Telegram group, the voice it answers in, the voices set up for the group, and `last`: how the last time it was addressed went (answered; no_model with `why`, when no model could answer, in which case it said so in the group; nothing_said, when the model chose to stay quiet; nothing_asked; not_posted; turned_off), with `model`, the model that answered, and `first_model` when the model asked first (Claude Sonnet) did not answer and why; never a word of it.",
     kind: "read",
     http: { method: "GET", path: "/telegram/groups/:group_id/replies" },
     input: GroupRef,

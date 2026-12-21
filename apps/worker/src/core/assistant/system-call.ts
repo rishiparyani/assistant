@@ -52,7 +52,16 @@ export async function systemAsk(
    * paid for; the everyday ones stay behind it. Not with the scorecard's pinned model.
    */
   prefer?: string,
-): Promise<{ content: string | null; why: string; cut?: boolean; looked?: number }> {
+): Promise<{
+  content: string | null;
+  why: string;
+  cut?: boolean;
+  looked?: number;
+  /** The model that answered (also when it chose to say nothing). */
+  model?: string;
+  /** The models passed over before it, each with why: never a word of what was asked. */
+  passed?: { model: string; why: string }[];
+}> {
   const s = aiSettings(env);
   const keys = {
     anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
@@ -62,14 +71,19 @@ export async function systemAsk(
   const budget = env.BUDGET.get(env.BUDGET.idFromName("budget:global"));
   const size = estimateTokens(JSON.stringify(messages));
   let why = "no model could answer";
+  const passed: { model: string; why: string }[] = [];
   for (const m of askOrder(s, prefer)) {
     const model = { ...m, maxOutput: outputRoom(m, maxOutput) };
     if (m.provider === "cerebras") continue;
-    if (keyed(m) && !keys[keyed(m)!]) continue;
+    if (keyed(m) && !keys[keyed(m)!]) {
+      passed.push({ model: m.id, why: "no key" });
+      continue;
+    }
     let reservation: string | null = null;
     if (m.route === "free") {
       if ((await budget.neurons()) + neuronsFor(m, size, model.maxOutput) > FREE_NEURONS_PER_DAY) {
         why = "the free daily allowance is used";
+        passed.push({ model: m.id, why });
         continue;
       }
     } else {
@@ -81,6 +95,7 @@ export async function systemAsk(
       );
       if (!res.ok) {
         why = "the monthly AI cap is reached";
+        passed.push({ model: m.id, why });
         continue;
       }
       reservation = res.id;
@@ -147,6 +162,8 @@ export async function systemAsk(
             why: answer.tool_calls.length ? "the model kept looking things up" : "",
             ...(answer.cut ? { cut: true } : {}),
             ...(looked ? { looked } : {}),
+            model: m.id,
+            ...(passed.length ? { passed } : {}),
           };
         }
         said = [
@@ -178,9 +195,23 @@ export async function systemAsk(
       await log({ input: 0, output: 0 }, "error");
       if (!(e instanceof ModelError)) throw e;
       why = "the model couldn't answer";
+      passed.push({ model: m.id, why: failedHow(e.message) });
     }
   }
-  return { content: null, why };
+  return { content: null, why, ...(passed.length ? { passed } : {}) };
+}
+
+/**
+ * Of the app's own error words for a model call (client.ts), only which kind it was: never
+ * the rest, which can carry what the maker said back.
+ */
+export function failedHow(message: string): string {
+  if (message.includes("refused the key")) return "the key was refused";
+  if (message.includes("no credit")) return "no credit left";
+  if (message.includes("rate limit")) return "busy";
+  if (message.includes("isn't set up")) return "no key";
+  const status = / answered (\d{3})\b/.exec(message)?.[1];
+  return status ? `answered ${status}` : "error";
 }
 
 /** The model's JSON answer as a pick (an option it named, matched loosely) and how sure it was. */
