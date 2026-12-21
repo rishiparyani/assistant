@@ -105,7 +105,7 @@ export type PageBlock =
       tips?: boolean;
     } & Tab)
   /** Photos and videos people in the group add from the page and look through there (media.ts). */
-  | ({ type: "media"; id?: string; heading: string } & Tab)
+  | ({ type: "media"; id?: string; heading: string; from_chat?: boolean } & Tab)
   /**
    * What each person has to say for themselves, under their own name: every person in the group
    * (not its guests) writes and changes their own lines from the page, with a word beside their

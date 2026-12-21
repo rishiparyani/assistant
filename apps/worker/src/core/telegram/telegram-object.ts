@@ -1192,6 +1192,10 @@ export const BACKDROP_MAX = 600_000;
 const MEDIA_SAVE_MAX = 20_000_000;
 /** How many photos and videos one ask saves: each is several requests, and one ask has few to spend. */
 const MEDIA_SAVE_AT_ONCE = 8;
+/** How long photos sent in the chat wait before they are saved (the rest of an album comes meanwhile). */
+const MEDIA_AUTO_WAIT_MS = 20_000;
+/** How often one that could not be saved is tried again. */
+const MEDIA_AUTO_TRIES = 3;
 /** How far back "the ones they sent" reaches when no message was pointed at. */
 const MEDIA_SAVE_BACK_MS = 6 * 3600_000;
 /** What a link that takes a picture's bytes is signed for (never a block's name), and how long it lasts. */
@@ -1615,6 +1619,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     /** The topics where the bot was addressed and will answer. */
     const told = new Set<number | null>();
     let maybe = false;
+    let media = false;
     let voice: string | null = null;
     let menu = false;
     let app: { text: string; links: ButtonInput[] } | null = null;
@@ -1654,6 +1659,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
         m.media ?? null,
       );
       this.prune();
+      // A photo or video sent where a page keeps them is saved there by itself, a little
+      // later (an album arrives as several messages) (decision "Photos sent in the chat go to the page").
+      if (!seen && !m.editedAt && m.media && m.fromId && this.autoMediaPage(m.topic ?? null)) {
+        const q = JSON.parse(getMeta(this.sql, "media_auto") ?? "[]") as number[];
+        if (q.length < 200) setMeta(this.sql, "media_auto", JSON.stringify([...q, m.tgId]));
+        setMeta(this.sql, "media_auto_at", String(Date.now()));
+        media = true;
+      }
       // A form's command starts a run; a line from someone whose run waits for one answers it.
       // Only a message arriving for the first time: one delivered again was dealt with then.
       if (!seen && !m.editedAt && m.fromId) {
@@ -1712,6 +1725,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + 20_000);
     // The message is kept whatever becomes of the form's own message.
     await this.formAfter(forms).catch(() => undefined);
+    if (media) await this.wakeBy(Date.now() + MEDIA_AUTO_WAIT_MS);
     // Whether one that may be for the bot is is the model's to say: no "typing…" before then.
     if (maybe && !told.size) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
     if (told.size) {
@@ -2353,6 +2367,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       .toArray())
       await this.formContinue(id).catch(() => undefined);
     await this.replyNow().catch(() => undefined);
+    await this.mediaAutoNow().catch(() => undefined);
     await this.tellNow().catch(() => undefined);
     // The voices list owed a drawing after a pick that Telegram didn't take.
     if (getMeta(this.sql, "voices_redraw") !== null) {
@@ -8017,6 +8032,89 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const chatId = getMeta(this.sql, "chat_id");
     if (chatId) await editMessage(this.env, chatId, tgId, said, []).catch(() => false);
     return say(said);
+  }
+
+  /**
+   * The page a photo or video sent in this part of the chat is saved to by itself: the one
+   * page there with one part for photos and videos that takes them (`from_chat` not false).
+   * In a group with topics, only a page of a topic of its own (the general chat is everyone's).
+   */
+  private autoMediaPage(topic: number | null): { id: string; part: string } | null {
+    if (topic === null && getMeta(this.sql, "forum") === "1") return null;
+    const found = this.sql
+      .exec<{ id: string; body: string }>(
+        `select id, body from pages where deleted_at is null and topic is ?`,
+        topic,
+      )
+      .toArray()
+      .flatMap((r) => {
+        const parts = ((JSON.parse(r.body) as PageBody).blocks ?? []).filter((b) => b.type === "media");
+        return parts.length === 1 && parts[0]!.type === "media" && parts[0]!.from_chat !== false
+          ? [{ id: r.id, part: parts[0]!.heading }]
+          : [];
+      });
+    return found.length === 1 ? found[0]! : null;
+  }
+
+  /**
+   * Saves what waits in `media_auto`: each sender's as theirs, through the same way as when
+   * the bot is asked (`botSaveMedia`). One that could not be saved is tried again a few
+   * times; too heavy, or nowhere to go now, it is let go (it can be added from the page).
+   */
+  private async mediaAutoNow(): Promise<void> {
+    const queue = JSON.parse(getMeta(this.sql, "media_auto") ?? "[]") as number[];
+    if (!queue.length) return;
+    // Not before the wait is over for the newest (its album may still be coming).
+    const since = Number(getMeta(this.sql, "media_auto_at") ?? "0") + MEDIA_AUTO_WAIT_MS - 1000;
+    if (Date.now() < since) return this.wakeBy(since + 1000);
+    const tries = JSON.parse(getMeta(this.sql, "media_auto_tries") ?? "{}") as Record<string, number>;
+    const rows = queue.flatMap((tg) => {
+      const r = this.sql
+        .exec<{ tg_id: number; from_id: string | null; from_name: string; topic: number | null; at: string }>(
+          `select tg_id, from_id, from_name, topic, at from messages where tg_id = ? and media is not null`,
+          tg,
+        )
+        .toArray()[0];
+      return r?.from_id ? [r] : [];
+    });
+    // One sender in one part of the chat at a time, oldest first.
+    const first = rows[0];
+    const rest = (left: number[]) => {
+      if (left.length) setMeta(this.sql, "media_auto", JSON.stringify(left));
+      else
+        this.sql.exec(`delete from _meta where key in ('media_auto', 'media_auto_tries', 'media_auto_at')`);
+    };
+    if (!first) return rest([]);
+    const lot = rows
+      .filter((r) => r.from_id === first.from_id && r.topic === first.topic)
+      .slice(0, MEDIA_SAVE_AT_ONCE)
+      .map((r) => r.tg_id);
+    const page = this.autoMediaPage(first.topic);
+    if (page)
+      await this.botSaveMedia(
+        page.id,
+        { from_id: first.from_id!, from_name: first.from_name },
+        {},
+        { tgIds: lot, topic: first.topic },
+        () => this.autoMediaPage(first.topic)?.id === page.id,
+      ).catch(() => "");
+    const saved = (tg: number) =>
+      !!page &&
+      this.sql
+        .exec(`select 1 from page_media where page_id = ? and tg_id = ? and deleted_at is null`, page.id, tg)
+        .toArray().length > 0;
+    const again = lot.filter(
+      (tg) => page && !saved(tg) && (tries[tg] = (tries[tg] ?? 0) + 1) < MEDIA_AUTO_TRIES,
+    );
+    const left = [...queue.filter((tg) => !lot.includes(tg) && rows.some((r) => r.tg_id === tg)), ...again];
+    setMeta(
+      this.sql,
+      "media_auto_tries",
+      JSON.stringify(Object.fromEntries(again.map((tg) => [tg, tries[tg]]))),
+    );
+    rest(left);
+    // The next lot soon; one tried again a little later.
+    if (left.length) await this.wakeBy(Date.now() + (left.length > again.length ? 1000 : 60_000));
   }
 
   /**
