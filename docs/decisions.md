@@ -2264,3 +2264,9 @@ The group's bot gets one more tool, `hand_over {what}`: when someone asks for a 
 The owner (2026-12-21, through another session): "photos/videos sent in chat saved to the page Media". Until now the bot saved them only when asked (decision "The bot saves photos and videos from the chat").
 
 A photo or video sent where a page keeps them is now saved there by itself, as the sender's: the page must be the only one in that part of the chat (its topic; in a group with topics the general chat never counts) with exactly one media part, and that part must not say `from_chat: false`. They wait 20 seconds (an album comes as several messages), then go one sender at a time through the same way as when the bot is asked (`botSaveMedia`: guests' are not saved, none twice, over 20 MB never), eight at a time; one that fails is tried twice more, a minute apart. The line "… added N photos" in the topic is the confirmation, as for photos added on the page.
+
+## 2026-12-21: The bot changes everything a page says, never its layout
+
+The owner (2026-12-21, through another session): "bot edits all page content except the layout".
+
+`change_page` now also changes a row's note and links, a button's words and link, and at the top the smaller line under the title, the page's day and time, and its title. Parts themselves (adding, removing, moving or renaming one, tabs, kinds) stay out of reach: that is the layout, changed by whoever linked the group through their own assistant. The page's day and time and its title are what the page is, so only the person who linked the group changes them from the chat (a time of day left open to change keeps its own tool for everyone); the rest is for anyone who may change the page, as before. Money stays out of the bot's reach here (see the amounts not confirmed yet). Polls are Telegram's own posts and are not changed.
