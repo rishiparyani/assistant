@@ -3,7 +3,7 @@
 // not, and confirms one with its final amount. Fake data only: made-up people and amounts.
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import { fakeMembers, fakeSent } from "../src/core/telegram/client.ts";
 import { amountOf } from "../src/core/telegram/forms.ts";
@@ -110,5 +110,20 @@ describe("Telegram groups: amounts from the bot and from forms", () => {
       ["out", "Hall", 150_000, undefined, false, "Test Anu"],
     ]);
     expect(await ask(ANU, { do: "confirm", what: "Fee", amount: 28000 })).toContain("there are none");
+    // The same ask answered twice (another model after the first failed mid-answer): one entry.
+    const twice = { do: "add", kind: "out", what: "Chairs", amount: 800, confirmed: true, page: page.id };
+    await runInDurableObject(stubOf(chat), async (o) => {
+      const bot = o as unknown as {
+        botMoney: (
+          p: string,
+          w: { from_id: string; from_name: string },
+          a: unknown,
+          f: number[],
+        ) => Promise<string>;
+      };
+      for (let i = 0; i < 2; i++)
+        await bot.botMoney(page.id, { from_id: String(ANU.id), from_name: "Test Anu" }, twice, [4242]);
+    });
+    expect((await entries()).filter((e) => e[1] === "Chairs")).toHaveLength(1);
   });
 });

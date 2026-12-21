@@ -8125,6 +8125,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     pageId: string,
     who: { from_id: string; from_name: string },
     a: Record<string, unknown>,
+    /** The messages that asked: with what was asked for, they name the entry, so asking again adds nothing. */
+    from: number[],
   ): Promise<string> {
     const no = (why: string) => `Not done: ${why} Nothing changed.`;
     const str = (v: unknown, max = 200) =>
@@ -8152,7 +8154,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!Number.isSafeInteger(upto) || (upto && upto <= paise))
       return no("`upto` is the high end in rupees, more than `amount`.");
     const viewer = { tgId: who.from_id, name: who.from_name };
-    const id = ulid();
+    // The same ask answered again (another model after one failed, a lookup made twice) is the
+    // same entry: its id comes from the messages and what was asked for, never a fresh one.
+    const id = `B${(await hashOf({ from, a })).slice(0, 32)}`;
     const kept = this.moneyKept(pageId, block, (named[0]!.type === "money" && named[0]!.people) || []);
     const gone = new Set(kept.rows.filter((r) => r.kind === "undo").map((r) => r.to));
     if (act === "confirm") {
@@ -8996,7 +9000,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
     if (name === "set_money")
-      return this.botMoney(pageId, { from_id: who.from_id, from_name: who.from_name }, a);
+      return this.botMoney(pageId, { from_id: who.from_id, from_name: who.from_name }, a, asked.tgIds);
     if (name === "save_media")
       return this.botSaveMedia(pageId, { from_id: who.from_id, from_name: who.from_name }, a, asked, still);
     if (name === "set_backdrop") {

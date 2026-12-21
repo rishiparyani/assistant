@@ -1133,6 +1133,7 @@ describe("Guided forms in a Telegram group", () => {
         money: [
           { kind: "in", what: "Kitty for {Meal}", amount: "{Budget}" },
           { kind: "out", what: "Booking", amount: "500", confirmed: true },
+          { kind: "out", what: `Deposit ${"x".repeat(100)}`, amount: "100", confirmed: true },
           { kind: "in", what: "Nothing", amount: "{Note}" },
         ],
       },
@@ -1172,6 +1173,8 @@ describe("Guided forms in a Telegram group", () => {
     ).toEqual([
       ["in", "Kitty for Dinner", 150_000, 250_000, true, ""],
       ["out", "Booking", 50_000, undefined, false, "Test Anu"],
+      // Filled in past what an entry's words hold: cut to fit, not left out.
+      ["out", `Deposit ${"x".repeat(72)}`, 10_000, undefined, false, "Test Anu"],
     ]);
   });
 

@@ -4,6 +4,7 @@
 // knows what a form is for.
 import { fill, type FormMoney, type FormRun, type FormSpec } from "./forms.ts";
 import { FACT_TEXT_MAX, blocksProblem, type PageBlock } from "./pages.ts";
+import { MONEY_WHAT_MAX } from "./money.ts";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const two = (n: number) => String(n).padStart(2, "0");
@@ -139,7 +140,10 @@ export function formPage(
   const money = (page.money ?? []).flatMap((m) => {
     const what = put(m.what).trim();
     const amount = put(m.amount).trim();
-    return what && amount ? [{ ...m, what: what.slice(0, 120), amount: amount.slice(0, 60) }] : [];
+    // Filled in, it may run past what an entry's words hold: cut to fit, never left out.
+    return what && amount
+      ? [{ ...m, what: what.slice(0, MONEY_WHAT_MAX).trim(), amount: amount.slice(0, 60) }]
+      : [];
   });
   const more = money.length ? { money } : {};
   if (page.template) {
