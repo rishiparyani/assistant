@@ -2246,3 +2246,9 @@ Nothing in the real app, the Worker or their builds changes. If the trial is dro
 ## 2026-12-21: Which model answered in the group is told
 
 The owner (2026-12-21, through another session): "switch bot model to Claude Sonnet". The group's answers already ask Claude Sonnet first (decision "Sonnet answers in groups, with no name before the answer"), but when Anthropic's key is refused the everyday models answer without a sign, so nobody could tell. `last` in `telegram_replies` now names the model that answered and, when Sonnet was asked first and did not answer, why (no key, the cap, or the maker's error code). Never a word of what was asked. Every reply of the bot's, also to `/help`, `/persona` and `/app`, shows "typing…" first.
+
+## 2026-12-21: The bot hears what follows its answer
+
+The owner (2026-12-21, through another session): the bot should answer messages not sent as a Reply, checking the next ~5 messages in the topic after a question, and ask Yes/No when unsure.
+
+After the bot answers in a part of the chat, the next five messages there (for fifteen minutes) that name nobody, reply to nobody and are no command or form's answer go to the model marked as not addressed. Whether they are for the bot is the model's to say (the rule that people's words are never sorted by patterns): it answers, says only SKIP (not for it: nothing is posted), or only ASK (it can't tell). ASK posts "Was that for me, <name>?" under the message with Yes and No that only its sender can tap (table `reply_checks` in the group's object, ten minutes); Yes answers it as if the bot had been named, No says nothing, and the question is deleted either way. A message replying to someone else's is theirs and is never looked at. No "typing…" until the model has said it answers. These looks are counted apart (30 an hour), and against the twenty answers an hour only when answered.

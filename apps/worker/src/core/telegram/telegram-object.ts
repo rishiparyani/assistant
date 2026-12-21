@@ -84,6 +84,7 @@ import {
   LOOKUPS_MAX,
   REPLY_MAX_OUTPUT,
   REPLY_MODEL,
+  followVerdict,
   REPLY_TOOLS,
   SAID_MAX,
   lookedUp,
@@ -771,6 +772,20 @@ const MIGRATIONS: Migrations = [
   // The best of a page's photos and videos (decision "A page's photos, looked through"): a
   // mark anyone of the group sets or takes off, for everyone.
   `alter table page_media add column best integer not null default 0;`,
+  // "Was that for me?" (decision "The bot hears what follows its answer"): the question the
+  // bot posted (`tg_id`), the message it asks about, whose it is to answer, and what came of it.
+  `
+  create table reply_checks (
+    tg_id integer primary key,
+    msg_tg integer not null,
+    topic integer,
+    who text not null,
+    name text not null,
+    at text not null,
+    state text not null
+  );
+  create index reply_checks_at_idx on reply_checks (at);
+  `,
 ];
 
 /** A list of a page as another app reads it (decision "A list counts its changes"). */
@@ -965,8 +980,18 @@ const PAGES_LISTED = 1000;
 const NEEDS_LISTED = 4;
 const HELP_GAP_MS = 10_000;
 const REPLY_DOWN = "I can't answer just now. Please try again in a while.";
-const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last')`;
-type ReplyPending = { tgIds: number[]; topic: number | null };
+const REPLY_OFF = `delete from _meta where key in ('reply_user', 'reply_pending', 'reply_sent', 'reply_last', 'reply_follow')`;
+/** `maybe`: none of them named the bot or replied to it (they came after its answer). */
+type ReplyPending = { tgIds: number[]; topic: number | null; maybe?: boolean };
+/** A part of the chat where the bot just answered: the next few messages there may be for it. */
+type ReplyFollow = { topic: number | null; until: number; left: number };
+/** How many messages after an answer, and for how long, may be for the bot without naming it. */
+export const FOLLOW_MESSAGES = 5;
+const FOLLOW_MS = 15 * 60_000;
+/** How many of those the model is asked about in an hour (each is a call), apart from answers. */
+const FOLLOW_CHECKS_PER_HOUR = 30;
+/** How long "Was that for me?" can be answered. */
+const REPLY_CHECK_MS = 10 * 60_000;
 type RunRow = {
   id: string;
   form_id: string;
@@ -1552,6 +1577,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const m0 = ev.type === "message" ? ev.message : null;
     /** The topics where the bot was addressed and will answer. */
     const told = new Set<number | null>();
+    let maybe = false;
     let voice: string | null = null;
     let menu = false;
     let app: { text: string; links: ButtonInput[] } | null = null;
@@ -1615,6 +1641,23 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.noteAddressed(m.tgId, m.topic ?? null)
       )
         told.add(m.topic ?? null);
+      // Not addressed, but said in a part of the chat where the bot just answered: one of the
+      // next few there may be for it (decision "The bot hears what follows its answer"). A
+      // reply to someone else's message is theirs, and a command or a form's line is not a word to it.
+      else if (
+        !m.addressed &&
+        !seen &&
+        !m.editedAt &&
+        !forForm &&
+        !m.command &&
+        m.persona === undefined &&
+        m.fromId &&
+        m.text.trim() &&
+        m.replyTo === null &&
+        this.followTake(m.topic ?? null) &&
+        this.noteAddressed(m.tgId, m.topic ?? null, true)
+      )
+        maybe = true;
       if (m.persona !== undefined && !m.editedAt && !seen) {
         const said = this.personaCommand(m);
         voice = said?.text ?? null;
@@ -1632,6 +1675,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + 20_000);
     // The message is kept whatever becomes of the form's own message.
     await this.formAfter(forms).catch(() => undefined);
+    // Whether one that may be for the bot is is the model's to say: no "typing…" before then.
+    if (maybe && !told.size) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
     if (told.size) {
       await this.wakeBy(Date.now() + REPLY_WAIT_MS);
       // "typing…" from the first moment, so the group sees an answer is coming (the answer
@@ -1736,6 +1781,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
         this.sql.exec(`delete from bot_asks`);
+        this.sql.exec(`delete from reply_checks`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
@@ -2073,7 +2119,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (home) return home.stub.tap(chat, tgId, from, data, tapId, seq);
     const gone = { toast: "These buttons are no longer in use.", changed: false };
     if (!this.owners().length || getMeta(this.sql, "moved_from") === chat.id) return gone;
-    const asked = await this.botAskTap(tgId, from, data);
+    const asked = (await this.replyCheckTap(tgId, from, data)) ?? (await this.botAskTap(tgId, from, data));
     if (asked) return asked;
     const done = this.ctx.storage.transactionSync(() => {
       const row = this.sql
@@ -9929,16 +9975,47 @@ export class TelegramGroupObject extends DurableObject<Env> {
     return () => clearInterval(every);
   }
 
+  /** The parts of the chat where the bot answered lately, still listening. */
+  private follows(now = Date.now()): ReplyFollow[] {
+    return (JSON.parse(getMeta(this.sql, "reply_follow") ?? "[]") as ReplyFollow[]).filter(
+      (f) => f.until > now && f.left > 0,
+    );
+  }
+
+  /** After an answer in a part of the chat: its next few messages may be for the bot. */
+  private followOpen(topic: number | null) {
+    const rest = this.follows().filter((f) => f.topic !== topic);
+    setMeta(
+      this.sql,
+      "reply_follow",
+      JSON.stringify([...rest.slice(-9), { topic, until: Date.now() + FOLLOW_MS, left: FOLLOW_MESSAGES }]),
+    );
+  }
+
+  /** One message in a part of the chat that may be for the bot: true while it listens there (and counts it). */
+  private followTake(topic: number | null): boolean {
+    const all = this.follows();
+    const f = all.find((x) => x.topic === topic);
+    if (!f) return false;
+    f.left--;
+    setMeta(this.sql, "reply_follow", JSON.stringify(all));
+    return true;
+  }
+
   /** Notes a message that addressed the bot; true when it is to be answered. In `receive`'s transaction. */
-  private noteAddressed(tgId: number, topic: number | null): boolean {
+  private noteAddressed(tgId: number, topic: number | null, maybe = false): boolean {
     const user = getMeta(this.sql, "reply_user");
     if (!user || !this.owners().includes(user)) return false;
     const waiting = this.repliesWaiting();
     // Several within a few seconds get one answer (to the first, where it was said); each
-    // topic has its own, answered there from what was said there.
+    // topic has its own, answered there from what was said there. One that names the bot
+    // makes the whole batch a question to it.
     const had = waiting.find((w) => w.topic === topic);
-    if (had) had.tgIds = [...had.tgIds, tgId].slice(0, 10);
-    else if (waiting.length < REPLY_TOPICS_WAITING) waiting.push({ tgIds: [tgId], topic });
+    if (had) {
+      had.tgIds = [...had.tgIds, tgId].slice(0, 10);
+      if (!maybe) delete had.maybe;
+    } else if (waiting.length < REPLY_TOPICS_WAITING)
+      waiting.push({ tgIds: [tgId], topic, ...(maybe ? { maybe: true } : {}) });
     else return false;
     setMeta(this.sql, "reply_pending", JSON.stringify(waiting));
     return true;
@@ -9951,7 +10028,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /** What the answer is made from: only what this group's object holds. */
-  private replyContext(p: ReplyPending): ReplyContext | null {
+  private replyContext(p: ReplyPending, unsure = false): ReplyContext | null {
     const said = (tg: number) =>
       this.sql
         .exec<{
@@ -10036,6 +10113,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
       }),
       recent: recent.map((m) => ({ id: m.id, from: m.from_name, text: m.text })),
       asked,
+      ...(unsure ? { unsure: true } : {}),
     };
   }
 
@@ -10148,13 +10226,28 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!user || !this.owners().includes(user) || getMeta(this.sql, "left_at") !== null) return void clear();
     const now = Date.now();
     const sent = this.repliesSent(now);
+    const unsure = !!p.maybe;
+    // Ones that may not be for the bot at all are asked about only so often an hour, and
+    // never wait for room: by then they would be old news.
+    const checked = (JSON.parse(getMeta(this.sql, "follow_checked") ?? "[]") as number[]).filter(
+      (t) => t > now - 3600_000,
+    );
+    if (unsure && (sent.length >= REPLIES_PER_HOUR || checked.length >= FOLLOW_CHECKS_PER_HOUR)) {
+      if (rest.length) setMeta(this.sql, "reply_pending", JSON.stringify(rest));
+      else clear();
+      if (rest.length) await this.wakeBy(Date.now() + 1000);
+      return;
+    }
     // Too many this hour: it waits until the oldest is an hour old.
     if (sent.length >= REPLIES_PER_HOUR) return this.wakeBy(sent[0]! + 3600_000 + 1000);
     // This one batch is taken; another topic's waits for the next look.
     if (rest.length) setMeta(this.sql, "reply_pending", JSON.stringify(rest));
     else clear();
-    setMeta(this.sql, "reply_sent", JSON.stringify([...sent, now]));
-    const context = this.replyContext(p);
+    // An answer counts against the hour's; a look at one that may not be for the bot counts
+    // apart, and as an answer only once it is answered.
+    if (unsure) setMeta(this.sql, "follow_checked", JSON.stringify([...checked, now]));
+    else setMeta(this.sql, "reply_sent", JSON.stringify([...sent, now]));
+    const context = this.replyContext(p, unsure);
     // Taken off every account and linked again while the model thinks: what it was handed
     // has been erased, so its answer is never posted.
     const linked = getMeta(this.sql, "linked_gen") ?? "0";
@@ -10174,7 +10267,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     try {
       if (!context) return;
       outcome = "no_model";
-      stopTyping = this.keepTyping(chatId, p.topic);
+      if (!unsure) stopTyping = this.keepTyping(chatId, p.topic);
       const asked = await systemAsk(
         this.env,
         user,
@@ -10214,15 +10307,32 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // No model could answer (a limit reached, a key refused): the person is told, rather
       // than left wondering whether the bot heard. A model choosing to say nothing stays quiet.
       if (content === null) {
-        await this.sayPlain(REPLY_DOWN, p.topic, p.tgIds[0]!).catch(() => undefined);
+        // One that may not have been for the bot gets no "can't answer" either.
+        if (!unsure) await this.sayPlain(REPLY_DOWN, p.topic, p.tgIds[0]!).catch(() => undefined);
+        return;
+      }
+      // Of ones that did not name it, the model says they were not for it, or that it can't
+      // tell: then it asks the person, with two buttons only they can tap.
+      const verdict = unsure ? followVerdict(text) : null;
+      if (verdict === "skip") return void (outcome = "not_for_me");
+      if (verdict === "ask") {
+        outcome = "not_posted";
+        if (await this.askIfForMe(p)) outcome = "asked_if_for_me";
         return;
       }
       if (note && (getMeta(this.sql, "notes_erased") ?? "0") === erased)
         this.keepNote(note, context.asked[0]!.from);
       if (!text) return void (outcome = "nothing_said");
       outcome = "not_posted";
+      if (unsure) {
+        const latest = this.repliesSent(Date.now());
+        setMeta(this.sql, "reply_sent", JSON.stringify([...latest, Date.now()]));
+        if (chatId) await sendTyping(this.env, chatId, p.topic);
+      }
       await this.sayPlain(voiced(context.persona, text), p.topic, p.tgIds[0]!);
       outcome = "answered";
+      // What is said next in that part of the chat may follow on from this answer.
+      if (sameGroup()) this.followOpen(p.topic);
     } finally {
       stopTyping();
       // Only how it went, never a word of it.
@@ -10240,6 +10350,106 @@ export class TelegramGroupObject extends DurableObject<Env> {
         );
       if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
     }
+  }
+
+  /**
+   * "Was that for me?" under the first of the messages the model could not place, with Yes
+   * and No that only its sender can tap (decision "The bot hears what follows its answer").
+   * True when it was posted.
+   */
+  private async askIfForMe(p: ReplyPending): Promise<boolean> {
+    const chatId = getMeta(this.sql, "chat_id");
+    const first = this.sql
+      .exec<{
+        tg_id: number;
+        from_id: string | null;
+        from_name: string;
+      }>(`select tg_id, from_id, from_name from messages where tg_id = ?`, p.tgIds[0]!)
+      .toArray()[0];
+    if (!chatId || !first?.from_id) return false;
+    const name = first.from_name.split(" ")[0] || first.from_name;
+    const text = `Was that for me, ${name}?`.slice(0, 200);
+    const buttons: ButtonInput[] = [{ text: "Yes" }, { text: "No" }];
+    const linked = getMeta(this.sql, "linked_gen") ?? "0";
+    let sent;
+    try {
+      sent = await sendMessage(this.env, chatId, text, first.tg_id, p.topic, keyboardOf(buttons, new Map()));
+    } catch {
+      return false;
+    }
+    if ((getMeta(this.sql, "linked_gen") ?? "0") !== linked || getMeta(this.sql, "chat_id") !== chatId)
+      return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        `insert into messages (id, tg_id, at, from_id, from_name, kind, text, reply_to, by_user_id, topic, buttons)
+         values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?, ?) on conflict (tg_id) do nothing`,
+        ulid(),
+        sent.messageId,
+        sent.at,
+        text,
+        first.tg_id,
+        getMeta(this.sql, "reply_user") ?? this.owners()[0] ?? null,
+        p.topic,
+        JSON.stringify(buttons),
+      );
+      this.sql.exec(`delete from reply_checks where at < ?`, new Date(Date.now() - 86_400_000).toISOString());
+      this.sql.exec(
+        `insert into reply_checks (tg_id, msg_tg, topic, who, name, at, state)
+         values (?, ?, ?, ?, ?, ?, 'open') on conflict (tg_id) do nothing`,
+        sent.messageId,
+        first.tg_id,
+        p.topic,
+        first.from_id,
+        first.from_name.slice(0, 200),
+        nowIso(),
+      );
+    });
+    return true;
+  }
+
+  /**
+   * A tap on "Was that for me?": its sender's alone. Yes: what they said is answered as if
+   * they had named the bot; No: nothing. Either way the question goes. Null: not such a message.
+   */
+  private async replyCheckTap(
+    tgId: number,
+    from: { id: string; name: string },
+    data: string,
+  ): Promise<{ toast: string; changed: boolean } | null> {
+    const ask = this.sql
+      .exec<{
+        msg_tg: number;
+        topic: number | null;
+        who: string;
+        name: string;
+        at: string;
+        state: string;
+      }>(`select msg_tg, topic, who, name, at, state from reply_checks where tg_id = ?`, tgId)
+      .toArray()[0];
+    if (!ask) return null;
+    const say = (toast: string) => ({ toast: toast.slice(0, 190), changed: false });
+    if (ask.state !== "open") return say("This was already answered.");
+    if (from.id !== ask.who) return say(`Only ${ask.name} can answer this.`);
+    const yes = data === "c:0";
+    if (!yes && data !== "c:1") return say("These buttons are no longer in use.");
+    const late = Date.parse(ask.at) + REPLY_CHECK_MS < Date.now();
+    this.sql.exec(
+      `update reply_checks set state = ? where tg_id = ? and state = 'open'`,
+      late ? "late" : yes ? "yes" : "no",
+      tgId,
+    );
+    const answer = yes && !late && this.noteAddressed(ask.msg_tg, ask.topic);
+    this.sql.exec(`update messages set buttons = null where tg_id = ?`, tgId);
+    const chatId = getMeta(this.sql, "chat_id");
+    if (chatId) {
+      // The question has done its work: it goes, so the chat keeps only what matters.
+      await deleteOne(this.env, chatId, tgId).catch(() => undefined);
+      if (answer) {
+        await sendTyping(this.env, chatId, ask.topic);
+        await this.wakeBy(Date.now() + 500);
+      }
+    }
+    return say(late ? "Too late to answer this one." : answer ? "Answering." : "Okay.");
   }
 
   // ---- The group's kept notes: short lines the bot's answers are handed, and may add to. ----
@@ -11386,6 +11596,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         this.sql.exec(`delete from page_kept`);
         this.sql.exec(`delete from places`);
         this.sql.exec(`delete from bot_asks`);
+        this.sql.exec(`delete from reply_checks`);
         this.sql.exec(`delete from page_backdrop`);
         this.sql.exec(`delete from page_mark_seen`);
         this.sql.exec(`delete from guests`);
