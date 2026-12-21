@@ -143,6 +143,9 @@ import {
   ADD_SLOT,
   EVENTS_MAX,
   eventsKey,
+  daySheetAt,
+  wrapAt,
+  endClock,
   ASK_DEFAULT,
   ADDED_ITEM_MAX,
   ADDED_MAX,
@@ -2369,6 +2372,14 @@ export class TelegramGroupObject extends DurableObject<Env> {
       await this.formContinue(id).catch(() => undefined);
     await this.replyNow().catch(() => undefined);
     await this.mediaAutoNow().catch(() => undefined);
+    // Pages put up before the day's sheet and the wrap existed get theirs, once.
+    if (getMeta(this.sql, "day_scan") !== "1") {
+      for (const { id } of this.sql
+        .exec<{ id: string }>(`select id from pages where deleted_at is null`)
+        .toArray())
+        this.daySet(id);
+      setMeta(this.sql, "day_scan", "1");
+    }
     await this.tellNow().catch(() => undefined);
     // The voices list owed a drawing after a pick that Telegram didn't take.
     if (getMeta(this.sql, "voices_redraw") !== null) {
@@ -4835,6 +4846,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * its reminders change, and after one is said.
    */
   private remindSet(pageId: string) {
+    this.daySet(pageId);
     const page = this.pageRow(pageId);
     const body = page ? (JSON.parse(page.body) as PageBody) : null;
     const all = body ? remindDue(body).map((d) => d.due) : [];
@@ -4863,6 +4875,109 @@ export class TelegramGroupObject extends DurableObject<Env> {
       now,
     );
     this.ctx.waitUntil(this.tellWake().catch(() => undefined));
+  }
+
+  /**
+   * The day's sheet and the wrap of a page (decision "The day's sheet and the wrap"): each
+   * waits as a `page_tells` row of its own kind for the moment it is due, moved when the
+   * page's moment moves, and said once (`day_said:` / `wrap_said:` hold the moment it was for).
+   */
+  private daySet(pageId: string) {
+    const page = this.pageRow(pageId);
+    const body = page ? (JSON.parse(page.body) as PageBody) : null;
+    const now = nowIso();
+    for (const [kind, due] of [
+      ["day", body ? daySheetAt(body) : null],
+      ["wrap", body ? wrapAt(body) : null],
+    ] as const) {
+      const had = this.sql
+        .exec<{ id: string; text: string }>(
+          `select id, text from page_tells where page_id = ? and kind = ?`,
+          pageId,
+          kind,
+        )
+        .toArray();
+      // One already waiting for the moment the page asks for stays as it is (it may be being tried).
+      if (had.length === 1 && had[0]!.text === due) continue;
+      for (const h of had) this.sql.exec(`delete from page_tells where id = ?`, h.id);
+      if (!due || due <= now || getMeta(this.sql, `${kind}_said:${pageId}`) === due) continue;
+      // Too late for a sheet once the moment itself has begun.
+      this.sql.exec(
+        `insert into page_tells (id, page_id, kind, who, name, text, due_at, at) values (?, ?, ?, '', '', ?, ?, ?)`,
+        ulid(),
+        pageId,
+        kind,
+        due,
+        due,
+        now,
+      );
+      this.ctx.waitUntil(this.tellWake().catch(() => undefined));
+    }
+  }
+
+  /** The words of the day's sheet or the wrap, from the page as it stands then; null: nothing to say. */
+  private dayWords(pageId: string, kind: "day" | "wrap"): string | null {
+    const page = this.pageRow(pageId);
+    const seen = this.pageSeen(pageId, null);
+    if (!page || !seen) return null;
+    const body = JSON.parse(page.body) as PageBody;
+    const head = seen.blocks.find((b) => b.type === "header");
+    if (head?.type !== "header" || !head.at) return null;
+    const label = (head.label ?? "").toLowerCase();
+    if ((body.remind_skip ?? []).some((l) => l.toLowerCase() === label)) return null;
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*?(Z|[+-]\d{2}:\d{2})$/.exec(head.at);
+    if (!m) return null;
+    const lines: string[] = [];
+    if (kind === "day") {
+      lines.push(`Today: ${page.title}`);
+      lines.push([clock(m[2]!), head.place].filter(Boolean).join(" · "));
+      for (const f of head.facts ?? []) lines.push(`${f.label}: ${f.text}`);
+      // What else the day holds, in order of time.
+      const today = seen.blocks
+        .flatMap((b) => (b.type === "events" ? b.items : []))
+        .filter((i) => i.at.slice(0, 10) === m[1] && i.at !== head.at)
+        .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      if (today.length) {
+        lines.push("", "The day:");
+        for (const i of today.slice(0, 12)) {
+          const t = /T(\d{2}:\d{2})/.exec(i.at)?.[1];
+          const end = endClock(i.at, i.minutes);
+          lines.push(
+            `• ${t ? clock(t) : ""}${end ? ` to ${end}` : ""} ${i.title}${i.place ? `, ${i.place}` : ""}`,
+          );
+        }
+      }
+      for (const b of seen.blocks)
+        if (b.type === "polls")
+          for (const q of b.polls) {
+            const yes = q.options[0];
+            if (yes?.people.length)
+              lines.push("", `${q.question} ${yes.text}: ${yes.people.join(", ")}`.slice(0, 600));
+            if (q.waiting.length) lines.push(`Not answered yet: ${q.waiting.join(", ")}`.slice(0, 400));
+          }
+      const open = seen.blocks.flatMap((b) => (b.type === "checklist" ? b.items.filter((i) => !i.done) : []));
+      if (open.length)
+        lines.push(
+          "",
+          `Still to do: ${open.map((i) => i.text + (i.for ? ` (${i.for})` : "")).join("; ")}`.slice(0, 800),
+        );
+    } else {
+      lines.push(`That's a wrap: ${page.title}. Thank you, everyone!`);
+      for (const b of seen.blocks) {
+        if (b.type !== "media") continue;
+        const n = b.items.length;
+        const here = this.autoMediaPage(page.topic)?.id === pageId;
+        lines.push(
+          `${b.heading}: ${n ? `${n} on the page.` : "none on the page yet."}${here ? " Send yours here and they are saved there." : " Add yours from the page."}`,
+        );
+      }
+      // Never an amount in the chat: only that the page says who sends what.
+      if (body.blocks?.some((b) => b.type === "money"))
+        lines.push("Money: who sends what to whom is on the page.");
+      const open = seen.blocks.flatMap((b) => (b.type === "checklist" ? b.items.filter((i) => !i.done) : []));
+      if (open.length) lines.push(`Still to do: ${open.length} ${open.length === 1 ? "thing" : "things"}.`);
+    }
+    return lines.join("\n").slice(0, 3500);
   }
 
   /**
@@ -7010,7 +7125,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
         const drop = () => this.sql.exec(`delete from page_tells where id = ?`, r.id);
         const page = this.pageRow(r.page_id);
         const body = page ? (JSON.parse(page.body) as PageBody) : null;
-        if (!page || !body || (r.kind !== "remind" && r.kind !== "todo" && !body.notify)) {
+        const own = r.kind === "remind" || r.kind === "todo" || r.kind === "day" || r.kind === "wrap";
+        if (!page || !body || (!own && !body.notify)) {
           drop();
           continue;
         }
@@ -7026,6 +7142,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
           }
           text = said.text;
           mentions = said.mentions;
+        }
+        if (r.kind === "day" || r.kind === "wrap") {
+          const words = this.dayWords(r.page_id, r.kind);
+          if (!words) {
+            setMeta(this.sql, `${r.kind}_said:${r.page_id}`, r.text);
+            drop();
+            continue;
+          }
+          text = words;
         }
         if (r.kind === "todo") {
           // Said only of what is still there to do: not once it is ticked, or gone from the page.
@@ -7089,6 +7214,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
             if (getMeta(this.sql, "chat_id") !== chatId) return;
             // Said for that evening: not again, whatever is changed on the page afterwards.
             if (r.kind === "remind") setMeta(this.sql, `reminded:${r.page_id}`, r.text);
+            if (r.kind === "day" || r.kind === "wrap")
+              setMeta(this.sql, `${r.kind}_said:${r.page_id}`, r.text);
             this.sql.exec(
               `insert into messages (id, tg_id, at, from_id, from_name, kind, text, by_user_id, topic, buttons)
                values (?, ?, ?, null, 'Bot', 'text', ?, ?, ?, ?) on conflict (tg_id) do nothing`,
@@ -7100,7 +7227,10 @@ export class TelegramGroupObject extends DurableObject<Env> {
               page.topic,
               JSON.stringify(links),
             );
-            if (r.kind === "line" || r.kind === "remind" || r.kind === "todo") drop();
+            if (r.kind === "day" || r.kind === "wrap") {
+              drop();
+              await this.dayPin(r.page_id, r.kind, chatId, sent.messageId);
+            } else if (r.kind === "line" || r.kind === "remind" || r.kind === "todo") drop();
             else
               // They may have changed it again meanwhile: then it stays due.
               this.sql.exec(
@@ -7128,7 +7258,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
         } catch {
           // Telegram can't be reached, or won't take it: a few more tries, further apart.
           if (r.tries + 1 >= TELL_TRIES) {
-            if (r.kind === "line" || r.kind === "remind" || r.kind === "todo" || r.tg_id === null) drop();
+            if (
+              r.kind === "line" ||
+              r.kind === "remind" ||
+              r.kind === "todo" ||
+              r.kind === "day" ||
+              r.kind === "wrap" ||
+              r.tg_id === null
+            )
+              drop();
             else this.sql.exec(`update page_tells set due_at = null where id = ?`, r.id);
           } else
             this.sql.exec(
@@ -7145,6 +7283,23 @@ export class TelegramGroupObject extends DurableObject<Env> {
     } finally {
       this.telling = false;
     }
+  }
+
+  /** The day's sheet is pinned (quietly); the wrap takes that pin off. Telegram saying no changes nothing else. */
+  private async dayPin(pageId: string, kind: "day" | "wrap", chatId: string, tg: number) {
+    if (kind === "day") {
+      // A day moved after its sheet was pinned: the old sheet's pin gives way to the new one.
+      const old = getMeta(this.sql, `day_pin:${pageId}`);
+      if (old && Number(old) !== tg)
+        await setPinned(this.env, chatId, Number(old), false).catch(() => undefined);
+      if (await pinMessage(this.env, chatId, tg)) setMeta(this.sql, `day_pin:${pageId}`, String(tg));
+      else this.sql.exec(`delete from _meta where key = ?`, `day_pin:${pageId}`);
+      return;
+    }
+    const pinned = getMeta(this.sql, `day_pin:${pageId}`);
+    if (!pinned) return;
+    this.sql.exec(`delete from _meta where key = ?`, `day_pin:${pageId}`);
+    await setPinned(this.env, chatId, Number(pinned), false).catch(() => undefined);
   }
 
   /**

@@ -444,6 +444,8 @@ function pageBody(i: {
   remind?: boolean;
   reminders?: string[];
   remind_skip?: string[];
+  day_sheet?: boolean;
+  wrap?: boolean;
 }): PageBody {
   const blocks = i.blocks ?? [];
   if (!i.sections.length && !blocks.length)
@@ -456,6 +458,8 @@ function pageBody(i: {
     ...(i.notify ? { notify: true } : {}),
     ...(i.reminders ? { reminders: i.reminders } : i.remind === false ? { remind: false } : {}),
     ...(i.remind_skip?.length ? { remind_skip: i.remind_skip } : {}),
+    ...(i.day_sheet === false ? { day_sheet: false } : {}),
+    ...(i.wrap === false ? { wrap: false } : {}),
   };
 }
 

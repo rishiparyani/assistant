@@ -463,6 +463,13 @@ export interface PageBody {
   remind?: boolean;
   /** Labels at which nothing is said of the header's moment (for example one that calls it off). */
   remind_skip?: string[];
+  /**
+   * On the morning of the page's day the bot posts what the day holds in its topic and pins it
+   * (decision "The day's sheet and the wrap"); `false`: not.
+   */
+  day_sheet?: boolean;
+  /** The morning after, the bot posts a wrap and takes the day's pin off; `false`: not. */
+  wrap?: boolean;
 }
 
 /** A pattern for pages as it is listed: its name and which parts it has, never their words. */
@@ -682,6 +689,44 @@ export const TIME_SLOT = "#time";
 
 /** A moment as written on a page, with its day, time of day and offset apart; null for any other shape. */
 const MOMENT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** An offset like "+05:30" in minutes ("Z" is 0). */
+const offsetMinutes = (off: string) =>
+  off === "Z" ? 0 : (off.startsWith("-") ? -1 : 1) * (Number(off.slice(1, 3)) * 60 + Number(off.slice(4, 6)));
+/** The day (YYYY-MM-DD) an instant falls on, on a clock with that offset. */
+const dayAt = (ms: number, off: string) =>
+  new Date(ms + offsetMinutes(off) * 60_000).toISOString().slice(0, 10);
+
+/**
+ * When the day's sheet is posted, for a page whose top has a moment: eight in the morning of
+ * that day on its own clock; for a moment before ten in the morning, eight the evening before.
+ * Null with no moment, or when the page says not.
+ */
+export function daySheetAt(body: PageBody): string | null {
+  if (body.day_sheet === false) return null;
+  const head = (body.blocks ?? []).find((b) => b.type === "header");
+  const m = head?.type === "header" && head.at ? MOMENT.exec(head.at) : null;
+  if (!m) return null;
+  return Number(m[2]!.slice(0, 2)) < 10 ? remindAt(m[0], "d1@20:00") : remindAt(m[0], "d0@08:00");
+}
+
+/**
+ * When the wrap is posted: ten in the morning of the day after the moment's evening (one in
+ * the small hours belongs to the evening before), on its own clock.
+ */
+export function wrapAt(body: PageBody): string | null {
+  if (body.wrap === false) return null;
+  const head = (body.blocks ?? []).find((b) => b.type === "header");
+  const m = head?.type === "header" && head.at ? MOMENT.exec(head.at) : null;
+  if (!m) return null;
+  const start = Date.parse(m[0]);
+  if (Number.isNaN(start)) return null;
+  const day = dayAt(start - 4 * 3600_000, m[3]!);
+  const next = new Date(`${day}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const t = Date.parse(`${next.toISOString().slice(0, 10)}T10:00:00${m[3]}`);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
 
 /** Whether the people of the group may change a header's time of day. */
 export const timeOpen = (b: PageBlock): boolean =>
