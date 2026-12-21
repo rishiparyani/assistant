@@ -717,6 +717,48 @@ test("waiting on: who hasn't answered and whose things to do are open, at the to
   await expect(line).toHaveCount(0);
 });
 
+test("needs work: each person marks a row on a list for people, sees who else did, and the list shows only those, most marked first", async ({
+  page,
+}) => {
+  await telegram(page);
+  const p = big(new Set());
+  const order = p.blocks.find((b) => b.type === "list") as Record<string, unknown>;
+  order.can_work = true;
+  order.work = [{ id: "b", people: ["Test Bela", "Test Dia"], mine: false }];
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: p } }));
+  const sent: Record<string, unknown>[] = [];
+  await page.route("**/api/telegram/app/mark", async (route) => {
+    sent.push(asked(route));
+    // The app keeps it, and answers with the list as it now stands.
+    order.work = [{ id: "b", people: ["Test Bela", "Test Dia", "Test Ada"], mine: true }];
+    await route.fulfill({ json: { page: p } });
+  });
+  await page.goto("/api/telegram/app");
+  await openView(page, "Order");
+  // (It opens large; closed, it is the list where marks are made.)
+  await page.getByRole("button", { name: "Close" }).click();
+  const mains = page.locator(".row", { hasText: "Test mains" });
+  await expect(mains.locator(".worked")).toHaveText("Needs work: Test Bela, Test Dia");
+  // Theirs to add: "Me too" on a row others marked, "Needs work?" on one nobody did.
+  await mains.getByRole("button", { name: "Mark as needing work: Test mains" }).click();
+  await expect(mains.getByRole("button", { name: "Needs work (yours): Test mains" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(mains.locator(".worked")).toHaveText("Also Test Bela, Test Dia");
+  expect(sent[0]).toMatchObject({ block: "#work:order", item: "b", on: true });
+  const soup = page.locator(".row", { hasText: "Test soup" });
+  await expect(soup.getByRole("button", { name: "Mark as needing work: Test soup" })).toHaveText(
+    "Needs work?",
+  );
+  // Only those rows, the most marked named first.
+  await page.getByRole("button", { name: "Needs work: 1" }).click();
+  await expect(soup).toBeHidden();
+  await expect(mains).toBeVisible();
+  await expect(page.locator(".list .hint")).toHaveText("Needs work, most marked first: Test mains (3)");
+  await expectNoSideways(page);
+});
+
 test("a time still to be confirmed says so, and is set from the page by those who may", async ({ page }) => {
   await telegram(page);
   let at = "2031-03-08T18:00:00+05:30";

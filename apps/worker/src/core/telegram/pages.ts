@@ -645,6 +645,22 @@ export const dayOf = (at: string): string | null => MOMENT.exec(at)?.[1] ?? null
 
 /** What reminders of a block's things to do are kept under, where marks are kept by block: this, then the block's name. */
 export const TODO_SLOT = "#todo:";
+/** Where a person's "needs work" marks on a list's rows are kept: this and the list's key; the item is the row's id. */
+export const WORK_SLOT = "#work:";
+
+/** The rows of a page's lists that need work, most marked first ("Title (Anu, Biju)"); empty when none. */
+export function workWords(blocks: BlockView[]): string[] {
+  const out: { words: string; n: number }[] = [];
+  for (const b of blocks) {
+    if (b.type !== "list" || !b.work?.length) continue;
+    for (const w of b.work) {
+      const r = b.rows.find((x) => x.id === w.id);
+      if (r && !("divider" in r))
+        out.push({ words: `${r.title} (${w.people.join(", ")})`, n: w.people.length });
+    }
+  }
+  return out.sort((a, b) => b.n - a.n).map((o) => o.words);
+}
 const SET_FOR = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d)(Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
 /**
  * A reminder of a thing to do as a page sends it: the moment it is for, written to the minute
@@ -999,7 +1015,15 @@ export type BlockView =
         can_remove: boolean;
       }[];
     } & Tab)
-  | (Omit<ListBlock, "id"> & { key: string; can_edit: boolean; undo: { by: string; kind: string } | null })
+  | (Omit<ListBlock, "id"> & {
+      key: string;
+      can_edit: boolean;
+      undo: { by: string; kind: string } | null;
+      /** Rows someone marked as needing work, with who (only on a list with people). */
+      work?: { id: string; people: string[]; mine: boolean }[];
+      /** This person may mark rows as needing work. */
+      can_work?: boolean;
+    })
   | ({
       type: "choices";
       key: string;
@@ -1230,6 +1254,19 @@ export function blocksView(
         rows: b.rows,
         can_edit: rights.canEdit,
         undo: rights.canEdit ? (rights.undo.get(key) ?? null) : null,
+        // Rows that need work, by who said so (decision "What needs work, for the next time
+        // together"): a list for people (one with `people`) takes the marks.
+        ...(b.people?.length
+          ? {
+              work: b.rows.flatMap((r) => {
+                const by = on.filter((m) => m.block === WORK_SLOT + key && m.item === r.id && m.who !== "");
+                return by.length
+                  ? [{ id: r.id, people: by.map((m) => m.name), mine: by.some((m) => m.who === viewer) }]
+                  : [];
+              }),
+              ...(viewer !== null && rights.canEdit ? { can_work: true } : {}),
+            }
+          : {}),
       };
     }
     if (b.type === "choices") {
@@ -1591,6 +1628,9 @@ export function plainSections(
                     : p.title,
                 ),
                 ...(full && r.note ? [`note: ${r.note}`] : []),
+                ...(b.work?.find((w) => w.id === r.id)
+                  ? [`needs work (${b.work.find((w) => w.id === r.id)!.people.join(", ")})`]
+                  : []),
                 ...(full && r.steps?.length ? [`steps: ${stepWords(r.steps)}`] : []),
                 ...(full ? (r.links ?? []).map((l) => `${l.text}: ${l.url}`) : []),
               ]
