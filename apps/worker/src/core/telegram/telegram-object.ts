@@ -48,6 +48,7 @@ import {
 } from "./client.ts";
 import {
   ANSWER_MAX,
+  amountOf,
   TOPIC_OPTIONS,
   answerIs,
   nextStep,
@@ -8076,6 +8077,112 @@ export class TelegramGroupObject extends DurableObject<Env> {
   }
 
   /**
+   * An amount on a page's money part from the chat (decision "Amounts not confirmed yet, from
+   * forms and the bot"): something that comes in or was spent, confirmed or not yet (with a
+   * high end, or for each one who shares), or a not-confirmed one confirmed with its amount.
+   * As the asker, through the page's own money rule; never a payment between two people.
+   */
+  private async botMoney(
+    pageId: string,
+    who: { from_id: string; from_name: string },
+    a: Record<string, unknown>,
+  ): Promise<string> {
+    const no = (why: string) => `Not done: ${why} Nothing changed.`;
+    const str = (v: unknown, max = 200) =>
+      typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, max) : "";
+    const rupees = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) : NaN);
+    if (!this.mayEdit(who.from_id)) return no(`${who.from_name} only reads this group's pages.`);
+    const page = this.pageRow(pageId);
+    if (!page) return no("the page was taken down.");
+    const parts = ((JSON.parse(page.body) as PageBody).blocks ?? []).filter((b) => b.type === "money");
+    const asks = str(a.part).toLowerCase();
+    const named = asks ? parts.filter((b) => b.heading.trim().toLowerCase() === asks) : parts;
+    if (named.length !== 1)
+      return no(
+        parts.length
+          ? `say which money part (\`part\`): ${parts.map((b) => b.heading).join(", ")}.`
+          : `"${page.title}" has no money part.`,
+      );
+    const block = blockKey(named[0]!)!;
+    const act = str(a.do, 10).toLowerCase();
+    const kind = str(a.kind, 4).toLowerCase();
+    const what = str(a.what, 120);
+    const paise = rupees(a.amount);
+    const upto = a.upto === undefined ? 0 : rupees(a.upto);
+    if (!Number.isSafeInteger(paise) || paise < 1) return no("`amount` is the amount in rupees, a number.");
+    if (!Number.isSafeInteger(upto) || (upto && upto <= paise))
+      return no("`upto` is the high end in rupees, more than `amount`.");
+    const viewer = { tgId: who.from_id, name: who.from_name };
+    const id = ulid();
+    const kept = this.moneyKept(pageId, block, (named[0]!.type === "money" && named[0]!.people) || []);
+    const gone = new Set(kept.rows.filter((r) => r.kind === "undo").map((r) => r.to));
+    if (act === "confirm") {
+      const rough = kept.rows.filter(
+        (r) => r.kind !== "undo" && r.rough && !gone.has(r.id) && r.what.toLowerCase() === what.toLowerCase(),
+      );
+      if (rough.length !== 1)
+        return no(
+          `say which amount not confirmed yet, by its words as on the page (\`what\`): ${
+            kept.rows
+              .filter((r) => r.kind !== "undo" && r.rough && !gone.has(r.id))
+              .map((r) => r.what)
+              .join(", ") || "there are none"
+          }.`,
+        );
+      const was = rough[0]!;
+      const went = await this.moneyChange(
+        pageId,
+        viewer,
+        {
+          block,
+          id,
+          was: was.id,
+          add: {
+            kind: was.kind as "in" | "out",
+            what: was.what,
+            paise,
+            who: was.who,
+            ...(was.each ? { each: true } : {}),
+          },
+        },
+        { userId: null, source: "link" },
+      );
+      return went ? `Done: "${was.what}" is confirmed.` : no("the page's money part did not take it.");
+    }
+    if (act !== "add") return no("`do` is add or confirm.");
+    if (kind !== "in" && kind !== "out") return no("`kind` is in (comes in) or out (was spent).");
+    if (!what) return no("say what it is for (`what`).");
+    // Money someone already holds is counted as it is.
+    const confirmed = (a.confirmed === true || (kind === "in" && a.received === true)) && !upto;
+    const went = await this.moneyChange(
+      pageId,
+      viewer,
+      {
+        block,
+        id,
+        add: {
+          kind,
+          what,
+          paise,
+          who:
+            kind === "out"
+              ? str(a.who, 60) || who.from_name
+              : a.received === true
+                ? str(a.who, 60) || who.from_name
+                : "",
+          ...(confirmed ? {} : { rough: true }),
+          ...(upto ? { max_paise: upto } : {}),
+          ...(kind === "in" && a.each === true ? { each: true } : {}),
+        },
+      },
+      { userId: null, source: "link" },
+    );
+    return went
+      ? `Done: "${what}" is on ${named[0]!.heading} of "${page.title}"${confirmed ? "" : ", not confirmed yet"}.`
+      : no("the page's money part did not take it (an amount too large, or words too long).");
+  }
+
+  /**
    * The top of a page from the chat: its smaller line (anyone who may change the page), and
    * its day and time and the page's title (only whoever linked the group: they are what the
    * page is). Told in the topic when the page says so; reminders follow a new time.
@@ -8800,7 +8907,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       name !== "save_media" &&
       name !== "change_page" &&
       name !== "show_how" &&
-      name !== "hand_over"
+      name !== "hand_over" &&
+      name !== "set_money"
     )
       return null;
     // Answering turned off, or the group taken off, while the model thought: nothing changes.
@@ -8833,6 +8941,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!inGroup || !this.pageRow(pageId))
       return "Not done: Telegram could not confirm who asked. Nothing changed.";
     if (!still()) return "Not done: answering here was turned off. Nothing changed.";
+    if (name === "set_money")
+      return this.botMoney(pageId, { from_id: who.from_id, from_name: who.from_name }, a);
     if (name === "save_media")
       return this.botSaveMedia(pageId, { from_id: who.from_id, from_name: who.from_name }, a, asked, still);
     if (name === "set_backdrop") {
@@ -12194,7 +12304,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         }
       }
     }
-    await this.postPage(
+    const posted = await this.postPage(
       { userId: owner, source: "system" },
       {
         title: page.title,
@@ -12215,6 +12325,34 @@ export class TelegramGroupObject extends DurableObject<Env> {
       `form-page:${runId}`,
       chatId,
     ).catch(() => undefined);
+    // The amounts the form names, on the page's money part, as whoever filled the form (decision
+    // "Amounts not confirmed yet, from forms and the bot"). Each one once: its id comes from the run.
+    if (!posted || !page.money?.length) return;
+    const body = JSON.parse(this.pageRow(posted.page.id)?.body ?? "{}") as PageBody;
+    const parts = (body.blocks ?? []).filter((b) => b.type === "money");
+    for (const [n, m] of page.money.entries()) {
+      const part = m.part ? parts.filter((b) => b.heading === m.part) : parts;
+      const amount = amountOf(m.amount);
+      if (part.length !== 1 || !amount) continue;
+      await this.moneyChange(
+        posted.page.id,
+        { tgId: r.from_id, name: r.from_name },
+        {
+          block: blockKey(part[0]!)!,
+          id: `F${runId}${n}`.replace(/[^0-9A-Za-z]/g, "").slice(0, 40),
+          add: {
+            kind: m.kind,
+            what: m.what,
+            paise: amount.paise,
+            who: m.kind === "out" ? r.from_name : "",
+            ...(m.confirmed && !amount.max_paise ? {} : { rough: true }),
+            ...(amount.max_paise ? { max_paise: amount.max_paise } : {}),
+            ...(m.each && m.kind === "in" ? { each: true } : {}),
+          },
+        },
+        { userId: owner, source: "system" },
+      ).catch(() => null);
+    }
   }
 
   /**

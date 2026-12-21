@@ -76,6 +76,12 @@ export interface FormSpec {
       template?: string;
       place?: string;
       facts?: { label: string; text: string }[];
+      /**
+       * Amounts put on the page's money part, each from an answer ({Label}): an amount in
+       * rupees ("30000", "₹30,000"), or a low and a high one ("25000-30000", kept as up to the
+       * high). Not confirmed unless `confirmed`; one whose answer is no amount is left out.
+       */
+      money?: FormMoney[];
       pin: boolean;
       notify?: boolean;
       remind?: boolean;
@@ -83,6 +89,42 @@ export interface FormSpec {
       remind_skip?: string[];
     };
   };
+}
+
+/** An amount a form puts on its page's money part (decision "Amounts not confirmed yet, from forms and the bot"). */
+export interface FormMoney {
+  /** The money part's heading, when the page has more than one. */
+  part?: string;
+  /** `in`: what comes in (a fee); `out`: what was spent, by whoever filled the form. */
+  kind: "in" | "out";
+  what: string;
+  amount: string;
+  confirmed?: boolean;
+  /** For what comes in: for each one who shares, not for all of them. */
+  each?: boolean;
+}
+
+/**
+ * An answer read as an amount in paise: digits with commas and an optional ₹ and paise, or two
+ * of them apart by a dash or "to" (low, high). Null: not an amount. Reads the form's own
+ * field for an amount, never a message to tell what someone meant.
+ */
+export function amountOf(text: string): { paise: number; max_paise?: number } | null {
+  const one = (t: string) => {
+    const m = /^(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{2,3})*|\d+)(?:\.(\d{1,2}))?$/i.exec(t.trim());
+    if (!m) return null;
+    const rupees = Number(m[1]!.replaceAll(",", ""));
+    const paise = rupees * 100 + Number((m[2] ?? "").padEnd(2, "0") || 0);
+    return Number.isSafeInteger(paise) && paise > 0 ? paise : null;
+  };
+  const parts = text.split(/\s*(?:-|–|to)\s*/i);
+  if (parts.length === 1) {
+    const p = one(parts[0]!);
+    return p === null ? null : { paise: p };
+  }
+  if (parts.length !== 2) return null;
+  const [lo, hi] = parts.map(one);
+  return lo && hi && hi > lo ? { paise: lo, max_paise: hi } : null;
 }
 
 export interface FormRun {

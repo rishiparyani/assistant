@@ -2,7 +2,7 @@
 // makes"): the form's `create.page` is a page written ahead, as data, with {Label} wherever a
 // step's answer goes and {when} for the moment its date and time steps name. Nothing here
 // knows what a form is for.
-import { fill, type FormRun, type FormSpec } from "./forms.ts";
+import { fill, type FormMoney, type FormRun, type FormSpec } from "./forms.ts";
 import { FACT_TEXT_MAX, blocksProblem, type PageBlock } from "./pages.ts";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -128,12 +128,20 @@ export function formPage(
   remind?: boolean;
   reminders?: string[];
   remind_skip: string[];
+  /** The amounts to put on its money part, filled in (`amount` as the answer reads). */
+  money?: FormMoney[];
 } | null {
   const page = run.spec.create.page;
   if (!page) return null;
   const moment = momentOf(run.spec, run.answers, now);
   const when = moment?.at ?? null;
   const put = (s: string) => fill(s.replaceAll("{when}", when ?? ""), run.spec, run.answers);
+  const money = (page.money ?? []).flatMap((m) => {
+    const what = put(m.what).trim();
+    const amount = put(m.amount).trim();
+    return what && amount ? [{ ...m, what: what.slice(0, 120), amount: amount.slice(0, 60) }] : [];
+  });
+  const more = money.length ? { money } : {};
   if (page.template) {
     const place = page.place ? put(page.place).trim() : "";
     return {
@@ -154,6 +162,7 @@ export function formPage(
       ...(page.remind === false ? { remind: false } : {}),
       ...(page.reminders ? { reminders: page.reminders } : {}),
       remind_skip: page.remind_skip ?? [],
+      ...more,
     };
   }
   // A header whose moment is only what a choice stands for says so, until someone sets the time.
@@ -194,5 +203,6 @@ export function formPage(
     ...(page.remind === false ? { remind: false } : {}),
     ...(page.reminders ? { reminders: page.reminders } : {}),
     remind_skip: page.remind_skip ?? [],
+    ...more,
   };
 }

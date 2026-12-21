@@ -1120,6 +1120,61 @@ describe("Guided forms in a Telegram group", () => {
     expect((await setForm(me.cookie, group.id, DINNER, "app")).status).toBe(400);
   });
 
+  it("puts the amounts its answers give on its page's money part, not confirmed unless it says so, once", async () => {
+    const FORM = {
+      ...DINNER,
+      steps: [...DINNER.steps, { label: "Budget", kind: "choice", choices: ["₹2,000", "1500 to 2500"] }],
+      page: {
+        title: "{Meal} at {Place}",
+        blocks: [
+          { type: "header", at: "{when}", place: "{Place}" },
+          { type: "money", heading: "Money", people: [{ name: "Test Anu" }, { name: "Test Biju" }] },
+        ],
+        money: [
+          { kind: "in", what: "Kitty for {Meal}", amount: "{Budget}" },
+          { kind: "out", what: "Booking", amount: "500", confirmed: true },
+          { kind: "in", what: "Nothing", amount: "{Note}" },
+        ],
+      },
+    };
+    const me = await signUp("Test Form Money");
+    const chat = newChat("Test Form Money");
+    const group = await link(me, chat);
+    expect((await setForm(me.cookie, group.id, FORM)).status).toBe(200);
+    await say(chat, 11, ANU, "/dinner");
+    const msg = fakeLastMessageId();
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Dinner"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, shown(msg).keyboard[0]![0]!.text));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Test Cafe"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "Skip"));
+    await tap(chat, msg, ANU, button(shown(msg).keyboard, "1500 to 2500"));
+    const create = button(shown(msg).keyboard, "Create");
+    await tap(chat, msg, ANU, create);
+    await tap(chat, msg, ANU, create);
+    await runDurableObjectAlarm(stubOf(chat));
+    const { pages } = await json<{ pages: { id: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: me.cookie }),
+    );
+    const money = await json<{
+      entries: {
+        kind: string;
+        what: string;
+        amount_paise: number;
+        max_paise?: number;
+        not_confirmed?: boolean;
+        who: string;
+      }[];
+    }>(
+      await call(`/api/telegram/groups/${group.id}/pages/${pages[0]!.id}/money/Money`, { cookie: me.cookie }),
+    );
+    expect(
+      money.entries.map((e) => [e.kind, e.what, e.amount_paise, e.max_paise, !!e.not_confirmed, e.who]),
+    ).toEqual([
+      ["in", "Kitty for Dinner", 150_000, 250_000, true, ""],
+      ["out", "Booking", 50_000, undefined, false, "Test Anu"],
+    ]);
+  });
+
   it("makes its page from a pattern of the group as the pattern stands when the form is finished", async () => {
     const page = {
       title: "{Meal} at {Place}",
