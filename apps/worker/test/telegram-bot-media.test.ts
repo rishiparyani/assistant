@@ -3,7 +3,7 @@
 // chat"). Fake data only: made-up people, a made-up Drive and made-up files held in memory.
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
 import {
   fakeFiles,
@@ -27,7 +27,7 @@ let n = 0;
 const team = () => signUp("Test Owner", `second.owner@example.com`).catch(() => null);
 let owner: Awaited<ReturnType<typeof signUp>> | null = null;
 
-async function setUp(name: string, me?: Awaited<ReturnType<typeof signUp>>) {
+async function setUp(name: string, me?: Awaited<ReturnType<typeof signUp>>, auto = false) {
   owner ??= await team();
   const mine = me ?? owner!;
   const { chat, group } = await link(mine, newChat(`Test Bot Media ${name} Lane`));
@@ -51,7 +51,8 @@ async function setUp(name: string, me?: Awaited<ReturnType<typeof signUp>>) {
       title: "Street party",
       blocks: [
         { type: "lines", items: ["Bring a chair"] },
-        { type: "media", heading: "Photos" },
+        // Saved only when asked here (the ones that save by themselves are tested at the end).
+        { type: "media", heading: "Photos", ...(auto ? {} : { from_chat: false }) },
       ],
     },
     idempotencyKey: `tele-botmedia-page-${name}`,
@@ -145,7 +146,7 @@ async function setUp(name: string, me?: Awaited<ReturnType<typeof signUp>>) {
       body: { people },
       idempotencyKey: `tele-botmedia-guests-${name}-${people.length}`,
     });
-  return { chat, send, ask, items, guests };
+  return { chat, send, ask, items, guests, mine, group };
 }
 
 describe("Telegram groups: the bot saves photos and videos from the chat", () => {
@@ -292,5 +293,56 @@ describe("Telegram groups: the bot saves photos and videos from the chat", () =>
     await other.send(ANU);
     expect(await other.ask(ANU)).toContain("it is not connected");
     expect(await other.items()).toEqual([]);
+  });
+
+  it("saves photos and videos sent where a page keeps them by themselves, as the sender's, once", async () => {
+    const { chat, send, items, guests, mine, group } = await setUp("Auto", undefined, true);
+    const stub = stubOf(chat);
+    /** The wait for the rest of an album is over. */
+    const later = () =>
+      runInDurableObject(stub, (_o, state) => {
+        state.storage.sql.exec(`update _meta set value = '0' where key = 'media_auto_at'`);
+      });
+    await send(ANU, { group: "album-1" });
+    await send(ANU, { group: "album-1" });
+    await send(CARA);
+    // Not before the wait is over.
+    await runDurableObjectAlarm(stub);
+    expect(await items()).toEqual([]);
+    await later();
+    await runDurableObjectAlarm(stub);
+    await runDurableObjectAlarm(stub);
+    const got = await items();
+    expect(got.map((i) => i[2])).toEqual(["Test Anu", "Test Anu", "Test Cara"]);
+    // Delivered again: nothing more.
+    await later();
+    await runDurableObjectAlarm(stub);
+    expect(await items()).toHaveLength(3);
+    // A guest's are not saved; and with the part set to "only when asked", nobody's are.
+    await guests(["Test Biju"]);
+    await send(BIJU);
+    await later();
+    await runDurableObjectAlarm(stub);
+    expect(await items()).toHaveLength(3);
+    const { pages } = await json<{ pages: { id: string }[] }>(
+      await call(`/api/telegram/groups/${group.id}/pages`, { cookie: mine.cookie }),
+    );
+    const off = await call(`/api/telegram/groups/${group.id}/pages/${pages[0]!.id}`, {
+      method: "PUT",
+      cookie: mine.cookie,
+      body: {
+        title: "Street party",
+        blocks: [
+          { type: "lines", items: ["Bring a chair"] },
+          { type: "media", heading: "Photos", from_chat: false },
+        ],
+      },
+      idempotencyKey: "tele-botmedia-auto-off",
+    });
+    expect(off.status).toBe(200);
+    await send(ANU);
+    await later();
+    await runDurableObjectAlarm(stub);
+    expect(await items()).toHaveLength(3);
   });
 });
