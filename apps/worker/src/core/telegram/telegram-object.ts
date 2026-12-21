@@ -1007,7 +1007,15 @@ export interface TelegramRepliesView {
    * How the last time the bot was addressed went (never a word of it): answered | no_model
    * (`why` says which limit or failure) | nothing_said | nothing_asked | not_posted | turned_off.
    */
-  last: { at: string; outcome: string; why?: string } | null;
+  last: {
+    at: string;
+    outcome: string;
+    why?: string;
+    /** The model that answered. */
+    model?: string;
+    /** The model asked first (Sonnet), when it did not answer, and why. */
+    first_model?: { id: string; why: string };
+  } | null;
   persona: string | null;
   personas: Persona[];
 }
@@ -1630,6 +1638,12 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // waits a few seconds for more messages, then shows it again while the model writes).
       const chatId = getMeta(this.sql, "chat_id");
       if (chatId && this.replyRoom()) for (const topic of told) await sendTyping(this.env, chatId, topic);
+    }
+    // Every reply of the bot's shows "typing…" first (the owner, 2026-12-21: "typing indicator
+    // on every reply"), also the ones to its own commands.
+    if (voice || app) {
+      const chatId = getMeta(this.sql, "chat_id");
+      if (chatId) await sendTyping(this.env, chatId, m0?.topic ?? null);
     }
     if (voice && menu) await this.sayVoices(voice, m0?.topic ?? null).catch(() => undefined);
     else if (voice) await this.sayPlain(voice, m0?.topic ?? null).catch(() => undefined);
@@ -10153,6 +10167,9 @@ export class TelegramGroupObject extends DurableObject<Env> {
     const erased = getMeta(this.sql, "notes_erased") ?? "0";
     let outcome = "nothing_asked";
     let why = "";
+    /** Which model answered, and why the one asked first did not, if it did not (no words). */
+    let model = "";
+    let first = "";
     let stopTyping = () => undefined as void;
     try {
       if (!context) return;
@@ -10183,6 +10200,8 @@ export class TelegramGroupObject extends DurableObject<Env> {
       stopTyping();
       const content = asked.content;
       why = content === null ? asked.why : "";
+      model = asked.model ?? "";
+      first = model === REPLY_MODEL ? "" : (asked.passed?.find((x) => x.model === REPLY_MODEL)?.why ?? "");
       if (isFake(this.env) && fakeReply.hold) {
         const hold = fakeReply.hold;
         fakeReply.hold = null;
@@ -10208,7 +10227,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
       stopTyping();
       // Only how it went, never a word of it.
       if (getMeta(this.sql, "reply_user") === user)
-        setMeta(this.sql, "reply_last", JSON.stringify({ at: nowIso(), outcome, ...(why ? { why } : {}) }));
+        setMeta(
+          this.sql,
+          "reply_last",
+          JSON.stringify({
+            at: nowIso(),
+            outcome,
+            ...(why ? { why } : {}),
+            ...(model ? { model } : {}),
+            ...(first ? { first_model: { id: REPLY_MODEL, why: first } } : {}),
+          }),
+        );
       if (getMeta(this.sql, "reply_pending")) await this.wakeBy(Date.now() + 1000);
     }
   }

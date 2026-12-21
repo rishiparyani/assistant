@@ -25,7 +25,7 @@ import {
   wholeAnswer,
 } from "../src/core/telegram/replies.ts";
 import { askOrder } from "../src/core/assistant/system-call.ts";
-import { outputRoom } from "../src/core/assistant/system-call.ts";
+import { failedHow, outputRoom } from "../src/core/assistant/system-call.ts";
 import { MODELS } from "../src/core/assistant/models.ts";
 
 const HOOK = "/api/telegram/webhook";
@@ -934,6 +934,35 @@ describe("The bot answering when it is addressed", () => {
     expect(fakeSent.slice(before)).toHaveLength(1);
   });
 
+  it("shows typing… before its answer to its own commands too, and says which model answered", async () => {
+    const { me, chat, group } = await ready("Test Reply Typing Help");
+    const mine = () => fakeTyping.filter((t) => t.chatId === String(chat.id));
+    const before = fakeSent.length;
+    await say(chat, 120, "/help", { message_thread_id: 9, is_topic_message: true });
+    expect(fakeSent.length).toBeGreaterThan(before);
+    expect(mine()).toEqual([{ chatId: String(chat.id), topic: 9 }]);
+    await say(chat, 121, "/persona", { message_thread_id: 9, is_topic_message: true });
+    expect(mine()).toHaveLength(2);
+    // An answer: `last` names the model that gave it (the stand-in answers as the one asked first).
+    await naming(chat, 122, "fake_test_bot", "is it back?");
+    await runDurableObjectAlarm(stubOf(chat));
+    const { last } = await json<{ last: { outcome: string; model?: string; first_model?: unknown } }>(
+      await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
+    );
+    expect(last).toMatchObject({ outcome: "answered" });
+    expect(typeof last.model).toBe("string");
+    if (last.model !== REPLY_MODEL) expect(last.first_model).toMatchObject({ id: REPLY_MODEL });
+    else expect(last.first_model).toBeUndefined();
+  });
+
+  it("tells why the model asked first did not answer only by its kind, never the maker's words", () => {
+    expect(failedHow("Claude Sonnet 5.5 refused the key (authentication_error)")).toBe("the key was refused");
+    expect(failedHow("Claude Sonnet 5.5 has no credit left")).toBe("no credit left");
+    expect(failedHow("Claude Sonnet 5.5 is busy (rate limit)")).toBe("busy");
+    expect(failedHow("Claude Sonnet 5.5 answered 529 (overloaded_error)")).toBe("answered 529");
+    expect(failedHow("Claude Sonnet 5.5: private words from somewhere")).toBe("error");
+  });
+
   it("shows typing… for a reply to the bot's own message just as for a mention", async () => {
     const { chat } = await ready("Test Reply Typing To Bot");
     const mine = () => fakeTyping.filter((t) => t.chatId === String(chat.id));
@@ -1039,7 +1068,7 @@ describe("The bot answering when it is addressed", () => {
           await call(`/api/telegram/groups/${group.id}/replies`, { cookie: me.cookie }),
         )
       ).last;
-    expect(await last()).toEqual({ at: expect.any(String), outcome: "nothing_said" });
+    expect(await last()).toMatchObject({ at: expect.any(String), outcome: "nothing_said" });
     // No model can answer: the person is told once, in reply to what they wrote, and how it
     // went can be read (never the words, nor what the model's maker said back).
     await naming(chat, 41, "fake_test_bot", "Test model down");

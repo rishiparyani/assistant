@@ -2242,3 +2242,7 @@ A trial, kept apart from everything real: `apps/swift-trial` is one native chat 
 By hand, once (agents can't): the app's record in App Store Connect (Apps → + → New App, bundle ID `in.gigspree.trial`); Apple's API can't make one.
 
 Nothing in the real app, the Worker or their builds changes. If the trial is dropped, the folder and the workflow go.
+
+## 2026-12-21: Which model answered in the group is told
+
+The owner (2026-12-21, through another session): "switch bot model to Claude Sonnet". The group's answers already ask Claude Sonnet first (decision "Sonnet answers in groups, with no name before the answer"), but when Anthropic's key is refused the everyday models answer without a sign, so nobody could tell. `last` in `telegram_replies` now names the model that answered and, when Sonnet was asked first and did not answer, why (no key, the cap, or the maker's error code). Never a word of what was asked. Every reply of the bot's, also to `/help`, `/persona` and `/app`, shows "typing…" first.
