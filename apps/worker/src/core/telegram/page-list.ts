@@ -65,6 +65,11 @@ button.steps { min-height: 44px; align-items: center; align-content: center; cur
 .p0 { color: #d9541a; } .p1 { color: #0f9960; } .p2 { color: #7a4df0; } .p3 { color: #0e7fa6; } .p4 { color: #cf3d78; } .p5 { color: #a67800; }
 .dark .p0 { color: #ff9a62; } .dark .p1 { color: #4fdb97; } .dark .p2 { color: #b9a4ff; } .dark .p3 { color: #6fd0ee; } .dark .p4 { color: #ff9cc4; } .dark .p5 { color: #f0c552; }
 .lnk { border: 0; background: none; padding: 6px 0; font-size: 13px; font-weight: 600; color: var(--link); }
+/* "Needs work": a person's own mark on a row, and how many marked it. */
+.lnk.work { color: var(--muted); }
+.lnk.work[aria-pressed="true"] { color: var(--bad); }
+.worked { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--bad); }
+.worked::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .side { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 /* The tag at the right: a tile whose colour goes by its first letter. */
 .tag { min-width: 50px; min-height: 44px; padding: 4px 9px; display: inline-grid; place-items: center; border: 0; border-radius: 15px; background: var(--kb, var(--soft)); color: var(--kf, var(--fg)); font: 600 16px var(--mono); text-align: center; }
@@ -535,8 +540,12 @@ function PageList(h) {
       box.appendChild(tip);
     }
     var people = b.people || [];
+    var work = {};
+    (b.work || []).forEach(function (w) { work[w.id] = w; });
+    var worked = (b.work || []).length;
     if (people.length && !s.big) {
-      if (s.filter !== "all" && !people.some(function (p) { return p.name === s.filter; })) s.filter = "all";
+      if (s.filter !== "all" && s.filter !== "#work" && !people.some(function (p) { return p.name === s.filter; })) s.filter = "all";
+      if (s.filter === "#work" && !worked) s.filter = "all";
       // Whose rows to see: each person with their part, in the colour their name has down the list.
       var chips = el("div", null, "chips");
       [{ name: "all" }].concat(people).forEach(function (p) {
@@ -548,8 +557,24 @@ function PageList(h) {
         c.setAttribute("aria-pressed", s.filter === p.name ? "true" : "false");
         chips.appendChild(c);
       });
+      // What someone said needs work: those rows only, with the most marked named first below.
+      if (worked) {
+        var wc = btn(null, "chip who", function () { s.filter = s.filter === "#work" ? "all" : "#work"; h.redraw(); });
+        wc.appendChild(el("span", null, "dot2"));
+        wc.appendChild(el("span", "Needs work"));
+        wc.appendChild(el("i", String(worked)));
+        wc.setAttribute("aria-label", "Needs work: " + worked);
+        wc.setAttribute("aria-pressed", s.filter === "#work" ? "true" : "false");
+        chips.appendChild(wc);
+      }
       box.appendChild(chips);
-      if (s.filter !== "all") {
+      if (s.filter === "#work") {
+        var most = (b.work || []).slice().sort(function (x, y) { return y.people.length - x.people.length; }).map(function (w) {
+          var r = b.rows.filter(function (x) { return x.id === w.id; })[0];
+          return r ? r.title + " (" + w.people.length + ")" : null;
+        }).filter(Boolean);
+        box.appendChild(el("p", "Needs work, most marked first: " + most.join(", "), "hint"));
+      } else if (s.filter !== "all") {
         var mine = real.filter(function (r) { return names(r).indexOf(s.filter) >= 0; }).length;
         var me = people.filter(function (p) { return p.name === s.filter; })[0];
         box.appendChild(el("p", s.filter + (me.role ? " (" + me.role + ")" : "") + ": " + (mine && !me.every ? "named on " + mine + ". Showing those." : "on every row. Showing all."), "hint"));
@@ -572,7 +597,7 @@ function PageList(h) {
       var li = el("li", null, "row" + (isPause(r) ? " pause" : "") + (sec === "spare" ? " sp" : ""));
       li.setAttribute("data-id", r.id);
       li.setAttribute("data-sec", sec);
-      if (!s.big && !shows(b, r, s.filter)) li.hidden = true;
+      if (!s.big && (s.filter === "#work" ? isPause(r) || !work[r.id] : !shows(b, r, s.filter))) li.hidden = true;
       if (s.big) {
         // On the large view a tap says "we are here": what came before steps back.
         if (k === nowAt) li.className += " now";
@@ -633,6 +658,31 @@ function PageList(h) {
         if (l.url.indexOf("https://") === 0) meta.appendChild(btn(l.text, "lnk", function () { h.open(l.url); }));
       });
       if (edits) meta.appendChild(btn("Edit", "lnk", function () { s.editing = r.id; s.sure = false; h.redraw(); }));
+      // Who said it needs work; and for each person, their own mark to set or take off.
+      var w = work[r.id];
+      var myName = h.me ? h.me() : "";
+      var others = w ? w.people.filter(function (n) { return !(w.mine && n === myName); }) : [];
+      if (w && !s.big && (!w.mine || others.length))
+        meta.appendChild(el("span", (w.mine ? "Also " : "Needs work: ") + others.join(", "), "worked"));
+      if (b.can_work && !s.big && h.mark) {
+        var wb = btn(w && w.mine ? "Needs work" : w ? "Me too" : "Needs work?", "lnk work", function () {
+          var on = !(w && w.mine);
+          // Shown at once; the app's answer follows.
+          var all = b.work || (b.work = []);
+          var had = all.filter(function (x) { return x.id === r.id; })[0];
+          if (!had) all.push(had = { id: r.id, people: [], mine: false });
+          var me = myName || "You";
+          had.mine = on;
+          had.people = had.people.filter(function (n) { return n !== me; });
+          if (on) had.people.push(me);
+          b.work = all.filter(function (x) { return x.people.length; });
+          h.mark("#work:" + b.key, r.id, on);
+          h.redraw();
+        });
+        wb.setAttribute("aria-pressed", w && w.mine ? "true" : "false");
+        wb.setAttribute("aria-label", (w && w.mine ? "Needs work (yours): " : "Mark as needing work: ") + r.title);
+        meta.appendChild(wb);
+      }
       if (meta.childNodes.length) what.appendChild(meta);
       // Its steps: a line of marks; one to a line when tapped open, and on the large view's
       // row that is on, where a tap says which step it has got to.

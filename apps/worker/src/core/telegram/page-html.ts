@@ -2376,6 +2376,8 @@ const SCRIPT = String.raw`
     },
     open: open,
     send: function (block, key, edit) { change("/edit", { block: block, key: key, edit: edit }); },
+    mark: function (block, item, on) { mark(block, item, on); },
+    me: me,
     state: function () { return listState; },
     pdf: pdfOf,
   });

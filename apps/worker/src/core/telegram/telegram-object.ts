@@ -139,6 +139,8 @@ import {
   momentWords,
   stretchWords,
   TODO_SLOT,
+  WORK_SLOT,
+  workWords,
   OWN_SLOT,
   ADD_SLOT,
   EVENTS_MAX,
@@ -4986,7 +4988,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
    * the header's when its label is one to keep quiet at. Only what the page shows; never money.
    */
   private remindWords(
-    page: { title: string; topic: number | null },
+    page: { id?: string; title: string; topic: number | null },
     body: PageBody,
     /** The instant it was set for. */
     due: string,
@@ -5033,6 +5035,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
         t.place ?? null,
       ].filter(Boolean);
       if (when.length) lines.push(when.join(" · "));
+      // Before one of the page's dated things: what its lists' people said needs work, most
+      // marked first (decision "What needs work, for the next time together").
+      if (t.title !== null && page.id) {
+        const focus = workWords(this.pageSeen(page.id, null)?.blocks ?? []);
+        if (focus.length)
+          lines.push(
+            `Needs work: ${focus.slice(0, 8).join("; ")}${focus.length > 8 ? ` and ${focus.length - 8} more` : ""}`,
+          );
+      }
       // For the page's own moment, a day or more ahead: the dated things of that day, in order.
       if (t.title === null && !("minutes" in r))
         for (const b of body.blocks ?? [])
@@ -7133,7 +7144,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         let text = r.text;
         let mentions: Mention[] | null = null;
         if (r.kind === "remind") {
-          const said = this.remindWords(page, body, r.text);
+          const said = this.remindWords({ ...page, id: r.page_id }, body, r.text);
           if (!said) {
             // Let go for good: the one after it is what waits next.
             setMeta(this.sql, `reminded:${r.page_id}`, r.text);
@@ -9561,6 +9572,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (mark.block === TIME_SLOT) return this.timePage(pageId, viewer, mark);
     if (mark.block === REMIND_SLOT) return this.remindPage(pageId, viewer, mark);
     if (mark.block.startsWith(TODO_SLOT)) return this.todoRemind(pageId, viewer, mark);
+    if (mark.block.startsWith(WORK_SLOT)) return this.workPage(pageId, viewer, mark);
     const row = this.pageRow(pageId);
     const body = this.bodied(pageId, JSON.parse(row!.body) as PageBody);
     const block = (body.blocks ?? []).find((b) => blockKey(b) === mark.block);
@@ -9673,6 +9685,82 @@ export class TelegramGroupObject extends DurableObject<Env> {
       // Like a tap on a button under a message, a mark is not written to the audit log (which
       // never holds words): it is kept, with the words, in the group's own record of what
       // people did (`note`).
+    });
+    this.tellSoon();
+    return this.pageSeen(pageId, viewer.tgId);
+  }
+
+  /**
+   * Someone marks a row of a list for people as needing work, for themselves, or takes their
+   * mark off (decision "What needs work, for the next time together"). Anyone who may change
+   * the page; in the order their phone made the changes; kept in the group's record.
+   */
+  private workPage(
+    pageId: string,
+    viewer: { tgId: string; name: string },
+    mark: { block: string; item: string; on: boolean; seq: number },
+  ): PageSeen | null {
+    if (!this.mayEdit(viewer.tgId)) return null;
+    const key = mark.block.slice(WORK_SLOT.length);
+    const page = this.pageRow(pageId)!;
+    const body = JSON.parse(page.body) as PageBody;
+    const block = (body.blocks ?? []).find((b) => b.type === "list" && blockKey(b) === key);
+    if (block?.type !== "list" || !block.people?.length) return null;
+    const row = block.rows.find((r) => r.id === mark.item && !("divider" in r));
+    if (!row || "divider" in row) return null;
+    this.ctx.storage.transactionSync(() => {
+      const seen = this.sql
+        .exec<{ seq: number | null }>(
+          `select max(seq) as seq from page_mark_seen where page_id = ? and block = ? and item = ? and who = ?`,
+          pageId,
+          mark.block,
+          mark.item,
+          viewer.tgId,
+        )
+        .one().seq;
+      if (seen !== null && seen >= mark.seq) return;
+      this.sql.exec(
+        `insert into page_mark_seen (page_id, block, item, who, seq) values (?1, ?2, ?3, ?4, ?5)
+         on conflict (page_id, block, item, who) do update set seq = ?5`,
+        pageId,
+        mark.block,
+        mark.item,
+        viewer.tgId,
+        mark.seq,
+      );
+      const was = this.sql
+        .exec<{ on: number }>(
+          `select "on" from page_marks where page_id = ? and block = ? and item = ? and who = ?`,
+          pageId,
+          mark.block,
+          mark.item,
+          viewer.tgId,
+        )
+        .toArray()[0];
+      if (!!was?.on === mark.on) return;
+      this.sql.exec(
+        `insert into page_marks (page_id, block, item, who, name, "on", by, seq, at)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?4, ?7, ?8)
+         on conflict (page_id, block, item, who) do update set name = ?5, "on" = ?6, by = ?4, seq = ?7, at = ?8`,
+        pageId,
+        mark.block,
+        mark.item,
+        viewer.tgId,
+        viewer.name.slice(0, 200),
+        mark.on ? 1 : 0,
+        mark.seq,
+        nowIso(),
+      );
+      const by = { id: viewer.tgId, name: viewer.name };
+      this.note(by, mark.on ? "tick" : "untick", { pageId }, { block: mark.block, item: row.title });
+      this.tell(
+        pageId,
+        body,
+        by,
+        mark.on
+          ? `${viewer.name} marked "${row.title}" as needing work (${block.heading})`
+          : `${viewer.name} took their "needs work" off "${row.title}" (${block.heading})`,
+      );
     });
     this.tellSoon();
     return this.pageSeen(pageId, viewer.tgId);
