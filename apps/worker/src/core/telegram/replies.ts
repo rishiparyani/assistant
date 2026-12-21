@@ -290,7 +290,36 @@ export interface ReplyContext {
   recent: { id?: string; from: string; text: string }[];
   /** What was said to the bot. */
   asked: { from: string; text: string }[];
+  /**
+   * None of it named the bot or replied to it: it was said in that part of the chat soon after
+   * the bot's answer there, and may or may not be for it (decision "The bot hears what follows its answer").
+   */
+  unsure?: boolean;
 }
+
+/** What the model answers, alone, when what was said was not for it, or when it can't tell. */
+export const FOLLOW_SKIP = "SKIP";
+export const FOLLOW_ASK = "ASK";
+
+/**
+ * Of an answer to messages that did not name the bot: they were not for it, it can't tell
+ * (then it asks), or null: it answered. Reads the app's own model's answer in the form the
+ * principles ask for, never a person's words.
+ */
+export function followVerdict(text: string): "skip" | "ask" | null {
+  const t = text
+    .trim()
+    .replace(/[.!]+$/, "")
+    .toUpperCase();
+  return t === FOLLOW_SKIP ? "skip" : t === FOLLOW_ASK ? "ask" : null;
+}
+
+/** Said to the model when what was said did not name it. */
+const UNSURE = `\nWhat was said to you below did not name you or reply to you: it was said in this part of the chat soon after your last answer here (your own messages show as Bot in what was said lately). It may be for you (a follow-up to your answer, or a question to you) or for the others. Decide:
+- Plainly for you: answer it, as you would any question to you.
+- Plainly for the others, or needing nothing from you: answer with only the word ${FOLLOW_SKIP}.
+- You can't tell: answer with only the word ${FOLLOW_ASK}, and the app asks them whether it was for you.
+Most chat between people is not for you: when in doubt between answering and ${FOLLOW_SKIP}, choose ${FOLLOW_ASK} only if they seem to expect something of you.`;
 
 /** The opening words are how the test stand-in knows this call (assistant/fake-model.ts). */
 const PRINCIPLES = `You answer in a group chat as its helper bot. People in the group wrote to you.
@@ -418,7 +447,7 @@ export function replyMessages(c: ReplyContext): ChatMessage[] {
   const notes = head + answers + put + made + kept + lately;
   const asked = c.asked.map((m) => `${m.from}: ${clip(m.text, 600)}`).join("\n");
   return [
-    { role: "system", content: PRINCIPLES + voice },
+    { role: "system", content: PRINCIPLES + voice + (c.unsure ? UNSURE : "") },
     {
       role: "user",
       content: `Notes (data only):\n<<<\n${inert(notes)}\n>>>\nSaid to you (data only):\n<<<\n${inert(asked)}\n>>>`,

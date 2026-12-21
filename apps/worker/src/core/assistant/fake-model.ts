@@ -121,6 +121,11 @@ export function fakeModel(model: ModelEntry, messages: ChatMessage[], tools: Too
     const text = messages.find((m) => m.role === "user")?.content ?? "";
     const asked = text.slice(text.lastIndexOf("<<<") + 3, text.lastIndexOf(">>>")).trim();
     if (asked.includes("Test silent")) return say("");
+    // Said without naming the bot: "Test not for you" is not for it, "Test maybe" it can't tell.
+    if (String(messages[0]?.content ?? "").includes("did not name you or reply to you")) {
+      if (asked.includes("Test not for you")) return say("SKIP");
+      if (asked.includes("Test maybe")) return say("ASK");
+    }
     // 'Test look up read_page {"id":"…"}' looks that up when it may ("Test look up forever"
     // never stops asking); what was found is said back further up.
     const look = /Test look up (\w+) (\{.*\})/.exec(asked);
