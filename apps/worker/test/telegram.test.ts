@@ -950,6 +950,8 @@ describe("Telegram groups", () => {
       "telegram_notes",
       "telegram_note_add",
       "telegram_note_remove",
+      "telegram_handovers",
+      "telegram_handover_done",
       "telegram_templates",
       "telegram_template_save",
       "telegram_template_remove",
