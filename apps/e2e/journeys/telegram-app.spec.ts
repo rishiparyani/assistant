@@ -767,6 +767,58 @@ test("needs work: each person marks a row on a list for people, sees who else di
   await expectNoSideways(page);
 });
 
+test("adding a dated thing: every box keeps inside the sheet at iPhone widths, the day and times too", async ({
+  page,
+}) => {
+  await telegram(page);
+  const p = {
+    id: "P1",
+    title: "Test weekend at the hall",
+    group: "Test group",
+    others: [],
+    sections: [],
+    updated_at: at(0),
+    blocks: [
+      { type: "header", at: at(99 * HOUR), label: "Confirmed" },
+      {
+        type: "events",
+        key: "Itinerary",
+        heading: "Itinerary",
+        add: true,
+        can_add: true,
+        titles: ["Test practice"],
+        asks: true,
+        items: [{ title: "Test practice", at: at(26 * HOUR), minutes: 180, place: "Test Room" }],
+      },
+    ],
+  };
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: p } }));
+  for (const width of [320, 375, 390, 430]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/api/telegram/app");
+    await page.getByRole("button", { name: "Add to Itinerary" }).click();
+    const sheet = page.getByRole("dialog", { name: "Add to Itinerary" });
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("button", { name: "Test practice" }).click();
+    const out = await sheet.evaluate((d) => {
+      const edge = d.getBoundingClientRect().right;
+      return [...d.querySelectorAll("input, button")]
+        .filter((e) => (e as HTMLElement).offsetParent)
+        .map((e) => ({
+          name: e.getAttribute("aria-label") || (e as HTMLElement).innerText,
+          over: e.getBoundingClientRect().right - edge,
+        }))
+        .filter((e) => e.over > 0);
+    });
+    expect(out, `at ${width} px`).toEqual([]);
+    // iPhone's Safari draws a day or time box at a width of its own unless its native look is
+    // put off; then it keeps to the box it is given (this browser never shows the fault itself).
+    for (const name of ["Day", "Starts", "Ends"])
+      expect(await sheet.getByLabel(name).evaluate((e) => getComputedStyle(e).appearance)).toBe("none");
+    await expectNoSideways(page);
+  }
+});
+
 test("a time still to be confirmed says so, and is set from the page by those who may", async ({ page }) => {
   await telegram(page);
   let at = "2031-03-08T18:00:00+05:30";

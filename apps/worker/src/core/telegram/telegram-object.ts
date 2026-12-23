@@ -141,6 +141,7 @@ import {
   stretchWords,
   TODO_SLOT,
   WORK_SLOT,
+  statusWords,
   workWords,
   OWN_SLOT,
   ADD_SLOT,
@@ -2383,6 +2384,17 @@ export class TelegramGroupObject extends DurableObject<Env> {
     await this.mediaAutoNow().catch(() => undefined);
     // Pages put up before the day's sheet and the wrap existed get theirs, once.
     this.dayScan();
+    // Once: the question posts of pages whose status changed before this existed are put right.
+    if (getMeta(this.sql, "status_scan") !== "1" && this.owners().length) {
+      this.ctx.storage.transactionSync(() => {
+        for (const { id } of this.sql
+          .exec<{ id: string }>(`select id from pages where deleted_at is null`)
+          .toArray())
+          this.statusSync(id);
+        setMeta(this.sql, "status_scan", "1");
+      });
+    }
+    await this.statusEditsNow().catch(() => undefined);
     await this.tellNow().catch(() => undefined);
     // The voices list owed a drawing after a pick that Telegram didn't take.
     if (getMeta(this.sql, "voices_redraw") !== null) {
@@ -3943,6 +3955,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         input.pageId,
       );
       this.remindSet(input.pageId);
+      this.statusSync(input.pageId);
       audit(this.sql, actor, {
         action: "telegram.page_update",
         entityType: "telegram_page",
@@ -4931,6 +4944,87 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       this.ctx.waitUntil(this.tellWake().catch(() => undefined));
     }
+  }
+
+  /**
+   * The app's own question posts in a page's topic say the status the page has now (decision
+   * "A post says what its page's status says"): where another of the header's labels stands
+   * alone in one (`statusWords`), its words are changed here and the post is edited in the chat
+   * (`statusEditsNow`, from the alarm). Editing notifies nobody; answers are kept by the post,
+   * so they stay. Telegram's own polls can't be edited and are left. In the caller's transaction.
+   */
+  private statusSync(pageId: string) {
+    const page = this.pageRow(pageId);
+    const head = page
+      ? (JSON.parse(page.body) as PageBody).blocks?.find((b) => b.type === "header")
+      : undefined;
+    if (!page || head?.type !== "header" || !head.label || !head.labels?.length) return;
+    // Only where the page is the one page of its part of the chat: there its questions are its
+    // own. Where several share it, whose question is whose can't be told, and none is changed.
+    const sharing = this.sql
+      .exec<{ n: number }>(
+        `select count(*) as n from pages where deleted_at is null and topic is ?`,
+        page.topic,
+      )
+      .one().n;
+    if (sharing !== 1) return;
+    const queue = new Set(JSON.parse(getMeta(this.sql, "status_edits") ?? "[]") as number[]);
+    for (const r of this.sql
+      .exec<{ tg_id: number; text: string; buttons: string }>(
+        `select tg_id, text, buttons from messages
+         where topic is ? and from_id is null and by_user_id is not null and buttons is not null`,
+        page.topic,
+      )
+      .toArray()) {
+      // A question: buttons to answer with, not only links.
+      if (!(JSON.parse(r.buttons) as ButtonInput[]).some((b) => !b.url)) continue;
+      const words = statusWords(r.text, head.labels, head.label);
+      if (!words) continue;
+      this.sql.exec(`update messages set text = ? where tg_id = ?`, words, r.tg_id);
+      queue.add(r.tg_id);
+    }
+    if (!queue.size) return;
+    setMeta(this.sql, "status_edits", JSON.stringify([...queue].slice(-50)));
+    this.ctx.waitUntil(this.wakeBy(Date.now() + 1000).catch(() => undefined));
+  }
+
+  /** The posts whose words were brought up to date, edited in the chat; one that fails is tried twice more. */
+  private async statusEditsNow(): Promise<void> {
+    const queue = JSON.parse(getMeta(this.sql, "status_edits") ?? "[]") as number[];
+    const chatId = getMeta(this.sql, "chat_id");
+    if (!queue.length || !chatId) return;
+    const tries = JSON.parse(getMeta(this.sql, "status_tries") ?? "{}") as Record<string, number>;
+    const left: number[] = [];
+    /** Edited with the words it has now: no longer waiting. */
+    const done = new Set<number>();
+    const words = (tg: number) =>
+      this.sql.exec<{ text: string }>(`select text from messages where tg_id = ?`, tg).toArray()[0]?.text;
+    for (const tg of queue.slice(0, 10)) {
+      const text = words(tg);
+      if (text === undefined) {
+        done.add(tg);
+        continue;
+      }
+      try {
+        await editMessage(this.env, chatId, tg, text, this.keyboardNow(tg)?.keyboard ?? []);
+        // Changed again while that edit travelled: it stays waiting, for the newer words.
+        if (words(tg) === text) done.add(tg);
+      } catch {
+        if ((tries[tg] = (tries[tg] ?? 0) + 1) >= 3) done.add(tg);
+        else left.push(tg);
+      }
+    }
+    const now = JSON.parse(getMeta(this.sql, "status_edits") ?? "[]") as number[];
+    const rest = [...new Set([...now.filter((tg) => !done.has(tg)), ...left])];
+    if (rest.length) {
+      setMeta(this.sql, "status_edits", JSON.stringify(rest));
+      setMeta(
+        this.sql,
+        "status_tries",
+        JSON.stringify(Object.fromEntries(rest.map((tg) => [tg, tries[tg] ?? 0]))),
+      );
+      await this.wakeBy(Date.now() + (left.length === rest.length ? 60_000 : 1000));
+    } else this.sql.exec(`delete from _meta where key in ('status_edits', 'status_tries')`);
   }
 
   /** Once: the pages put up before the day's sheet and the wrap existed get theirs. */
@@ -7406,6 +7500,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
         nowIso(),
         pageId,
       );
+      this.statusSync(pageId);
       const by = { id: viewer.tgId, name: viewer.name };
       this.note(by, "label", { pageId }, { from, to: label });
       this.tell(

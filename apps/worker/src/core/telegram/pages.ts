@@ -645,6 +645,38 @@ export const dayOf = (at: string): string | null => MOMENT.exec(at)?.[1] ?? null
 
 /** What reminders of a block's things to do are kept under, where marks are kept by block: this, then the block's name. */
 export const TODO_SLOT = "#todo:";
+/**
+ * The words of one of the app's own question posts with the page's status brought up to date
+ * (decision "A post says what its page's status says"): another of the header's labels standing
+ * alone, in brackets ("(tentative)") or as a sentence of its own ("Tentative."), becomes the
+ * label the page has now, in the same case. Nowhere else: "to be confirmed" stays as written.
+ * Null when nothing changes. Reads the app's own posts, never a person's message.
+ */
+export function statusWords(text: string, labels: string[], now: string): string | null {
+  const cased = (was: string) =>
+    was === was.toLowerCase()
+      ? now.toLowerCase()
+      : was === was.toUpperCase() && was.length > 1
+        ? now.toUpperCase()
+        : now;
+  let out = text;
+  for (const l of labels) {
+    if (!l || l.toLowerCase() === now.toLowerCase()) continue;
+    const e = l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out
+      .replace(new RegExp(`\\((${e})\\)`, "gi"), (_m, w: string) => `(${cased(w)})`)
+      .replace(
+        new RegExp(`(^|[.!?]\\s+|\\n\\s*)(${e})(?=[.!?]?(?:\\s|$))`, "gim"),
+        (m, lead: string, w: string, at: number, all: string) => {
+          // A sentence of its own: nothing else before its end.
+          const rest = all.slice(at + m.length);
+          return /^(?:[.!?](?:\s|$)|[ \t]*(?:\n|$))/.test(rest) ? `${lead}${cased(w)}` : m;
+        },
+      );
+  }
+  return out === text ? null : out;
+}
+
 /** Where a person's "needs work" marks on a list's rows are kept: this and the list's key; the item is the row's id. */
 export const WORK_SLOT = "#work:";
 
