@@ -1739,6 +1739,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (media) await this.wakeBy(Date.now() + MEDIA_AUTO_WAIT_MS);
     // Pages put up before the day's sheet existed get theirs scheduled now, not at the next reminder.
     this.dayScan();
+    this.statusScan();
     // Whether one that may be for the bot is is the model's to say: no "typing…" before then.
     if (maybe && !told.size) await this.wakeBy(Date.now() + REPLY_WAIT_MS);
     if (told.size) {
@@ -2385,15 +2386,7 @@ export class TelegramGroupObject extends DurableObject<Env> {
     // Pages put up before the day's sheet and the wrap existed get theirs, once.
     this.dayScan();
     // Once: the question posts of pages whose status changed before this existed are put right.
-    if (getMeta(this.sql, "status_scan") !== "1" && this.owners().length) {
-      this.ctx.storage.transactionSync(() => {
-        for (const { id } of this.sql
-          .exec<{ id: string }>(`select id from pages where deleted_at is null`)
-          .toArray())
-          this.statusSync(id);
-        setMeta(this.sql, "status_scan", "1");
-      });
-    }
+    this.statusScan();
     await this.statusEditsNow().catch(() => undefined);
     await this.tellNow().catch(() => undefined);
     // The voices list owed a drawing after a pick that Telegram didn't take.
@@ -5025,6 +5018,21 @@ export class TelegramGroupObject extends DurableObject<Env> {
       );
       await this.wakeBy(Date.now() + (left.length === rest.length ? 60_000 : 1000));
     } else this.sql.exec(`delete from _meta where key in ('status_edits', 'status_tries')`);
+  }
+
+  /**
+   * Once: the question posts of pages whose status changed before posts followed it are put
+   * right (the edits go from the alarm this wakes). Run at the first message or alarm after.
+   */
+  private statusScan() {
+    if (getMeta(this.sql, "status_scan") === "1" || !this.owners().length) return;
+    this.ctx.storage.transactionSync(() => {
+      for (const { id } of this.sql
+        .exec<{ id: string }>(`select id from pages where deleted_at is null`)
+        .toArray())
+        this.statusSync(id);
+      setMeta(this.sql, "status_scan", "1");
+    });
   }
 
   /** Once: the pages put up before the day's sheet and the wrap existed get theirs. */
