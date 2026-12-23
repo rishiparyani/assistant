@@ -173,6 +173,11 @@ li.todo > .bell .ic { width: 20px; height: 20px; }
 .pair > * { flex: 1 1 0; min-width: 0; }
 select.clock { appearance: none; -webkit-appearance: none; font-size: 17px; }
 input.clock, select.clock { display: block; width: 100%; min-height: 56px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); color: var(--fg); font: 600 20px var(--body); }
+/* A day or a time box: iPhone's Safari draws them at a width of their own and runs past the sheet
+   unless their native look is put off (then the box keeps to the width it is given). */
+input.clock[type="date"], input.clock[type="time"] { -webkit-appearance: none; appearance: none; min-width: 0; max-width: 100%; text-align: left; }
+input.clock[type="date"]::-webkit-date-and-time-value, input.clock[type="time"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+.lab { min-width: 0; }
 .crumb i { flex: 0 0 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.92); color: #23164a; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; }
 .crumb .ic { width: 16px; height: 16px; opacity: 0.8; }
 .crumb.back { padding-left: 10px; }
