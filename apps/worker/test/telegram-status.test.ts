@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { call, json, signUp } from "./http.ts";
-import { fakeLastMessageId, fakeMembers, fakeRewrites, initDataHash } from "../src/core/telegram/client.ts";
+import {
+  fakeLastMessageId,
+  fakeMembers,
+  fakeNext,
+  fakeRewrites,
+  initDataHash,
+} from "../src/core/telegram/client.ts";
 import { statusWords } from "../src/core/telegram/pages.ts";
 import { ANU, BIJU, type Chat, hook, link, newChat, said, tap } from "./telegram-kit.ts";
 
@@ -116,5 +122,71 @@ describe("Telegram groups: a question post's status follows its page", () => {
     });
     await runDurableObjectAlarm(stubOf(chat));
     expect((await question()).question).toBe("Street party (confirmed)");
+  });
+
+  async function setUp(name: string, pages: number) {
+    const me = await signUp(`Test Tele Status ${name}`);
+    const { chat, group } = await link(me, newChat(`Test Status ${name} Lane`));
+    await hook(said(chat, 900, "Here", { from: BIJU }));
+    fakeMembers.add(`${chat.id}:${BIJU.id}`);
+    const params: string[] = [];
+    for (let i = 0; i < pages; i++) {
+      const made = await call(`/api/telegram/groups/${group.id}/pages`, {
+        cookie: me.cookie,
+        body: {
+          title: `Street party ${i}`,
+          blocks: [
+            { type: "header", at: "2030-01-31T19:00:00+05:30", label: "Tentative", labels: L },
+            { type: "polls", heading: "Who's in" },
+          ],
+        },
+        idempotencyKey: `tele-status-${name}-page-${i}`,
+      });
+      params.push(
+        new URL((await json<{ page: { link: string } }>(made)).page.link).searchParams.get("startapp")!,
+      );
+    }
+    await call(`/api/telegram/groups/${group.id}/messages`, {
+      cookie: me.cookie,
+      body: { text: "Street party (tentative)", buttons: [{ text: "I'm in" }, { text: "Can't make it" }] },
+      idempotencyKey: `tele-status-${name}-ask`,
+    });
+    const post = fakeLastMessageId();
+    let seq = 0;
+    const label = async (to: string, i = 0) =>
+      call(`${APP}/mark`, {
+        body: {
+          init_data: await initData(BIJU.id, params[i]!, BIJU.first_name),
+          block: "#label",
+          item: to,
+          on: true,
+          seq: ++seq,
+        },
+      });
+    return { chat, post, label };
+  }
+
+  it("changes nobody's question where several pages share the part of the chat", async () => {
+    const { chat, post, label } = await setUp("Shared", 2);
+    const before = fakeRewrites.length;
+    expect((await label("Cancelled")).status).toBe(200);
+    await runDurableObjectAlarm(stubOf(chat));
+    expect(fakeRewrites.slice(before).filter((r) => r.messageId === post)).toEqual([]);
+  });
+
+  it("edits with the newest words when the status changes again while an edit is on its way", async () => {
+    const { chat, post, label } = await setUp("Twice", 1);
+    let release = () => {};
+    fakeNext.editHold = new Promise<void>((r) => (release = r));
+    expect((await label("Confirmed")).status).toBe(200);
+    const first = runDurableObjectAlarm(stubOf(chat));
+    // While Telegram holds the first edit, the page is called off.
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await label("Cancelled")).status).toBe(200);
+    release();
+    await first;
+    await runDurableObjectAlarm(stubOf(chat));
+    const mine = fakeRewrites.filter((r) => r.messageId === post);
+    expect(mine.at(-1)!.text).toBe("Street party (cancelled)");
   });
 });

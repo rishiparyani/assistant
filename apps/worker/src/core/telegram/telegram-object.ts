@@ -4959,6 +4959,15 @@ export class TelegramGroupObject extends DurableObject<Env> {
       ? (JSON.parse(page.body) as PageBody).blocks?.find((b) => b.type === "header")
       : undefined;
     if (!page || head?.type !== "header" || !head.label || !head.labels?.length) return;
+    // Only where the page is the one page of its part of the chat: there its questions are its
+    // own. Where several share it, whose question is whose can't be told, and none is changed.
+    const sharing = this.sql
+      .exec<{ n: number }>(
+        `select count(*) as n from pages where deleted_at is null and topic is ?`,
+        page.topic,
+      )
+      .one().n;
+    if (sharing !== 1) return;
     const queue = new Set(JSON.parse(getMeta(this.sql, "status_edits") ?? "[]") as number[]);
     for (const r of this.sql
       .exec<{ tg_id: number; text: string; buttons: string }>(
@@ -4986,19 +4995,27 @@ export class TelegramGroupObject extends DurableObject<Env> {
     if (!queue.length || !chatId) return;
     const tries = JSON.parse(getMeta(this.sql, "status_tries") ?? "{}") as Record<string, number>;
     const left: number[] = [];
+    /** Edited with the words it has now: no longer waiting. */
+    const done = new Set<number>();
+    const words = (tg: number) =>
+      this.sql.exec<{ text: string }>(`select text from messages where tg_id = ?`, tg).toArray()[0]?.text;
     for (const tg of queue.slice(0, 10)) {
-      const row = this.sql
-        .exec<{ text: string }>(`select text from messages where tg_id = ?`, tg)
-        .toArray()[0];
-      if (!row) continue;
+      const text = words(tg);
+      if (text === undefined) {
+        done.add(tg);
+        continue;
+      }
       try {
-        await editMessage(this.env, chatId, tg, row.text, this.keyboardNow(tg)?.keyboard ?? []);
+        await editMessage(this.env, chatId, tg, text, this.keyboardNow(tg)?.keyboard ?? []);
+        // Changed again while that edit travelled: it stays waiting, for the newer words.
+        if (words(tg) === text) done.add(tg);
       } catch {
-        if ((tries[tg] = (tries[tg] ?? 0) + 1) < 3) left.push(tg);
+        if ((tries[tg] = (tries[tg] ?? 0) + 1) >= 3) done.add(tg);
+        else left.push(tg);
       }
     }
     const now = JSON.parse(getMeta(this.sql, "status_edits") ?? "[]") as number[];
-    const rest = [...now.filter((tg) => !queue.slice(0, 10).includes(tg)), ...left];
+    const rest = [...new Set([...now.filter((tg) => !done.has(tg)), ...left])];
     if (rest.length) {
       setMeta(this.sql, "status_edits", JSON.stringify(rest));
       setMeta(
