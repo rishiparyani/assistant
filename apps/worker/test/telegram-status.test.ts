@@ -114,13 +114,15 @@ describe("Telegram groups: a question post's status follows its page", () => {
     const q = await question();
     expect(q.question).toBe("Street party (confirmed)");
     expect(q.options[0]!.people).toEqual(["Test Anu"]);
-    // A page already out of step before this existed is put right once, at the next look.
-    await runInDurableObject(stubOf(chat), (_o, state) => {
+    // A page already out of step before this existed is put right once, from the next message
+    // in the group (not only at the next reminder, which may be days away).
+    await runInDurableObject(stubOf(chat), async (_o, state) => {
       state.storage.sql.exec(`update messages set text = 'Street party (tentative)' where tg_id = ?`, post);
       state.storage.sql.exec(`delete from _meta where key = 'status_scan'`);
-      state.storage.setAlarm(Date.now() + 1000);
+      await state.storage.deleteAlarm();
     });
-    await runDurableObjectAlarm(stubOf(chat));
+    await hook(said(chat, 950, "Anyone up for tea?", { from: BIJU }));
+    expect(await runDurableObjectAlarm(stubOf(chat))).toBe(true);
     expect((await question()).question).toBe("Street party (confirmed)");
   });
 

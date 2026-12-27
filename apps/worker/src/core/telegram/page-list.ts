@@ -123,7 +123,9 @@ main.stage { max-width: none; min-height: 100vh; padding: 0 0 calc(30px + var(--
 .bigview { --bg: #000; --card: #121016; --fg: #fff; --muted: #a9a3b8; --line: #2b2634; --soft: #1d1924; margin: 0; padding: calc(8px + var(--top)) 14px 0; color: var(--fg); }
 .bigview .k0 { --kb: #45201a; --kf: #ffa48c; } .bigview .k1 { --kb: #40300d; --kf: #ffd070; } .bigview .k2 { --kb: #1e3a17; --kf: #9be27c; } .bigview .k3 { --kb: #103830; --kf: #6fe0c8; } .bigview .k4 { --kb: #162f52; --kf: #8dbcff; } .bigview .k5 { --kb: #2a2152; --kf: #c0adff; } .bigview .k6 { --kb: #45182d; --kf: #ff9cc8; }
 .bigview .p0 { color: #ff9a62; } .bigview .p1 { color: #4fdb97; } .bigview .p2 { color: #b9a4ff; } .bigview .p3 { color: #6fd0ee; } .bigview .p4 { color: #ff9cc4; } .bigview .p5 { color: #f0c552; }
-.bigtop { position: sticky; top: var(--top); z-index: 10; padding: 8px 0 10px; margin: 0; background: #000; }
+/* Stuck at the very top, with Telegram's top inset (the clock, its Back and menu buttons) as its
+   own black padding: rows scrolling past never show above it. */
+.bigtop { position: sticky; top: 0; z-index: 10; padding: calc(8px + var(--top)) 0 10px; margin: calc(-8px - var(--top)) 0 0; background: #000; }
 .bigview .chip { background: #1d1924; color: #fff; box-shadow: none; }
 .bigview .row { grid-template-columns: 2.4ch minmax(0, 1fr) auto; padding: 14px 14px 14px 12px; box-shadow: none; cursor: pointer; transition: opacity 0.2s; }
 .bigview .t { font-family: var(--display); font-weight: 700; font-size: clamp(24px, 6.6vw, 44px); line-height: 1.05; letter-spacing: -0.02em; }
