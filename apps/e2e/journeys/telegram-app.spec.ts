@@ -819,6 +819,41 @@ test("adding a dated thing: every box keeps inside the sheet at iPhone widths, t
   }
 });
 
+test("the stage view on a phone with Telegram's insets: nothing from the list shows above its header while scrolling", async ({
+  page,
+}) => {
+  await telegram(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const p = big(new Set());
+  const order = p.blocks.find((b) => b.type === "list") as {
+    rows: { id: string; title: string; tag?: string }[];
+  };
+  order.rows = Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, title: `Test song ${i + 1}`, tag: "D" }));
+  await page.route("**/api/telegram/app/page", (route) => route.fulfill({ json: { page: p } }));
+  await page.goto("/api/telegram/app");
+  // Telegram full screen on an iPhone: the status bar, and its own Back and menu buttons under it.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty("--tg-safe-area-inset-top", "47px");
+    document.documentElement.style.setProperty("--tg-content-safe-area-inset-top", "46px");
+  });
+  await openView(page, "Order");
+  await expect(page.locator(".bigview .row").first()).toBeVisible();
+  await page.mouse.wheel(0, 900);
+  await page.waitForTimeout(300);
+  // Down the top strip, every point is the header (black), never a row.
+  const hits = await page.evaluate(() =>
+    [4, 30, 60, 90, 110].map((y) => {
+      const at = document.elementFromPoint(195, y);
+      return { y, top: !!at?.closest(".bigtop"), row: !!at?.closest(".row") };
+    }),
+  );
+  for (const h of hits) expect(h, `at ${h.y} px`).toEqual({ y: h.y, top: true, row: false });
+  // The header's words sit below Telegram's buttons.
+  const name = await page.locator(".bigtop h2").boundingBox();
+  expect(name!.y).toBeGreaterThanOrEqual(93);
+  await expectNoSideways(page);
+});
+
 test("a time still to be confirmed says so, and is set from the page by those who may", async ({ page }) => {
   await telegram(page);
   let at = "2031-03-08T18:00:00+05:30";
